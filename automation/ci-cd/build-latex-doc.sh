@@ -52,6 +52,17 @@ if ! docker image inspect "$TEXLIVE_IMAGE" &> /dev/null; then
     docker build -t "$TEXLIVE_IMAGE" -f "$PROJECT_ROOT/docker/texlive.Dockerfile" "$PROJECT_ROOT"
 fi
 
+# Git Bash on Windows rewrites "/d/repo:/data" into "D:\repo;C:\...", which makes Docker
+# create a stray "repo;C" folder. Mount the Windows path and turn the rewriting off.
+# Its user id also means nothing in the container, and Docker Desktop already writes files as
+# the Windows user, so -u is only passed elsewhere.
+USER_ARGS=(-u "$(id -u):$(id -g)")
+MOUNT_ROOT="$PROJECT_ROOT"
+if WINDOWS_ROOT="$(cd "$PROJECT_ROOT" && pwd -W 2>/dev/null)"; then
+    MOUNT_ROOT="$WINDOWS_ROOT"
+    USER_ARGS=()
+fi
+
 # Get PDF name from tex file
 PDF_FILE="${TEX_FILE%.tex}.pdf"
 
@@ -66,10 +77,10 @@ mkdir -p "$OUTPUT_PATH"
 # Compile on container-local disk and copy the PDF out: on Docker Desktop bind
 # mounts latexmk can miss the log it just wrote and stop after one pass, which
 # drops cross-references and page-anchored TikZ art.
-docker run --rm \
-    -v "$PROJECT_ROOT:/data" \
+MSYS_NO_PATHCONV=1 docker run --rm \
+    -v "$MOUNT_ROOT:/data" \
     -w "/data/$SOURCE_DIR" \
-    -u "$(id -u):$(id -g)" \
+    "${USER_ARGS[@]}" \
     "$TEXLIVE_IMAGE" \
     sh -c 'build=$(mktemp -d) && HOME=$build latexmk -pdf -interaction=nonstopmode -output-directory="$build" "$1" && cp "$build/$2" "$3/"' \
     build-latex "$TEX_FILE" "$PDF_FILE" "/data/$OUTPUT_DIR"
