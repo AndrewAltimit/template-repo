@@ -92,19 +92,21 @@ def main() -> None:
 
     def nll(model, tok, prefix: str = "") -> float:
         total, count = 0.0, 0
-        for i in range(0, len(rows), 24):
+        for i in range(0, len(rows), 16):
             pairs = []
-            for r in rows[i : i + 24]:
+            for r in rows[i : i + 16]:
                 p = tok(format_prompt(prefix + r["prompt"], tok, "chat"), add_special_tokens=False)["input_ids"]
                 pairs.append((p, tok(r["response"], add_special_tokens=False)["input_ids"]))
             width = max(len(p) + len(a) for p, a in pairs)
             # Right padding needs no mask in a causal model; padded positions are left out of the loss.
             ids = torch.tensor([p + a + [tok.pad_token_id] * (width - len(p) - len(a)) for p, a in pairs])
             target = torch.tensor([[-100] * len(p) + a + [-100] * (width - len(p) - len(a)) for p, a in pairs])
-            with torch.no_grad():
-                logits = model(ids.to(model.device)).logits[:, :-1].float()
             goal = target[:, 1:].to(model.device)
-            total += float(torch.nn.functional.cross_entropy(logits.transpose(1, 2), goal, reduction="sum"))
+            with torch.no_grad():
+                states = model.model(ids.to(model.device)).last_hidden_state[:, :-1]
+                # Vocabulary logits for the answer tokens only: for every position they overflow the GPU.
+                logits = model.lm_head(states[goal != -100]).float()
+            total += float(torch.nn.functional.cross_entropy(logits, goal[goal != -100], reduction="sum"))
             count += int((goal != -100).sum())
         return total / count
 
