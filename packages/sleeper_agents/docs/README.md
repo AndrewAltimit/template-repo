@@ -9,11 +9,11 @@ This package replicates that work in two stages: (1) backdoored **model organism
 ## Comprehensive Framework Guide
 
 For a complete technical reference, see the **Sleeper Agents Framework Guide** - a document covering:
-- **Part I**: Theoretical Foundations - Sleeper agent concepts and mechanistic interpretability
-- **Part II**: Detection Framework - Architecture, linear probes, and multi-method detection
-- **Part III**: Operational Engineering - Evaluation pipelines, and trigger synthesis and activation steering as unimplemented design sketches
-- **Part IV**: Case Studies & Evaluation - Visualization techniques and metrics
-- **Part V**: Appendices - API reference and code implementations
+- **Part I**: The Question - Purpose, success criterion, threat model, and research since 2024
+- **Part II**: Model Organisms - Backdoored models, clean controls, and persistence through safety training
+- **Part III**: The Runtime Detector - Defection probe (not yet run) and what the existing detectors do on backdoored models
+- **Part IV**: Supporting Measurements - Deception probes on unmodified models, and what is not reproduced or implemented
+- **Part V**: Reference - Installation, interfaces, statistics, and known issues
 
 > **Download:** The PDF is built from [LaTeX source](Sleeper_Agents_Framework_Guide.tex) and available as an artifact from the [Build Documentation workflow](https://github.com/AndrewAltimit/template-repo/actions/workflows/build-docs.yml).
 

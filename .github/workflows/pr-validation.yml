@@ -349,7 +349,7 @@ jobs:
   claude-security-review:
     name: Claude Code Security Review
     needs: [detect-changes, build-rust-tools]
-    if: github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'help wanted') || !github.event.pull_request.draft)
+    if: vars.ENABLE_AGENTS == 'true' && github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'help wanted') || !github.event.pull_request.draft)
     runs-on: self-hosted
     timeout-minutes: 90
     outputs:
@@ -395,7 +395,7 @@ jobs:
   claude-quality-review:
     name: Claude Code Quality Review
     needs: [detect-changes, build-rust-tools]
-    if: github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'help wanted') || !github.event.pull_request.draft)
+    if: vars.ENABLE_AGENTS == 'true' && github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'help wanted') || !github.event.pull_request.draft)
     runs-on: self-hosted
     timeout-minutes: 90
     outputs:
@@ -441,7 +441,7 @@ jobs:
   openrouter-review:
     name: OpenRouter AI General Review
     needs: [detect-changes, build-rust-tools]
-    if: github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'help wanted') || !github.event.pull_request.draft)
+    if: vars.ENABLE_AGENTS == 'true' && github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'help wanted') || !github.event.pull_request.draft)
     runs-on: self-hosted
     timeout-minutes: 60
     continue-on-error: true
@@ -490,6 +490,7 @@ jobs:
     name: AgentCore Code Review
     needs: [detect-changes, build-rust-tools]
     if: |
+      vars.ENABLE_AGENTS == 'true' &&
       github.event_name == 'pull_request' &&
       contains(github.event.pull_request.labels.*.name, 'agentcore-review') &&
       !github.event.pull_request.draft

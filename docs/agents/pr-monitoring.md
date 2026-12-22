@@ -4,6 +4,8 @@
 
 The PR Monitoring System allows Claude Code to continuously monitor Pull Requests for new comments and reviews from administrators and AI reviewers (the Claude and OpenRouter review pipeline, GitHub Copilot code review, the Claude GitHub App), automatically detecting when responses are needed.
 
+`pr-monitor` only watches and reports. It never commits, pushes, or comments. It is also separate from the `pr-review-monitor.yml` workflow, which answers `[Action][Agent]` triggers with comments (see [Human Comments](board-workflow.md#5c-human-comments)).
+
 The authoritative reference is [`tools/rust/pr-monitor/README.md`](../../tools/rust/pr-monitor/README.md).
 
 ## Architecture
@@ -231,7 +233,7 @@ If the commit cannot be resolved, a warning is printed and only new comments are
 
 ### Automatic Detection with Hooks
 
-The repository includes a pre-push hook that automatically:
+The repository includes a pre-push hook. It is not active until you install it (`cp automation/setup/git/hooks/pre-push .git/hooks/pre-push`). It then:
 1. Detects when you push commits
 2. Identifies the current PR
 3. Suggests the monitoring command with the pushed commit SHA

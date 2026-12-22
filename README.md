@@ -83,7 +83,7 @@ Active agents: **Claude Code** (primary; also runs the security and quality PR r
 
 The canonical roster is the [Agent Availability Matrix](docs/agents/agent-matrix.md); see also [AI Agents Documentation](docs/agents/README.md) and the [Claude Code Setup Guide](docs/agents/claude-code-setup.md).
 
-**Security**: Keyword triggers, user allow list, secure token management. See [Security Model](docs/agents/security.md)
+**Security**: A named person approves each issue and merges each pull request. Claude runs on the runner host without a sandbox. See [Security Model](docs/agents/security.md) for the rules and their limits
 
 **Safety Training**: Essential AI safety concepts for human-AI collaboration. See [Human Training Guide](docs/agents/human-training.md)
 
@@ -91,7 +91,7 @@ The canonical roster is the [Agent Availability Matrix](docs/agents/agent-matrix
 
 ### Agentic Git Workflow
 
-AI agents autonomously manage the development lifecycle from issue creation through PR merge:
+Agents write the code between two human decisions: approving an issue and merging the pull request.
 
 ```
 Issue Created → Admin Approval → Agent Claims → PR Created → AI Review → Human Merge
@@ -99,18 +99,18 @@ Issue Created → Admin Approval → Agent Claims → PR Created → AI Review �
 
 **The Flow:**
 
-1. **Issue Creation** - Issues are created manually or by agents via `backlog-refinement.yml`, automatically added to the GitHub Projects board
+1. **Issue Creation** - Issues are created manually, or by agents via `codebase-analysis.yml`
 2. **Admin Approval** - An authorized user comments `[Approved][Claude]` (or another agent name) to authorize work
-3. **Agent Claims** - `board-agent-worker.yml` finds approved issues, the agent claims the issue and creates a working branch
+3. **Agent Claims** - `board-agent-worker.yml` finds approved issues, adds them to the GitHub Projects board, claims one, and creates a working branch
 4. **Implementation** - The agent implements the fix/feature and opens a PR
-5. **AI Review** - `pr-validation.yml` triggers AI code review (Claude + OpenRouter); `pr-review-monitor.yml` lets agents iterate on feedback
+5. **AI Review** - `pr-validation.yml` triggers AI code review (Claude + OpenRouter); an agent then pushes fixes for the reviews and failed checks, up to 5 rounds each
 6. **Human Merge** - Admin reviews and merges the PR
 
 **Security Model:**
 
-- **Approval Required** - Agents cannot work on issues without explicit `[Approved][Agent]` comment
-- **Authorized Users Only** - Only users listed in `.agents.yaml` → `security.agent_admins` can approve
-- **Pattern Validation** - Must use `[Action][Agent]` format (e.g., `[Approved][Claude]`) to prevent false positives
+- **Approval Required** - The board worker starts only on issues with an `[Approved][Agent]` trigger. AI reviews and automatic fixes on open PRs need no approval
+- **Authorized Users Only** - Only the project or repository owner and users listed in `.agents.yaml` → `security.agent_admins` can approve
+- **Kill Switch** - Agent jobs run only when the repository variable `ENABLE_AGENTS` is `true`
 - **Claim Tracking** - Agents post claim comments with timestamps to prevent conflicts
 
 See [Security Documentation](docs/agents/security.md) for the complete security model.
@@ -138,13 +138,13 @@ Scenario-based projection reports analyzing potential futures involving advanced
 |-------|-------------|-----|--------|
 | **Agentic Workflow Handout** | AI agent pipeline architecture and workflows | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/agents/Agentic_Workflow_Handout.tex) |
 | **Sleeper Agents Framework** | AI backdoor detection research using residual stream analysis | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](packages/sleeper_agents/docs/Sleeper_Agents_Framework_Guide.tex) |
-| **AgentCore Memory Integration** | Multi-provider AI memory system | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/integrations/ai-services/AgentCore_Memory_Integration_Guide.tex) |
+| **AgentCore Memory Integration** | Self-hosted agent memory on ChromaDB | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/integrations/ai-services/AgentCore_Memory_Integration_Guide.tex) |
 | **Virtual Character System** | AI agent embodiment platform | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/integrations/ai-services/Virtual_Character_System_Guide.tex) |
 | **AI Agent Containment & Infrastructure Security** | Isolation, trust-tiered execution, and physical security for AI agents | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/hardware/latex/ai-agent-containment-infrastructure-security-framework.tex) |
 | **Agent Swarm Honeypot Guide** | Deception program design for detecting, attributing, and reporting autonomous agent swarms | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/hardware/latex/agent-swarm-honeypot-guide.tex) |
 | **Recurrent Depth Signatures** | Detecting looped (recurrent-depth) language models from the outside, and why architecture matters for AI safety | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/hardware/latex/recurrent-depth-signatures.tex) |
 | **BioForge CRISPR Automation** | Agent-driven biological automation platform | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/hardware/latex/bioforge-crispr-automation.tex) |
-| **Secure Terminal Briefcase** | Tamper-responsive hardware security system with PQC recovery | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/hardware/latex/secure-terminal-briefcase.tex) |
+| **Secure Terminal Briefcase** | Tamper-responsive hardware design with PQC recovery (prototype, not deployable yet) | [Download](https://github.com/AndrewAltimit/template-repo/releases/latest) | [LaTeX](docs/hardware/latex/secure-terminal-briefcase.tex) |
 
 ### Philosophy Papers
 
@@ -164,7 +164,7 @@ Standalone packages addressing different aspects of AI agent development, safety
 |---------|---------|---------------|
 | **[Sleeper Agents](packages/sleeper_agents/)** | Python + Rust research framework for evaluating hidden backdoors in LLMs (confirms and localizes backdoors with a known trigger; unknown-backdoor detection is not yet demonstrated), based on Anthropic's research on deceptive AI that persists through safety training | [README](packages/sleeper_agents/README.md) \| [PDF Guide](https://github.com/AndrewAltimit/template-repo/releases/latest) |
 | **[Economic Agents](packages/economic_agents/)** | Rust simulation framework for governance research: agents earn mock money, form companies, hire sub-agents, and seek investment against mock backends. It shows where decisions and control points sit, not that unbound real-world agency exists | [README](packages/economic_agents/README.md) |
-| **[Tamper Briefcase](packages/tamper_briefcase/)** | Tamper-responsive Raspberry Pi briefcase with dual-sensor detection, LUKS2 cryptographic wipe, and hybrid PQC recovery USB. For secure physical transport of field-deployable agent terminals | [README](packages/tamper_briefcase/README.md) \| [Hardware Docs](docs/hardware/secure-terminal-briefcase.md) |
+| **[Tamper Briefcase](packages/tamper_briefcase/)** | Tamper-responsive Raspberry Pi briefcase with dual-sensor detection, LUKS2 cryptographic wipe, and hybrid PQC recovery USB. Prototype: not deployable as shipped | [README](packages/tamper_briefcase/README.md) \| [Hardware Docs](docs/hardware/secure-terminal-briefcase.md) |
 | **[Recurrent Depth](packages/recurrent_depth/)** | Python measurement toolkit for detecting looped (recurrent-depth) language models from configs, weights, or rate-limited API probes, with likelihood-ratio scoring that can return "inconclusive" | [README](packages/recurrent_depth/README.md) \| [Hardware Docs](docs/hardware/recurrent-depth-signatures.md) |
 | **[BioForge](packages/bioforge/)** | Agent-driven biological automation platform (Rust): Raspberry Pi 5 liquid handling with AI agent orchestration over MCP, gated by a safety enforcer. Simulated hardware | [README](packages/bioforge/README.md) \| [Hardware Docs](docs/hardware/bioforge-crispr-automation.md) |
 
@@ -174,7 +174,7 @@ Standalone packages addressing different aspects of AI agent development, safety
 |------|---------|---------------|
 | **[github-agents-cli](tools/rust/github-agents-cli/)** | Issue/PR monitoring, refinement, code analysis, and agent execution | [README](tools/rust/github-agents-cli/README.md) |
 | **[board-manager](tools/rust/board-manager/)** | GitHub Projects v2 board operations - claim, release, status updates | [README](tools/rust/board-manager/README.md) |
-| **[git-guard](tools/rust/git-guard/)** | Git CLI wrapper requiring sudo for dangerous operations (force push, --no-verify) | [README](tools/rust/git-guard/README.md) |
+| **[git-guard](tools/rust/git-guard/)** | Git CLI wrapper that refuses dangerous operations (force push, --no-verify, pushes to main) | [README](tools/rust/git-guard/README.md) |
 | **[gh-validator](tools/rust/gh-validator/)** | GitHub CLI wrapper for automatic secret masking | [README](tools/rust/gh-validator/README.md) |
 | **[pr-monitor](tools/rust/pr-monitor/)** | Dedicated PR monitoring for admin/review feedback during development | [README](tools/rust/pr-monitor/README.md) |
 | **[markdown-link-checker](tools/rust/markdown-link-checker/)** | Fast concurrent markdown link validator for CI/CD pipelines | [README](tools/rust/markdown-link-checker/README.md) |
@@ -232,7 +232,7 @@ For enterprise environments requiring custom certificates, customize [`automatio
 │   ├── rust/                 # Rust CLI tools
 │   │   ├── github-agents-cli/    # Issue/PR monitoring, refinement, analysis
 │   │   ├── board-manager/        # GitHub Projects board operations
-│   │   ├── git-guard/            # Git wrapper requiring sudo for dangerous ops
+│   │   ├── git-guard/            # Git wrapper that refuses dangerous ops
 │   │   ├── gh-validator/         # Secret masking for GitHub CLI
 │   │   ├── pr-monitor/           # PR feedback monitoring
 │   │   ├── markdown-link-checker/ # Fast link validation for CI/CD
@@ -260,12 +260,12 @@ For enterprise environments requiring custom certificates, customize [`automatio
 7. **Meme Generator** - Create memes with templates
 8. **ElevenLabs Speech** - Advanced TTS with v3 model, 50+ audio tags, 74 languages ([Documentation](tools/mcp/mcp_elevenlabs_speech/docs/README.md))
 9. **Video Editor** - AI-powered video editing with transcription and scene detection ([Documentation](tools/mcp/mcp_video_editor/README.md))
-10. **Virtual Character** - AI agent embodiment in virtual worlds (VRChat, Blender, Unity) ([Documentation](tools/mcp/mcp_virtual_character/README.md))
+10. **Virtual Character** - AI agent embodiment in VRChat over OSC ([Documentation](tools/mcp/mcp_virtual_character/README.md))
 11. **GitHub Board** - GitHub Projects v2 board management, work claiming, agent coordination ([Documentation](tools/mcp/mcp_github_board/docs/README.md))
 12. **AI Toolkit** - LoRA training interface (remote: 192.168.0.222:8020)
 13. **ComfyUI** - Image generation interface (remote: 192.168.0.222:8013)
 14. **Memory Explorer** - Process memory exploration for agent integration with legacy software (Rust)
-15. **AgentCore Memory** - Multi-provider AI memory (AWS AgentCore or ChromaDB) ([Documentation](tools/mcp/mcp_agentcore_memory/docs/README.md))
+15. **AgentCore Memory** - Self-hosted agent memory on ChromaDB ([Documentation](tools/mcp/mcp_agentcore_memory/docs/README.md))
 16. **Reaction Search** - Semantic search for anime reaction images (Rust)
 17. **Desktop Control** - Cross-platform desktop automation for Linux and Windows ([Documentation](tools/mcp/mcp_desktop_control/README.md))
 18. **Sprite Sheet** - Programmatic pixel art and sprite sheet creation ([Documentation](tools/mcp/mcp_sprite_sheet/README.md))

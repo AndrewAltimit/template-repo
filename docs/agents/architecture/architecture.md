@@ -29,12 +29,13 @@ Monitors watch GitHub events and trigger agents:
 - **IssueMonitor**:
   - Monitors GitHub issues
   - Detects trigger keywords
-  - Creates PRs using appropriate agents
+  - Posts the agent's answer as a comment. It creates no branch or PR; the [board worker](../board-workflow.md#stage-4-pr-creation) does that
 
 - **PRMonitor**:
   - Monitors pull requests
-  - Handles review feedback
-  - Implements fixes automatically
+  - Detects trigger keywords
+  - Pins `[Approved]` requests to the head commit
+  - Posts the agent's answer as a comment. It does not commit or push
 
 ### 3. Security
 
@@ -57,27 +58,25 @@ Utility functions for common operations:
 ## Data Flow
 
 ```
-GitHub Event (Issue/PR)
-    ↓
-Monitor detects trigger
-    ↓
-Security validation
-    ↓
-Agent selection
-    ↓
-Code generation
-    ↓
-GitHub action (comment/PR)
+Workflow or local run
+    |
+Monitor lists open items updated in the last 24 hours
+    |
+Trigger from an approver, not yet answered
+    |
+Security checks (account, action, repository, rate limit)
+    |
+Agent runs
+    |
+Comment on the issue or PR
 ```
+
+Automatic fixes on pull requests are not part of this CLI's monitors. They run in `automation-cli review respond` and `review failure`; see [Review Auto-Response](../auto-response.md).
 
 ## Agent Selection
 
-Agents are selected based on:
-
-1. **Trigger keyword**: e.g., `[Approved][OpenCode]`
-2. **Availability**: Is the agent installed/accessible?
-3. **Priority**: Higher priority agents preferred
-4. **Capabilities**: Does agent support required features?
+1. **Named in the trigger**: `[Approved][OpenCode]` uses OpenCode. If it is not available, the request fails with a message
+2. **Not named**: the available agent with the highest built-in priority is used
 
 ## Extensibility
 
@@ -102,11 +101,9 @@ Configuration is managed through:
    - `GITHUB_TOKEN`: GitHub authentication
    - `GITHUB_REPOSITORY`: Target repository
    - `OPENROUTER_API_KEY`: OpenRouter agents
-   - `ANTHROPIC_API_KEY`: Claude API
 
 2. **Config files**:
-   - `.agents.yaml`: Agent configuration
-   - Security configuration
+   - `.agents.yaml`: `security` and `pr_review` sections
 
 ## Deployment
 

@@ -1,2428 +1,833 @@
 \documentclass[11pt,letterpaper]{article}
+\PassOptionsToPackage{obeyspaces,spaces}{url}
+\input{../../latex/report-style}
 
-% ============================================================================
-% PACKAGES
-% ============================================================================
-\usepackage[utf8]{inputenc}
-\usepackage[T1]{fontenc}
-\usepackage{helvet}
-\renewcommand{\familydefault}{\sfdefault}
-\usepackage[margin=0.85in, headheight=28pt]{geometry}
-\usepackage{graphicx}
-\usepackage{xcolor}
-\usepackage{tikz}
-\usepackage{tcolorbox}
-\usepackage{booktabs}
-\usepackage{enumitem}
-\usepackage{hyperref}
-\usepackage{fancyhdr}
-\usepackage{titlesec}
-\usepackage{multicol}
-\usepackage{listings}
-\usepackage{upquote}
-\usepackage{amsmath,amssymb}
-\usepackage{pgfplots}
-\usepackage{array}
-\usepackage{longtable}
-
-% Ragged-right paragraph columns to prevent word spacing issues
-\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
-
-% Increase vertical spacing between table rows for readability
-\renewcommand{\arraystretch}{1.3}
-
-\usepackage{colortbl}
-\usepackage{pifont}
-\usepackage{setspace}
-\usepackage{parskip}
-\usepackage{caption}
-\usepackage{tabularx}
-\usepackage{needspace}
-\usepackage{tocloft}
-
-\pgfplotsset{compat=1.18}
-\usetikzlibrary{shapes.geometric, arrows.meta, positioning, calc, decorations.pathreplacing, backgrounds, fit, shadows.blur, matrix, patterns, fadings, shadings}
-
-% ============================================================================
-% COLOR DEFINITIONS - Virtual Character Theme (Teal/Purple/Pink)
-% ============================================================================
-\definecolor{vcdark}{HTML}{1A1A2E}           % Deep navy-purple
-\definecolor{vcprimary}{HTML}{16213E}        % Dark blue
-\definecolor{vcteal}{HTML}{0F969C}           % Primary teal
-\definecolor{vclightteal}{HTML}{6BC6C6}      % Light teal
-\definecolor{vcpurple}{HTML}{7B2CBF}         % Accent purple
-\definecolor{vcpink}{HTML}{E056FD}           % Bright pink
-\definecolor{vcgold}{HTML}{F4D35E}           % Gold accent
-\definecolor{successgreen}{HTML}{2ECC71}     % Success green
-\definecolor{warningamber}{HTML}{F39C12}     % Warning amber
-\definecolor{dangerred}{HTML}{E74C3C}        % Danger red
-\definecolor{infoteal}{HTML}{17A2B8}         % Info teal
-\definecolor{coolgray}{HTML}{6C757D}         % Cool gray
-\definecolor{lightgray}{HTML}{F8F9FA}        % Light background
-\definecolor{codebg}{HTML}{F7F7F7}           % Light code background
-\definecolor{codetext}{HTML}{333333}         % Dark code text
-\definecolor{codekeyword}{HTML}{7B2CBF}      % Purple keywords
-\definecolor{codestring}{HTML}{0F969C}       % Teal strings
-\definecolor{codecomment}{HTML}{808080}      % Gray comments
-\definecolor{codeborder}{HTML}{E0E0E0}       % Border color
-
-% ============================================================================
-% HYPERREF SETUP
-% ============================================================================
+% Palette: navy cover, teal accent, violet for speech, pink for the avatar
+\definecolor{vcdark}{HTML}{1A1A2E}
+\definecolor{vcprimary}{HTML}{16213E}
+\definecolor{vcteal}{HTML}{0B7378}
+\definecolor{vclightteal}{HTML}{6BC6C6}
+\definecolor{vcpurple}{HTML}{6A24A6}
+\definecolor{vcpink}{HTML}{E056FD}
+\definecolor{vcmagenta}{HTML}{A82CC2}
+\definecolor{vcred}{HTML}{B3261E}
+\colorlet{vcviolet}{vcpurple!50!white}
+\reporttheme{vcdark}{vcprimary}{vcteal}
+\reportmeta{VIRTUAL CHARACTER}{Virtual Character System Guide, v3.0}
 \hypersetup{
-  colorlinks=true,
-  linkcolor=vcteal,
-  urlcolor=vcpurple,
-  pdftitle={Virtual Character System - Dual-Speed Cognitive Architecture},
-  pdfauthor={AI Agent Team}
-}
+  pdftitle={Virtual Character System Guide (v3.0, December 2026)},
+  pdfauthor={template-repo documentation},
+  pdfsubject={Driving a VRChat avatar and its voice from an AI agent over MCP},
+  pdfkeywords={MCP, VRChat, OSC, ElevenLabs, avatar, AI agent, text to speech}}
+\reportbox{warnbox}{Caution}{vcred}
+\reportbox{ideabox}{Design proposal}{vcpurple}
 
-% ============================================================================
-% SPACING AND TYPOGRAPHY
-% ============================================================================
-\setstretch{1.15}
-\setlength{\parskip}{0.5em}
-\setlist{nosep, leftmargin=1.5em, itemsep=0.3em}
-
-% ============================================================================
-% PAGE STYLE
-% ============================================================================
-\pagestyle{fancy}
-\fancyhf{}
-\fancyhead[L]{%
-  \begin{tikzpicture}[baseline=-0.5ex]
-    \fill[vcteal] (0,0) circle (0.15);
-    \fill[vcpurple] (0.35,0) circle (0.1);
-    \fill[vcpink] (0.6,0) circle (0.06);
-  \end{tikzpicture}
-  \hspace{0.3em}\textcolor{vcprimary}{\textsf{\textbf{Virtual Character}}}%
-}
-\fancyhead[R]{\textcolor{coolgray}{\textsf{\thepage}}}
-\fancyfoot[C]{\textcolor{coolgray}{\small\textsf{Dual-Speed Cognitive Architecture Guide}}}
-\renewcommand{\headrulewidth}{0pt}
-\renewcommand{\footrulewidth}{0pt}
-
-\fancyheadoffset{0pt}
-\setlength{\headheight}{32pt}
-
-% ============================================================================
-% SECTION FORMATTING
-% ============================================================================
-\titleformat{\section}
-  {\normalfont\LARGE\bfseries\color{vcprimary}}
-  {\colorbox{vcteal}{\textcolor{white}{\thesection}}}{0.8em}{}
-\titleformat{\subsection}
-  {\normalfont\Large\bfseries\color{vcprimary!80}}
-  {\thesubsection}{0.6em}{}
-\titleformat{\subsubsection}
-  {\normalfont\large\color{coolgray}\bfseries}
-  {\thesubsubsection}{0.5em}{}
-
-\titlespacing*{\section}{0pt}{3ex plus 1ex minus .2ex}{2ex plus .2ex}
-\titlespacing*{\subsection}{0pt}{2.5ex plus 1ex minus .2ex}{1.5ex plus .2ex}
-
-% Keep headings together with the text that follows them
-\newcommand{\sectionbreak}{\needspace{8\baselineskip}}
-\newcommand{\subsectionbreak}{\needspace{7\baselineskip}}
-
-% ============================================================================
-% FLOATS AND CAPTIONS
-% ============================================================================
-\captionsetup{font={small,sf}, labelfont={bf,color=vcprimary}, labelsep=period, margin=1em}
-\captionsetup[figure]{skip=8pt}
-\captionsetup[table]{position=above, skip=6pt}
-\captionsetup[lstlisting]{font={small,sf}, labelfont={bf,color=vcteal}, labelsep=period, skip=4pt}
-\setlength{\textfloatsep}{14pt plus 4pt minus 4pt}
-\setlength{\floatsep}{12pt plus 4pt minus 4pt}
-\setlength{\intextsep}{12pt plus 4pt minus 4pt}
-\renewcommand{\topfraction}{0.85}
-\renewcommand{\bottomfraction}{0.6}
-\renewcommand{\textfraction}{0.12}
-\renewcommand{\floatpagefraction}{0.75}
-\setcounter{topnumber}{3}
-\setcounter{totalnumber}{4}
-
-\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
-
-% Compact style for the end-of-part summary boxes
-\tcbset{partsummary/.style={left=10pt, right=10pt, top=5pt, bottom=5pt, toptitle=1pt, bottomtitle=1pt, before upper={\setstretch{1.0}}}}
-
-% Shared TikZ styles for architecture diagrams
+% Inline code that may break after an underscore or slash
+\DeclareUrlCommand\code{\def\UrlFont{\ttfamily}\def\UrlBreaks{\do\_\do\/}\def\UrlBigBreaks{}}
+\newcommand{\rf}[1]{~[\ref{ref:#1}]}
 \tikzset{
-  vcnode/.style={rectangle, rounded corners=4pt, draw=#1, fill=#1!10, align=center,
-    font=\footnotesize\sffamily, inner sep=4pt, minimum height=0.75cm},
-  vcgroup/.style={rectangle, rounded corners=8pt, draw=#1!60, fill=#1!4, inner sep=8pt},
-  vcgrouplabel/.style={font=\footnotesize\sffamily\bfseries, text=#1},
-  vcnote/.style={font=\scriptsize\sffamily\itshape, text=coolgray},
-  vcarrow/.style={-Stealth, thick, draw=coolgray!80},
-  vcdash/.style={Stealth-Stealth, dashed, thick, draw=coolgray!60}
+  speech/.style={rsnode,draw=vcpurple,fill=vcpurple!8},
+  avatar/.style={rsnode,draw=vcmagenta,fill=vcpink!10},
+  idea/.style={rsnode,draw=vcpurple,dashed,fill=white},
+  artlabel/.style={inner sep=0,font=\sffamily\bfseries\fontsize{8.5}{10}\selectfont},
+  every node/.append style={execute at begin node={\hyphenpenalty=10000\exhyphenpenalty=10000\relax}},
 }
 
-% ============================================================================
-% TOC STYLING
-% ============================================================================
-\setcounter{tocdepth}{2}
-\renewcommand{\cfttoctitlefont}{\normalfont\LARGE\bfseries\color{vcprimary}}
-\renewcommand{\cftsecfont}{\bfseries\color{vcprimary}}
-\renewcommand{\cftsecpagefont}{\bfseries\color{vcprimary}}
-\renewcommand{\cftsubsecfont}{\color{vcprimary!80}}
-\renewcommand{\cftsubsecpagefont}{\color{coolgray}}
-\setlength{\cftsecnumwidth}{2.2em}
-\setlength{\cftsubsecindent}{2.2em}
-\setlength{\cftsubsecnumwidth}{2.8em}
-\setlength{\cftbeforesecskip}{0.2em}
-\setlength{\cftbeforesubsecskip}{0pt}
-\setlength{\cftbeforetoctitleskip}{0pt}
-\setlength{\cftaftertoctitleskip}{1em}
-
-% ============================================================================
-% TCOLORBOX ENVIRONMENTS
-% ============================================================================
-\tcbuselibrary{skins,breakable,hooks}
-
-% Key Concept Box
-\newtcolorbox{keybox}[1][Key Concept]{
-  enhanced,
-  breakable,
-  colback=vcteal!5,
-  colframe=vcteal,
-  colbacktitle=vcteal,
-  coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\faBrain\hspace{0.5em}#1},
-  boxrule=0pt,
-  leftrule=4pt,
-  arc=0pt,
-  outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt,
-  shadow={2pt}{-2pt}{0pt}{black!20}
-}
-
-% Warning Box
-\newtcolorbox{warnbox}[1][Warning]{
-  enhanced,
-  breakable,
-  colback=dangerred!5,
-  colframe=dangerred,
-  colbacktitle=dangerred,
-  coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\faExclamationTriangle\hspace{0.5em}#1},
-  boxrule=0pt,
-  leftrule=4pt,
-  arc=0pt,
-  outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt,
-  shadow={2pt}{-2pt}{0pt}{black!15}
-}
-
-% Success/Tip Box
-\newtcolorbox{tipbox}[1][Pro Tip]{
-  enhanced,
-  breakable,
-  colback=successgreen!8,
-  colframe=successgreen,
-  colbacktitle=successgreen,
-  coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\faCheckCircle\hspace{0.5em}#1},
-  boxrule=0pt,
-  leftrule=4pt,
-  arc=0pt,
-  outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt,
-  shadow={2pt}{-2pt}{0pt}{black!15}
-}
-
-% System Box - Purple accent
-\newtcolorbox{systembox}[1][System Component]{
-  enhanced,
-  breakable,
-  colback=vcpurple!5,
-  colframe=vcpurple,
-  colbacktitle=vcpurple,
-  coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\faCog\hspace{0.5em}#1},
-  boxrule=0pt,
-  leftrule=4pt,
-  arc=0pt,
-  outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt,
-  shadow={2pt}{-2pt}{0pt}{black!15}
-}
-
-% Info Box
-\newtcolorbox{infobox}[1][Note]{
-  enhanced,
-  breakable,
-  colback=infoteal!5,
-  colframe=infoteal,
-  colbacktitle=infoteal,
-  coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\faInfoCircle\hspace{0.5em}#1},
-  boxrule=0pt,
-  leftrule=4pt,
-  arc=0pt,
-  outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt,
-  shadow={2pt}{-2pt}{0pt}{black!15}
-}
-
-% TL;DR Summary Box
-\newtcolorbox{tldrbox}{
-  enhanced,
-  breakable,
-  colback=vcprimary!3,
-  colframe=vcprimary,
-  boxrule=1.5pt,
-  arc=8pt,
-  outer arc=8pt,
-  left=15pt, right=15pt, top=12pt, bottom=12pt,
-  fontupper=\small,
-  before upper={\textcolor{vcteal}{\faRocket}\hspace{0.5em}\textbf{TL;DR}\hspace{0.8em}},
-  shadow={3pt}{-3pt}{0pt}{black!20}
-}
-
-% ============================================================================
-% CODE LISTING STYLE
-% ============================================================================
-\lstdefinestyle{moderncode}{
-  basicstyle=\ttfamily\footnotesize\color{codetext},
-  keywordstyle=\color{codekeyword}\bfseries,
-  stringstyle=\color{codestring},
-  commentstyle=\color{codecomment}\itshape,
-  backgroundcolor=\color{codebg},
-  frame=single,
-  rulecolor=\color{codeborder},
-  framesep=8pt,
-  numbers=left,
-  numberstyle=\tiny\color{coolgray},
-  numbersep=12pt,
-  breaklines=true,
-  showstringspaces=false,
-  tabsize=4,
-  xleftmargin=25pt,
-  framexleftmargin=20pt,
-  aboveskip=1em,
-  belowskip=1em,
-  literate={`}{\`}1
-}
-\lstdefinelanguage{Rust}{
-  morekeywords={async,await,fn,pub,struct,impl,enum,match,let,mut,self,Self,use,mod,crate,super,trait,where,for,in,if,else,return,true,false,Some,None,Ok,Err,Result,Option,Vec,String,HashMap,Arc,RwLock,Box,dyn},
-  sensitive=true,
-  morecomment=[l]{//},
-  morecomment=[s]{/*}{*/},
-  morestring=[b]",
-}
-\lstset{style=moderncode, language=Rust}
-
-% ============================================================================
-% ICON COMMANDS (pifont replacements)
-% ============================================================================
-\newcommand{\faRobot}{\ding{70}}
-\newcommand{\faCheck}{\ding{51}}
-\newcommand{\faCheckCircle}{\ding{51}}
-\newcommand{\faTimes}{\ding{55}}
-\newcommand{\faTimesCircle}{\ding{55}}
-\newcommand{\faExclamationTriangle}{\ding{74}}
-\newcommand{\faExclamationCircle}{\ding{74}}
-\newcommand{\faLightbulb}{\ding{72}}
-\newcommand{\faInfoCircle}{\ding{73}}
-\newcommand{\faRocket}{\ding{228}}
-\newcommand{\faDatabase}{\ding{115}}
-\newcommand{\faTachometerAlt}{\ding{99}}
-\newcommand{\faCloud}{\ding{110}}
-\newcommand{\faBrain}{\ding{70}}
-\newcommand{\faServer}{\ding{115}}
-\newcommand{\faProjectDiagram}{\ding{118}}
-\newcommand{\faLayerGroup}{\ding{115}}
-\newcommand{\faCode}{\texttt{</>}}
-\newcommand{\faCog}{\ding{70}}
-\newcommand{\faCogs}{\ding{70}}
-\newcommand{\faShieldAlt}{\ding{110}}
-\newcommand{\faKey}{\ding{70}}
-\newcommand{\faEye}{\ding{70}}
-\newcommand{\faCloudUploadAlt}{\ding{110}}
-\newcommand{\faChartLine}{\ding{70}}
-\newcommand{\faBook}{\ding{70}}
-\newcommand{\faFileCode}{\ding{70}}
-\newcommand{\faListAlt}{\ding{70}}
-\newcommand{\faClock}{\ding{70}}
-\newcommand{\faSearch}{\ding{70}}
-\newcommand{\faVolumeUp}{\ding{70}}
-\newcommand{\faUser}{\ding{70}}
-\newcommand{\faHeart}{\ding{70}}
-\newcommand{\faBolt}{\ding{70}}
-\newcommand{\faSync}{\ding{70}}
-\newcommand{\faMicrophone}{\ding{70}}
-
-% ============================================================================
-% PART DIVIDER BANNER (matches the integration guide cover)
-% ============================================================================
-% Light violet for strokes and labels on the dark navy cover and banners
-\colorlet{vcviolet}{vcpurple!55!white}
-
-% Label style shared by the cover and part illustrations
-\tikzset{
-  artlabel/.style={inner sep=0, font=\sffamily\bfseries\fontsize{6.5}{7}\selectfont},
-}
-
-% \vcwheel{inner radius}{outer radius}{active segment 0-13}
-% The 14 canonical emotions as a ring of segments (teal -> violet -> pink),
-% with PAD axes inside and one emotion state interpolating toward the
-% active segment. Drawn around the current origin.
-\newcommand{\vcwheel}[3]{%
-  \foreach \i in {0,...,13} {
-    \pgfmathsetmacro{\sa}{90+\i*360/14+1.2}
-    \pgfmathsetmacro{\sb}{90+(\i+1)*360/14-1.2}
-    \ifnum\i<7
-      \pgfmathtruncatemacro{\mix}{100-\i*16}
-      \colorlet{wedge}{vclightteal!\mix!vcviolet}
-    \else
-      \pgfmathtruncatemacro{\mix}{100-(\i-7)*16}
-      \colorlet{wedge}{vcviolet!\mix!vcpink}
-    \fi
-    \ifnum\i=#3
-      \fill[wedge] (\sa:#1) arc[start angle=\sa, end angle=\sb, radius=#1]
-        -- (\sb:#2) arc[start angle=\sb, end angle=\sa, radius=#2] -- cycle;
-    \else
-      \fill[wedge, opacity=0.5] (\sa:#1) arc[start angle=\sa, end angle=\sb, radius=#1]
-        -- (\sb:#2) arc[start angle=\sb, end angle=\sa, radius=#2] -- cycle;
-    \fi
-  }
-  % PAD axes (pleasure, arousal, dominance)
-  \foreach \ang in {90,210,330} {
-    \draw[white!30!vcdark, line width=0.4pt] (0,0) -- (\ang:0.82*#1);
-    \fill[white!45!vcdark] (\ang:0.82*#1) circle (0.035*#2);
-  }
-  \draw[white!18!vcdark, line width=0.4pt] (0,0) circle (0.5*#1);
-  % Interpolation trail toward the current state
-  \foreach \t/\op in {0/0.25, 1/0.45, 2/0.65, 3/0.85} {
-    \pgfmathsetmacro{\px}{(-0.42+0.2*\t)*#1}
-    \pgfmathsetmacro{\py}{(-0.34+0.05*\t+0.03*\t*\t)*#1}
-    \fill[white, opacity=\op] (\px,\py) circle (0.022*#2);
-  }
-  \pgfmathsetmacro{\aa}{90+(#3+0.5)*360/14}%
-  \draw[vcpink, line width=0.8pt] (0.40*#1,0.34*#1) -- (\aa:0.98*#1);
-  \fill[vcdark] (0.40*#1,0.34*#1) circle (0.045*#2);
-  \draw[white, line width=0.8pt] (0.40*#1,0.34*#1) circle (0.045*#2);
-}
-
-% \partbanner{numeral}{title}{subtitle}{illustration}
-% Full-bleed 10cm band flush with the page top. The illustration is drawn
-% in local cm coordinates inside an 8.2cm x 7.5cm box whose origin is its
-% bottom-left corner, vertically centered in the band.
-\newcommand{\partbanner}[4]{%
-  \clearpage
-  \thispagestyle{empty}%
-  \noindent\begin{tikzpicture}[remember picture, overlay]
-    \begin{scope}[shift={(current page.north west)}]
-      % Band
-      \fill[vcdark] (0,0) rectangle (\paperwidth,-10cm);
-      % Subtle texture: dot lattice (as on the cover)
-      \foreach \x in {0.9,1.8,...,21.0} {
-        \foreach \y in {-0.9,-1.8,...,-9.5} {
-          \fill[white, opacity=0.045] (\x,\y) circle (0.018);
-        }
-      }
-      % Bottom accent rule
-      \fill[vcteal] (0,-10cm) rectangle (\paperwidth,-9.958cm);
-      % Text column
-      \node[anchor=west, inner sep=0, text width=8.8cm, align=left]
-        at (2.159cm,-5cm) {%
-          \setstretch{1}\setlength{\parskip}{0pt}%
-          {\color{vclightteal}\sffamily\bfseries\fontsize{9}{11}\selectfont PART #1}\par
-          \vspace{0.35cm}%
-          \begin{minipage}{8cm}\raggedright{\color{white}\sffamily\bfseries\fontsize{30}{34}\selectfont #2\par}\end{minipage}\par
-          \vspace{0.3cm}%
-          {\color{vcteal}\rule{2.5cm}{2pt}}\par
-          \vspace{0.3cm}%
-          \begin{minipage}{8.5cm}\raggedright
-            {\color{white!70}\sffamily\fontsize{11}{14}\selectfont #3\par}
-          \end{minipage}%
-        };
-      % Illustration box
-      \begin{scope}[shift={(0.52\paperwidth,-8.75cm)}]
-        #4
-      \end{scope}
-    \end{scope}
-  \end{tikzpicture}\par
-  \vspace*{7.9cm}%
-}
-
-% "What's Covered" summary box shown under each part banner
-\newcommand{\partcovered}[1]{%
-  \begin{center}
-  \begin{minipage}{0.88\textwidth}
-    \begin{tcolorbox}[
-      enhanced,
-      colback=white,
-      colframe=vcteal!50,
-      boxrule=1pt,
-      arc=6pt,
-      left=15pt, right=15pt, top=12pt, bottom=12pt,
-      shadow={2pt}{-2pt}{0pt}{black!15}
-    ]
-    \textcolor{vcprimary}{\faListAlt\hspace{0.5em}\textbf{What's Covered}}
-    \vspace{0.5em}
-
-    #1
-    \end{tcolorbox}
-  \end{minipage}
-  \end{center}
-}
-
-% ============================================================================
-% DOCUMENT
-% ============================================================================
 \begin{document}
 
-% ============================================================================
-% TITLE PAGE
-% ============================================================================
+% ---------------------------------------------------------------- COVER
 \begin{titlepage}
-% Integration guide cover. Illustration: "Dual-Speed Cognition".
-% A fast inner loop (reactions under 100 ms) turns inside a slow outer
-% loop (reasoning over 2-30 s) around the cognitive orchestrator. Their
-% output drives a ring of the 14 canonical emotions with PAD axes inside,
-% and the resulting expression fans out along channels to the backends.
-% Coordinates are in cm from the bottom-left corner of the page.
-\begin{tikzpicture}[remember picture, overlay]
+\thispagestyle{empty}
+\begin{tikzpicture}[remember picture,overlay]
 \begin{scope}[shift={(current page.south west)}]
-  % Background
   \fill[vcdark] (0,0) rectangle (21.59,27.94);
-
-  % Subtle texture: dot lattice
-  \foreach \x in {0.9,1.8,...,21.0} {
-    \foreach \y in {0.9,1.8,...,27.2} {
-      \fill[white, opacity=0.045] (\x,\y) circle (0.018);
-    }
-  }
-
-  % Masthead
+  \foreach \x in {0.9,1.8,...,21.0} { \foreach \y in {0.9,1.8,...,27.2} {
+    \fill[white,opacity=0.045] (\x,\y) circle (0.018); } }
   \fill[vcdark!78!black] (0,26.34) rectangle (21.59,27.94);
-  \fill[vcteal] (0,26.34) rectangle (21.59,26.382);
-  \node[anchor=west, inner sep=0, text=vclightteal,
-        font=\sffamily\bfseries\fontsize{8.5}{10}\selectfont]
-    at (1.5,27.14) {INTEGRATION GUIDE};
-  \node[anchor=east, inner sep=0, text=white!72,
-        font=\sffamily\bfseries\fontsize{8.5}{10}\selectfont]
-    at (20.09,27.14) {VIRTUAL CHARACTER\enspace\textbar\enspace VERSION 2.1\enspace\textbar\enspace DECEMBER 2025};
-
-  % ==== Illustration zone (y = 12.9 .. 25.1) ====
-  \begin{scope}[yshift=-0.6cm]
-
-  % ---- Dual-speed cognition: slow outer loop, fast inner loop
-  \begin{scope}[shift={(5.6,19.0)}]
-    \fill[vcprimary] (0,0) circle (4.0);
-    % slow mind: outer loop with few, long reasoning phases
-    \draw[vcviolet, opacity=0.25, line width=0.4pt] (0,0) circle (4.35);
-    \draw[vcviolet, line width=1.6pt] (0,0) circle (4.0);
-    \foreach \a in {20,110,200,290} {
-      \draw[vcviolet, line width=4pt, opacity=0.45] (\a:4.0) arc[start angle=\a, end angle=\a+48, radius=4.0];
-    }
-    \foreach \a in {68,158,248,338} {
-      \fill[vcdark] (\a:4.0) circle (0.15);
-      \draw[vcviolet, line width=0.8pt] (\a:4.0) circle (0.15);
-    }
-    % escalation spokes between the two loops
-    \foreach \a in {68,158,248,338} {
-      \draw[white!28!vcdark, line width=0.4pt, dash pattern=on 1.5pt off 1.5pt] (\a:1.95) -- (\a:3.8);
-    }
-    \draw[white!12!vcdark, line width=0.4pt] (0,0) circle (2.9);
-    % fast mind: inner loop with dense, short reaction ticks
-    \draw[vclightteal, line width=1.6pt] (0,0) circle (1.7);
-    \foreach \k in {0,...,23} {
-      \draw[vclightteal, line width=0.8pt] ({\k*15}:1.52) -- ({\k*15}:1.88);
-    }
-    \draw[vclightteal, opacity=0.2, line width=5pt] (0,0) circle (1.7);
-    % orchestrator core
-    \fill[vcteal, opacity=0.25] (0,0) circle (0.75);
-    \fill[vcdark] (0,0) circle (0.42);
-    \draw[white, line width=1.6pt] (0,0) circle (0.42);
-    \fill[vclightteal] (0,0) circle (0.17);
-  \end{scope}
-  % loop labels with leaders
-  \draw[vcviolet, opacity=0.7, line width=0.4pt] (2.77,21.83) -- (2.77,24.15);
-  \node[artlabel, anchor=south west] at (2.77,24.3)
-    {\textcolor{vcviolet}{SLOW MIND}\enspace\textcolor{white!55!vcdark}{2--30 S}};
-  \draw[vclightteal, opacity=0.7, line width=0.4pt] (6.45,20.47) -- (6.45,24.15);
-  \node[artlabel, anchor=south west] at (6.45,24.3)
-    {\textcolor{vclightteal}{FAST MIND}\enspace\textcolor{white!55!vcdark}{{<}100 MS}};
-
-  % ---- Emotion sync: cognition drives the emotion model
-  \draw[vclightteal, line width=0.8pt] (9.6,19.0) -- (10.75,19.0);
-  \fill[vclightteal] (9.6,19.0) circle (0.06);
-
-  % ---- 14 canonical emotions with PAD space
-  \begin{scope}[shift={(13.9,19.0)}]
+  \fill[vcteal] (0,26.34) rectangle (21.59,26.39);
+  \node[artlabel,anchor=west,text=vclightteal] at (1.5,27.14) {INTEGRATION GUIDE};
+  \node[artlabel,anchor=east,text=white!75] at (20.09,27.14) {VERSION 3.0\enspace\textbar\enspace DECEMBER 2026};
+  \begin{scope}[yshift=-1.1cm]
+  % agent
+  \fill[vcprimary] (3.4,19.4) circle (1.75);
+  \draw[vclightteal,line width=1.6pt] (3.4,19.4) circle (1.75);
+  \foreach \k in {0,...,23} \draw[vclightteal,line width=0.8pt] ($(3.4,19.4)+({\k*15}:1.58)$) -- ($(3.4,19.4)+({\k*15}:1.92)$);
+  \fill[vclightteal,opacity=0.25] (3.4,19.4) circle (0.7);
+  \draw[white,line width=1.6pt] (3.4,19.4) circle (0.4); \fill[vclightteal] (3.4,19.4) circle (0.16);
+  \node[artlabel,text=vclightteal,anchor=north] at (3.4,17.1) {AI AGENT};
+  % tool calls
+  \draw[vclightteal!50!vcdark,line width=0.8pt] (5.45,19.4) -- (7.75,19.4);
+  \foreach \x in {5.6,6.2,6.8,7.4} \fill[vclightteal] (\x,19.27) rectangle ++(0.3,0.26);
+  \node[artlabel,text=white!65,anchor=south] at (6.6,19.95) {MCP TOOLS};
+  % ten emotions
+  \begin{scope}[shift={(11.1,19.4)}]
     \fill[vcprimary] (0,0) circle (3.15);
-    \vcwheel{2.25}{3.05}{12}
+    \foreach \i in {0,...,9} {
+      \pgfmathsetmacro{\sa}{90+\i*36+1.6}\pgfmathsetmacro{\sb}{90+(\i+1)*36-1.6}
+      \pgfmathtruncatemacro{\mix}{100-\i*11}
+      \colorlet{wedge}{vclightteal!\mix!vcpink}
+      \pgfmathsetmacro{\op}{\i==8 ? 1 : 0.55}
+      \fill[wedge,opacity=\op] (\sa:2.3) arc[start angle=\sa,end angle=\sb,radius=2.3]
+        -- (\sb:3.05) arc[start angle=\sb,end angle=\sa,radius=3.05] -- cycle;
+    }
+    % simple avatar bust
+    \fill[white!88] (0,0.55) circle (0.62);
+    \begin{scope}\clip (0,0) circle (2.12);
+      \fill[white!88] (0,-1.75) ellipse (1.35 and 1.55);\end{scope}
+    \draw[vcprimary,line width=1.2pt] (-0.24,0.62) -- (-0.24,0.75) (0.24,0.62) -- (0.24,0.75);
+    \draw[vcprimary,line width=1.2pt] (-0.24,0.36) arc[start angle=200,end angle=340,radius=0.255];
   \end{scope}
-  \node[artlabel, anchor=north] at (13.9,15.45)
-    {\textcolor{vcpink!70!white}{14 EMOTIONS}\enspace\textcolor{white!55!vcdark}{PAD SPACE}};
-
-  % ---- Output channels to backends
-  \foreach \ang/\by/\name/\live in {40/22.3/VRCHAT/1, 13/20.2/BLENDER/1, -13/18.1/UNITY/1, -40/16.0/UNREAL/0} {
-    \pgfmathsetmacro{\sx}{13.9+3.15*cos(\ang)}
-    \pgfmathsetmacro{\sy}{19.0+3.15*sin(\ang)}
-    \ifnum\live=1
-      \draw[vcpink!70!white, opacity=0.8, line width=0.8pt]
-        (\sx,\sy) .. controls ({(\sx+18.2)/2},\sy) and ({(\sx+18.2)/2},\by) .. (18.2,\by);
-      \fill[vcdark] (18.4,\by) circle (0.2);
-      \draw[vcpink!70!white, line width=1.6pt] (18.4,\by) circle (0.2);
-      \fill[vcpink!70!white] (18.4,\by) circle (0.08);
-      \node[artlabel, anchor=west, text=white!80!vcdark] at (18.8,\by) {\name};
-    \else
-      \draw[white!35!vcdark, line width=0.8pt, dash pattern=on 2pt off 2pt]
-        (\sx,\sy) .. controls ({(\sx+18.2)/2},\sy) and ({(\sx+18.2)/2},\by) .. (18.2,\by);
-      \fill[vcdark] (18.4,\by) circle (0.2);
-      \draw[white!35!vcdark, line width=1.6pt] (18.4,\by) circle (0.2);
-      \node[artlabel, anchor=west, text=white!40!vcdark] at (18.8,\by) {\name};
-    \fi
+  \node[artlabel,text=vcpink!70!white,anchor=north] at (11.1,15.8) {TEN EMOTIONS};
+  \foreach \ang/\by/\name in {38/22.6/EMOTES,13/20.5/MOVEMENT,-13/18.3/SPEECH,-38/16.2/PARAMETERS} {
+    \pgfmathsetmacro{\sx}{11.1+3.15*cos(\ang)}\pgfmathsetmacro{\sy}{19.4+3.15*sin(\ang)}
+    \draw[vcpink!70!white,opacity=0.8,line width=0.8pt] (\sx,\sy) .. controls ({(\sx+16.2)/2},\sy) and ({(\sx+16.2)/2},\by) .. (16.2,\by);
+    \fill[vcdark] (16.4,\by) circle (0.2); \draw[vcpink!70!white,line width=1.6pt] (16.4,\by) circle (0.2);
+    \fill[vcpink!70!white] (16.4,\by) circle (0.08);
+    \node[artlabel,anchor=west,text=white!80] at (16.85,\by) {\name};
   }
-
   \end{scope}
-
-  % ==== Title block ====
-  \node (sub) [anchor=south west, inner sep=0, text width=14cm, align=left,
-               text=white!75, font=\sffamily\fontsize{12.5}{16}\selectfont]
-    at (1.5,6.0)
-    {\hyphenpenalty=10000 Dual-Speed Cognitive Architecture. A comprehensive middleware for AI agent
-     embodiment in virtual worlds, with unified emotion taxonomy, multi-modal
-     expression, and persistent personality memory.};
+  \node (sub) [anchor=south west,inner sep=0,text width=15.5cm,align=left,text=white!80,font=\sffamily\fontsize{13}{17}\selectfont]
+    at (1.5,5.6) {How an AI agent drives a VRChat avatar and its voice over the Model Context Protocol: what the code does today, how to run it, and what is still a design};
   \fill[vcteal] ([yshift=0.45cm]sub.north west) rectangle ++(3cm,2pt);
-  \node (ttl) [anchor=south west, inner sep=0, text width=15.5cm, align=left,
-               text=white, font=\sffamily\bfseries\fontsize{34}{38}\selectfont]
-    at ([yshift=0.95cm]sub.north west)
-    {Virtual Character\\System Guide};
-  \node[anchor=south west, inner sep=0, text=vclightteal,
-        font=\sffamily\bfseries\fontsize{9}{11}\selectfont]
-    at ([yshift=0.5cm]ttl.north west) {AI AGENT EMBODIMENT WITH EMOTIONAL COHERENCE};
-
-  % ==== Footer metadata strip ====
-  \draw[white, opacity=0.25, line width=0.4pt] (1.5,2.6) -- (20.09,2.6);
-  \foreach \i/\lab/\val in {0/INTERFACE/{MCP server},
-                            1/COGNITION/{Fast {<}100 ms, slow 2--30 s},
-                            2/EXPRESSION/{Emotion sync, 75 ms TTS},
-                            3/VERSION/{2.1 (December 2025)}} {
-    \node[anchor=base west, inner sep=0, text=vclightteal,
-          font=\sffamily\bfseries\fontsize{6.5}{8}\selectfont]
-      at ({1.5+\i*4.6475},1.98) {\lab};
-    \node[anchor=base west, inner sep=0, text=white!75,
-          font=\sffamily\fontsize{8.5}{10}\selectfont]
-      at ({1.5+\i*4.6475},1.5) {\val};
+  \node[anchor=south west,inner sep=0,align=left,text=white,font=\sffamily\bfseries\fontsize{36}{41}\selectfont]
+    at ([yshift=0.95cm]sub.north west) {Virtual Character\\System Guide};
+  \draw[white,opacity=0.25,line width=0.4pt] (1.5,2.9) -- (20.09,2.9);
+  \foreach \x/\lab/\val in {1.5/SERVER/{mcp-virtual-character 1.1.0},7.3/BACKENDS/{VRChat over OSC, mock},12.9/TOOLS/18,15.6/COMPANIONS/{Speech, reactions, memory}} {
+    \node[artlabel,anchor=base west,text=vclightteal] at (\x,2.2) {\lab};
+    \node[anchor=base west,inner sep=0,text=white!80,font=\sffamily\fontsize{9.5}{11}\selectfont] at (\x,1.65) {\val};
   }
 \end{scope}
 \end{tikzpicture}
+\null
 \end{titlepage}
 
-% ============================================================================
-% ABSTRACT
-% ============================================================================
-\thispagestyle{empty}
-\begin{center}
-{\color{vcprimary}\Large\bfseries Abstract}
-\end{center}
-\vspace{0.2cm}
+% ---------------------------------------------------------------- SUMMARY
+\frontheading{Summary}
+\markboth{Summary}{}
 
-\begin{tcolorbox}[
-  enhanced,
-  colback=lightgray,
-  colframe=vcprimary!50,
-  boxrule=1pt,
-  arc=5pt,
-  left=10pt, right=10pt, top=10pt, bottom=10pt
-]
-\setlength{\parskip}{0.6em}
-\textbf{The Problem.} AI agents today are disembodied: text interfaces that lack the non-verbal richness of human interaction. A 5-second response delay feels awkward, and emotions expressed in ``[brackets]'' feel artificial. Without persistent memory, each session starts from scratch. Users cannot form genuine connections with entities that have no presence.
+The Virtual Character server lets an AI agent act through a VRChat avatar. The agent calls tools over the Model Context Protocol (MCP); the server turns them into Open Sound Control (OSC) messages for emotes, movement, and avatar parameters, and plays speech into VRChat's microphone. A mock backend runs the same tools offline. Speech comes from a separate ElevenLabs server, and the agent carries the audio file from one to the other.
 
-\textbf{Our Solution.} The Virtual Character system is a \textbf{protocol-agnostic middleware} that gives AI agents bodies, voices, and persistent identities. Built on Kahneman's System~1/System~2 cognitive model, agents react instantly (<100ms) while synthesizing thoughtful responses in parallel. A unified emotion taxonomy keeps expression coherent across voice, face, and gesture: when an agent feels joy, its voice brightens, its face smiles, and its posture opens at the same moment.
+\textbf{What works.} All 18 tools, both backends, timed sequences, and the mapping from speech tags to emotions are implemented and tested. For this edition the 90 unit tests were run and the example calls were replayed against a UDP listener standing in for VRChat. Nothing here was re-tested against a live VRChat client or the ElevenLabs API.
 
-\textbf{Key Innovation.} Unlike platform-specific solutions (a VRChat bot, a Unity NPC), this middleware works across \emph{any} virtual world. Swap VRChat for Unity or Blender without changing agent logic. Replace ElevenLabs with local TTS without breaking animations. Use AWS AgentCore or self-hosted ChromaDB for memory. Every component is a swappable plugin.
+\textbf{What does not exist.} Earlier editions presented a ``dual-speed'' cognitive layer (a fast reactive loop beside a slow reasoning loop), 14 emotions, Unity and Blender backends, a storage service, and multi-agent coordination as if they were built. None of them is in the code. Section~\ref{sec:dual} keeps the dual-speed idea as a proposal and says what it would take.
 
-\textbf{Applications.} Virtual customer service, AI tutors in VR classrooms, therapeutic companions, multi-agent social simulations, machinima production with AI actors, and research into human-AI embodied interaction.
-\end{tcolorbox}
+Four things to know before connecting an agent:
 
-\vspace{0.4cm}
-\begin{center}
-\renewcommand{\arraystretch}{1.3}
-\begin{tabular}{lcl}
-\toprule
-\textbf{Component} & \textbf{Latency} & \textbf{Purpose} \\
-\midrule
-Fast Mind & <100ms & Immediate presence \\
-Slow Mind & 2--30s & Deep reasoning \\
-Expression Orchestrator & Variable & Multi-modal coordination \\
-\bottomrule
-\end{tabular}
-\end{center}
+\begin{enumerate}
+\item \textbf{Run the server on the VRChat PC.} VRChat takes no audio over OSC, so speech has to be played on that machine and routed through a virtual cable (Section~\ref{sec:setup}).
+\item \textbf{Emotes are toggles.} Sending the same emotion twice turns it off (Section~\ref{sec:emote}).
+\item \textbf{Intensity does nothing on VRChat yet.} The value is accepted and checked, then ignored. An emotion plays a whole-body emote or nothing.
+\item \textbf{Restrict the port.} The HTTP server listens on every interface without authentication (Section~\ref{sec:security}).
+\end{enumerate}
 
-\vspace{0.3cm}
+\vspace{6pt}
+\reportcontents
 
-% Architecture Overview Diagram
-\begin{center}
-\begin{tikzpicture}[
-  srv/.style={vcnode=#1, minimum width=3.9cm, minimum height=0.8cm},
-  role/.style={font=\scriptsize\sffamily\itshape, text=#1}
-]
-  \node[vcnode=vcprimary, minimum width=3.6cm, minimum height=1.1cm, font=\small\sffamily\bfseries] (vc) at (0,0) {Virtual Character};
+% ---------------------------------------------------------------- 1
+\section{System Overview}
+\label{sec:overview}
 
-  \node[srv=vcteal]       (eleven) at (-4.6, 1.0)  {ElevenLabs TTS};
-  \node[srv=vcpurple]     (react)  at ( 4.6, 1.0)  {Reaction Search};
-  \node[srv=successgreen] (mem)    at (-4.6,-1.0)  {AgentCore Memory};
-  \node[srv=warningamber] (back)   at ( 4.6,-1.0)  {VRChat / Unity / Blender};
+Four MCP servers can take part (Figure~\ref{fig:arch}). They do not call each other. The agent, or whatever program hosts it, reads the result of one tool and passes it to the next, so any coordination of voice, body, and memory is the agent's own work.
 
-  \draw[vcarrow] (vc) -- (eleven.east);
-  \draw[vcarrow] (vc) -- (react.west);
-  \draw[vcarrow] (vc) -- (mem.east);
-  \draw[vcarrow] (vc) -- (back.west);
-
-  \node[role=vcteal, above=1pt of eleven] {Voice};
-  \node[role=vcpurple, above=1pt of react] {Visual};
-  \node[role=successgreen, below=1pt of mem] {Persistence};
-  \node[role=warningamber, below=1pt of back] {Embodiment};
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  \node[rsnodestrong,minimum width=15.6cm,minimum height=0.95cm] (ag) at (0,0) {AI agent (any MCP client): decides, and carries results between servers};
+  \node[rsnode,draw=vcteal,fill=vcteal!10,text width=4.6cm,minimum height=1.45cm] (vc) at (-5.2,-2.3) {\textbf{Virtual Character}\\18 tools, port 8025};
+  \node[speech,text width=3cm,minimum height=1.45cm] (el) at (-0.75,-2.3) {\textbf{ElevenLabs Speech}\\7 tools, port 8018};
+  \node[rsnode,text width=2.6cm,minimum height=1.45cm] (re) at (2.95,-2.3) {\textbf{Reaction Search}\\6 tools, port 8024};
+  \node[rsnode,text width=2.75cm,minimum height=1.45cm] (me) at (6.45,-2.3) {\textbf{Memory}\\9 tools, port 8023};
+  \foreach \n in {vc,el,re,me} \draw[rsflow,{Stealth[length=5pt]}-{Stealth[length=5pt]}] (\n.north|-ag.south) -- (\n.north);
+  \node[avatar,text width=2.1cm,minimum height=1.2cm] (vr) at (-6.7,-4.7) {\textbf{VRChat}\\OSC, audio};
+  \node[rsnode,text width=1.9cm,minimum height=1.2cm] (mo) at (-3.8,-4.7) {\textbf{Mock}\\in memory};
+  \node[speech,text width=3cm,minimum height=1.2cm] (api) at (-0.75,-4.7) {ElevenLabs API;\\audio saved to disk};
+  \node[rsnode,text width=2.6cm,minimum height=1.2cm] (img) at (2.95,-4.7) {Reaction image catalog};
+  \node[rsnode,text width=2.75cm,minimum height=1.2cm] (chr) at (6.45,-4.7) {ChromaDB, self-hosted};
+  \draw[rsflow] (vc.south-|vr) -- (vr); \draw[rsflow] (vc.south-|mo) -- (mo);
+  \draw[rsflow] (el) -- (api); \draw[rsflow] (re) -- (img); \draw[rsflow] (me) -- (chr);
 \end{tikzpicture}
+\caption{The servers as built. There are no arrows between them because there are no calls between them.}
+\label{fig:arch}
+\end{figure}
 
-\vspace{0.2cm}
-\textcolor{coolgray}{\small\sffamily Four MCP servers coordinated through a unified emotion taxonomy}
-\end{center}
+Every tool in the Virtual Character server works through one internal interface, the \code{BackendAdapter} trait, so VRChat details stay in the VRChat backend. Table~\ref{tab:status} separates what is in the repository from what has only been proposed.
 
-\newpage
+\begin{table}[htbp]
+\caption{Status of each part, checked against the source in December 2026}
+\label{tab:status}
+\begin{tabularx}{\textwidth}{L{4.0cm} L{2.5cm} Y}
+\toprule
+\thead \textbf{Part} & \textbf{Status} & \textbf{Where, or what is missing} \\
+\midrule
+MCP server and 18 tools & Implemented & \code{src/server.rs}, with argument checks in \code{src/spec.rs} \\
+\rowline
+VRChat backend & Implemented & \code{src/backends/vrchat.rs}, \code{src/backends/movement.rs} \\
+\rowline
+Mock backend & Implemented & \code{src/backends/mock.rs}; keeps the last 1,000 frames, clips, and behaviors \\
+\rowline
+Audio loading and playback & Implemented & \code{src/audio.rs} \\
+\rowline
+Speech tags to emotions & Implemented & \code{src/audio_emotion_mappings.rs}; 100 tags \\
+\rowline
+Timed sequences & Implemented & \code{src/sequence_handler.rs} \\
+\rowline
+Emotion vectors (PAD) & Defined, unused & Values and interpolation exist in \code{src/types.rs}; no backend reads them \\
+\rowline
+Visemes, bone transforms & Defined, unused & Types only. VRChat makes its own lip-sync from the microphone \\
+\rowline
+Avatar's surroundings & Mostly empty & \code{get_avatar_state} returns avatar parameters; position, nearby users, and video are never filled in \\
+\rowline
+Unity, Blender, Unreal backends & Not built & The repository's Blender server is a separate rendering tool \\
+\rowline
+Dual-speed cognition & Proposal & Section~\ref{sec:dual} \\
+\rowline
+Multi-agent coordination & Proposal & Section~\ref{sec:multi} \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-% ============================================================================
-% TABLE OF CONTENTS
-% ============================================================================
-\begingroup
-\setstretch{1.0}\small
-\tableofcontents
+File paths in this guide are relative to \code{tools/mcp/mcp_virtual_character/} unless they start with \code{tools/} or \code{docs/}.
+
+% ---------------------------------------------------------------- 2
+\section{Setup}
+\label{sec:setup}
+
+\subsection{Where to Run the Server}
+
+Run it natively on the Windows PC that runs VRChat. That gives it an audio device, and it lets VRChat's own OSC output reach it, since VRChat sends to \code{127.0.0.1} by default\rf{osc}. Table~\ref{tab:deploy} shows what is lost elsewhere.
+
+\begin{table}[htbp]
+\caption{Deployment options}
+\label{tab:deploy}
+\begin{tabularx}{\textwidth}{L{4.3cm} C{2.0cm} C{1.6cm} Y}
+\toprule
+\thead \textbf{Server runs} & \textbf{Emotes and movement} & \textbf{Speech} & \textbf{Feedback from VRChat} \\
+\midrule
+Natively on the VRChat PC & Yes & Yes & Yes \\
+\rowline
+In Docker, or on another machine & Yes & No & Only if VRChat starts with \code{--osc=9000:<server-ip>:9001} \\
+\rowline
+Anywhere, mock backend & Recorded & Recorded & Simulated \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{lstlisting}[language={}]
+# On the VRChat PC, in PowerShell
+cd tools\mcp\mcp_virtual_character
+cargo build --release
+.\target\release\mcp-virtual-character.exe --mode standalone --port 8025 --backend vrchat_remote
+curl.exe http://localhost:8025/health
+\end{lstlisting}
+
+The repository's \code{.mcp.json.full} connects over HTTP to \code{http://<vrchat-pc>:8025/messages}; neither this server nor the speech server is in the default \code{.mcp.json}. An agent on the same PC can start the binary itself with \code{--mode stdio}. The Docker service (\code{docker compose --profile services up -d mcp-virtual-character}) takes the VRChat address from \code{VRCHAT_REMOTE_HOST}.
+
+\subsection{Prepare VRChat and the Audio Route}
+
+\begin{enumerate}
+\item In VRChat's Action Menu, turn on OSC. After changing avatars, reset the OSC configuration if parameters do not respond.
+\item Install VoiceMeeter and restart Windows. On its virtual input strip, enable output B1.
+\item In VRChat's audio settings, choose \emph{VoiceMeeter Output} as the microphone.
+\item Install VLC, which can play to a named device. Without it the server falls back to ffplay, then to PowerShell for WAV files only, and both use the default playback device.
+\item Connect with \code{set_backend}, then move the avatar and check that \code{get_backend_status} reports \code{vrchat_responding: true}. A successful connection only means the socket opened, because UDP confirms nothing.
+\end{enumerate}
+
+Step-by-step instructions are in \code{docs/VOICEMEETER_SETUP.md} and \code{docs/VRCHAT_SETUP.md} inside the server's folder.
+
+\subsection{Configuration}
+
+Settings come from environment variables and can be overridden in the \code{config} object of \code{set_backend} (Table~\ref{tab:config}).
+
+\begin{table}[htbp]
+\caption{Settings of the VRChat backend}
+\label{tab:config}
+\begin{tabularx}{\textwidth}{L{3.5cm} L{4.5cm} L{2.3cm} Y}
+\toprule
+\thead \textbf{Config key} & \textbf{Variable, after the prefix} \code{VIRTUAL_CHARACTER_} & \textbf{Default} & \textbf{Meaning} \\
+\midrule
+\code{remote_host} & \code{HOST} & \code{127.0.0.1} & PC running VRChat \\
+\rowline
+\code{osc_in_port} & \code{OSC_IN} & 9000 & VRChat receives here \\
+\rowline
+\code{osc_out_port} & \code{OSC_OUT} & 9001 & VRChat sends here \\
+\rowline
+\code{use_vrcemote} & \code{USE_VRCEMOTE} & \code{true} & Show emotions and gestures as emotes \\
+\rowline
+\code{emote_timeout} & \code{EMOTE_TIMEOUT} & 10 s & Clear an emote after this time; 0 never \\
+\rowline
+\code{audio_playback} & \code{AUDIO_PLAYBACK} & \code{auto} & \code{auto} plays only if VRChat is on this machine; or \code{local}, \code{none} \\
+\rowline
+\code{audio_device} & \code{AUDIO_DEVICE} & VoiceMeeter Input & Playback device \\
+\rowline
+\code{listen} & none & \code{true} & Receive VRChat's OSC output \\
+\rowline
+\code{chatbox_transcripts} & none & \code{false} & Show spoken text in the chatbox \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Two more variables apply to the whole server: \code{VIRTUAL_CHARACTER_BACKEND} connects a backend at startup, and \code{VIRTUAL_CHARACTER_AUDIO_DIRS} adds folders that \code{play_audio} may read.
+
+\subsection{Security}
+\label{sec:security}
+
+In HTTP mode the server listens on all interfaces, has no login, and has no option to bind to one address. Anyone who can reach port 8025 can move the avatar and speak with its voice. \code{play_audio} also downloads any HTTP or HTTPS address it is given, so a caller can make the PC send requests inside your network. Allow the port in the firewall only from the agent's machine, or use \code{stdio} mode when both run on one PC.
+
+Other input is bounded. File reads are confined to \code{outputs/}, \code{/tmp}, the system temporary folder, and folders you add, with links and \code{..} resolved first. Audio is capped at 50 MB and 30 seconds of download, and HTML pages sent in place of audio are rejected.
+
+% ---------------------------------------------------------------- 3
+\section{Tools}
+\label{sec:tools}
+
+Table~\ref{tab:tools} lists every tool. Each returns JSON with \code{"success": true} or an MCP error that says what was wrong. Unknown emotions, wrong types, and out-of-range numbers are errors, never ignored.
+
+\begin{longtable}{W{0.225} W{0.355} W{0.42}}
+\caption{The 18 Virtual Character tools. Required parameters are marked with an asterisk}\label{tab:tools}\\
+\toprule
+\thead \textbf{Tool} & \textbf{Parameters} & \textbf{Effect} \\
+\midrule
+\endfirsthead
+\toprule
+\thead \textbf{Tool} & \textbf{Parameters} & \textbf{Effect} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\code{set_backend} & \code{backend}* (\code{mock}, \code{vrchat_remote}), \code{config} & Connects, replacing any current backend and stopping playback of a sequence \\
+\rowline
+\code{disconnect_backend} & none & Disconnects and frees the ports \\
+\rowline
+\code{list_backends} & none & Lists backends and marks the active one \\
+\rowline
+\code{get_backend_status} & none & Connection, message counts, current emote, audio mode, errors \\
+\rowline
+\code{get_avatar_state} & none & Avatar ID, current emotion and gesture, parameters received from VRChat \\
+\rowline
+\code{send_animation} & \code{emotion}, \code{gesture}, \code{parameters}, \code{blend_shapes}, \code{emotion_intensity}, \code{gesture_intensity} & Emotion, gesture, movement, and avatar parameters in one call; at least one is needed \\
+\rowline
+\code{send_vrcemote} & \code{emote_value}* (0 to 8) & Plays one emote; VRChat only. Reports \code{activated}, \code{toggled_off}, \code{cleared}, or \code{unchanged} \\
+\rowline
+\code{execute_behavior} & \code{behavior}* & \code{greet}, \code{dance}, \code{sit}, \code{stand}, \code{jump}, or \code{crouch} \\
+\rowline
+\code{reset} & none & Clears the emote and zeroes movement \\
+\rowline
+\code{play_audio} & \code{audio_data}*, \code{audio_format}, \code{text}, \code{expression_tags}, \code{duration}, \code{sample_rate} & Plays speech and shows the emotion of its strongest tag. Check \code{played} in the result \\
+\rowline
+\code{create_sequence} & \code{name}*, \code{description}, \code{loop}, \code{interrupt_current} & Starts a new, empty sequence \\
+\rowline
+\code{add_sequence_event} & \code{event_type}*, \code{timestamp}*, fields for that type & Checks and adds one event (Table~\ref{tab:events}) \\
+\rowline
+\code{play_sequence} & \code{start_time} & Plays in the background \\
+\rowline
+\code{pause_sequence}, \code{resume_sequence} & none & Freezes and restarts the sequence clock \\
+\rowline
+\code{stop_sequence} & none & Stops and keeps the sequence for replay. Does not reset the avatar \\
+\rowline
+\code{get_sequence_status} & none & Position, events run and failed, last error \\
+\rowline
+\code{panic_reset} & none & Stops and discards the sequence, then resets the avatar. Does not silence audio already playing \\
+\end{longtable}
+
+A first session on the VRChat PC looks like this. The \code{text} argument carries the tags that choose the emotion; the audio file is what is heard.
+
+\begin{lstlisting}[language={}]
+{"tool": "set_backend", "arguments": {"backend": "vrchat_remote"}}
+{"tool": "send_animation", "arguments": {"gesture": "wave"}}
+{"tool": "play_audio", "arguments": {
+  "audio_data": "outputs/elevenlabs_speech/2026-12-22/speech_hello.mp3",
+  "text": "[laughs] Good to see you again."}}
+{"tool": "get_backend_status", "arguments": {}}
+\end{lstlisting}
+
+% ---------------------------------------------------------------- 4
+\section{Emotions, Gestures, and Movement}
+
+\subsection{The Ten Emotions}
+\label{sec:emotions}
+
+The server knows ten emotions. On VRChat, six of them play an emote from the avatar's emote wheel, one clears it, and three are recorded but show nothing (Table~\ref{tab:emotions}).
+
+\begin{table}[htbp]
+\caption{Emotions as implemented. PAD is pleasure, arousal, dominance, each from $-1$ to $1$}
+\label{tab:emotions}
+\begin{tabularx}{\textwidth}{L{2.35cm} L{2.5cm} L{2.75cm} C{1.0cm} Y}
+\toprule
+\thead \textbf{Emotion} & \textbf{VRChat emote} & \textbf{PAD (unused)} & \textbf{Tags} & \textbf{Example speech tags} \\
+\midrule
+\code{neutral} & 0, clears & 0.0, 0.0, 0.0 & 10 & \code{[thoughtfully]}, \code{[hmm]}, \code{[yawns]} \\
+\rowline
+\code{happy} & 4, cheer & 0.8, 0.5, 0.2 & 13 & \code{[laughs]}, \code{[chuckles]}, \code{[smiles]} \\
+\rowline
+\code{sad} & 7, sadness & $-$0.7, $-$0.3, $-$0.4 & 12 & \code{[sighs]}, \code{[crying]}, \code{[sadly]} \\
+\rowline
+\code{angry} & 3, point & $-$0.6, 0.8, 0.6 & 13 & \code{[angry]}, \code{[shouts]}, \code{[frustrated]} \\
+\rowline
+\code{surprised} & 6, backflip & 0.2, 0.8, $-$0.1 & 12 & \code{[surprised]}, \code{[shocked]}, \code{[awkwardly]} \\
+\rowline
+\code{fearful} & 8, die & $-$0.7, 0.7, $-$0.6 & 11 & \code{[gasps]}, \code{[nervously]}, \code{[worried]} \\
+\rowline
+\code{excited} & 5, dance & 0.8, 0.9, 0.3 & 5 & \code{[excited]}, \code{[cheers]}, \code{[triumphantly]} \\
+\rowline
+\code{disgusted} & none & $-$0.6, 0.2, 0.3 & 4 & \code{[disgusted]}, \code{[revolted]} \\
+\rowline
+\code{contemptuous} & none & $-$0.3, 0.1, 0.7 & 5 & \code{[sarcastically]}, \code{[smugly]} \\
+\rowline
+\code{calm} & none & 0.3, $-$0.6, 0.1 & 15 & \code{[whispers]}, \code{[softly]}, \code{[calmly]} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+These mappings are coarse, and some will surprise people: a \code{[gasps]} tag makes the avatar fall down dead, and mild embarrassment triggers a backflip. Before going live, listen to what your agent tends to write and leave out tags whose emote does not fit. For finer expression, set \code{use_vrcemote} to \code{false} and drive your avatar's own facial parameters (Section~\ref{sec:movement}).
+
+The gestures \code{wave}, \code{clap}, \code{point}, \code{cheer}, \code{dance}, \code{backflip}, \code{sadness}, and \code{die} play the emote of the same name; \code{thumbs_up} plays cheer and \code{nod} plays clap. The remaining ones (\code{thumbs_down}, \code{shake_head}, \code{shrug}, \code{crossed_arms}, \code{thinking}) show nothing on VRChat. The numbering assumes the default emote wheel. VRChat allows \code{VRCEmote} values from 1 to 16\rf{params}; the server accepts 0 to 8.
+
+\subsection{How Emotes Behave}
+\label{sec:emote}
+
+Many avatars treat an emote as a switch: sending its number again turns it off, and sending 0 has no effect. Others clear on 0. The server handles both by sending the active number and then 0, and it tracks which emote is on (Figure~\ref{fig:emote}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  \node[rsnode,text width=2.6cm,minimum height=1.3cm] (off) at (0,0) {\textbf{No emote}};
+  \node[avatar,text width=2.6cm,minimum height=1.3cm] (a) at (7.2,0) {\textbf{Emote A active}\\10 s timer running};
+  \node[avatar,text width=2.6cm,minimum height=1.3cm] (b) at (13.75,0) {\textbf{Emote B active}\\new 10 s timer};
+  \draw[rsflow] ([yshift=8pt]off.east) -- node[rslabel,above=1pt] {request A: send A} ([yshift=8pt]a.west);
+  \draw[rsflow] ([yshift=-8pt]a.west) -- node[rslabel,below=2pt,text width=3.4cm] {request A again, movement, neutral, reset, or timer: send A, then 0} ([yshift=-8pt]off.east);
+  \draw[rsflow] (a) -- node[rslabel,above=1pt,text width=3cm] {request B: send A, 0} node[rslabel,below=2pt,text width=3cm] {wait 100 ms, then send B} (b);
+\end{tikzpicture}
+\caption{What the server sends when an emotion or gesture is requested. A second request for the active emote turns it off.}
+\label{fig:emote}
+\end{figure}
+
+For an agent, this leads to four rules:
+
+\begin{itemize}
+\item \textbf{Send an emotion when it changes, not with every reply.} A second \code{happy} within ten seconds ends the first. Emotions from \code{play_audio} tags are the exception: they never switch off a matching emote.
+\item \textbf{Send a gesture or an emotion, not both.} The gesture wins. This holds even for a gesture that shows nothing, so \code{shrug} with \code{happy} produces no message at all.
+\item \textbf{Expect movement to end an emote.} Many emotes lock walking, so the server clears them first.
+\item \textbf{Do not use intensity for effect.} Values 0.1 and 0.9 send identical messages.
+\end{itemize}
+
+\subsection{Movement and Avatar Parameters}
+\label{sec:movement}
+
+Movement goes in the \code{parameters} object of \code{send_animation}. Axes run from $-1$ to 1 and return to zero after \code{duration} seconds (default 2, at most 60). Table~\ref{tab:osc} gives the messages each argument sends.
+
+\begin{table}[htbp]
+\caption{Movement and parameter messages}
+\label{tab:osc}
+\begin{tabularx}{\textwidth}{L{3.8cm} L{5.1cm} Y}
+\toprule
+\thead \textbf{Argument} & \textbf{OSC address} & \textbf{Notes} \\
+\midrule
+\code{move_forward}, \code{move_right} & \code{/input/Vertical}, \code{/input/Horizontal} & Stops after \code{duration} \\
+\rowline
+\code{look_horizontal} & \code{/input/LookHorizontal} & A turning rate, not an angle \\
+\rowline
+\code{look_vertical}, \code{crouch} & \code{/input/LookVertical}, \code{/input/Crouch} & Not in VRChat's list of inputs\rf{input}; may do nothing \\
+\rowline
+\code{jump}, \code{run} & \code{/input/Jump}, \code{/input/Run} & Jump is a 100 ms press. Run stays on until set to \code{false} or reset \\
+\rowline
+\code{avatar_params} & \code{/avatar/parameters/<name>} & Up to 64 names. \code{1} is sent as an integer, \code{1.0} as a float \\
+\rowline
+\code{blend_shapes} & \code{/avatar/parameters/BlendShape_<name>} & 0 to 1; a sibling of \code{parameters}, not inside it \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+VRChat applies a value only if the avatar defines a parameter with that name\rf{avparams}. Its built-in parameters, including \code{GestureLeft} and \code{Viseme}, cannot be written over OSC\rf{params}, so the examples in earlier editions that set them do not work. The same limit applies to \code{AudioPlaying}, which the server sets while a clip plays, and to \code{Sitting} and \code{Crouching}, which the \code{sit} and \code{crouch} behaviors use: the avatar has to define them. \code{reset} does not clear those last two; \code{stand} does.
+
+% ---------------------------------------------------------------- 5
+\section{Speech}
+\label{sec:speech}
+
+\subsection{From Text to a Speaking Avatar}
+
+The agent writes text with tags, the ElevenLabs server saves an audio file, and the Virtual Character server plays it into VRChat's microphone (Figure~\ref{fig:speech}). VRChat moves the lips from what it hears.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  \node[speech,text width=3.1cm,minimum height=1.45cm] (s) at (0,0) {\code{synthesize_speech}\\returns a file path};
+  \node[rsnode,draw=vcteal,fill=vcteal!10,text width=2.3cm,minimum height=1.45cm] (p) at (4.75,0) {\code{play_audio}\\with path and text};
+  \node[rsnode,text width=2.0cm,minimum height=1.45cm] (v) at (8.05,0) {VLC, ffplay, or PowerShell};
+  \node[rsnode,text width=2.1cm,minimum height=1.45cm] (m) at (11.15,0) {VoiceMeeter Input to Output (B1)};
+  \node[avatar,text width=1.9cm,minimum height=1.45cm] (r) at (14.05,0) {\textbf{VRChat}\\voice and lip-sync};
+  \draw[rsflow] (s) -- node[rslabel,above=1pt] {agent} node[rslabel,below=1pt] {fixes path} (p);
+  \draw[rsflow] (p)--(v); \draw[rsflow] (v)--(m); \draw[rsflow] (m)--(r);
+  \draw[rsflow,draw=vcmagenta] (p.south) -- ++(0,-0.75) -| node[rslabel,pos=0.25,below=1pt] {OSC: emote from the strongest tag, and \texttt{AudioPlaying}} (r.south);
+\end{tikzpicture}
+\caption{The speech path. Everything from \texttt{play\_audio} onward runs on the VRChat PC.}
+\label{fig:speech}
+\end{figure}
+
+\begin{lstlisting}[language={}]
+// elevenlabs-speech
+{"tool": "synthesize_speech", "arguments": {
+  "text": "[laughs] Good to see you again. [whispers] I kept your seat.",
+  "model": "eleven_v3", "voice_id": "<a voice you own>",
+  "preset": "emotional_dialogue"}}
+// returns "local_path": "/output/2026-12-22/speech_20261222_101500_1a2b3c4d.mp3"
+\end{lstlisting}
+
+\textbf{The path needs translating.} In Docker the speech server reports \code{/output/...}, which on the host is \code{outputs/elevenlabs_speech/...}. The Virtual Character server only translates an older container path, \code{/tmp/elevenlabs_audio/}, so passing \code{local_path} on unchanged fails with ``Audio file not found''. Have the agent replace the prefix.
+
+\textbf{Two machines need a shared file or a URL.} If the speech server runs on another computer, share its output folder and list it in \code{VIRTUAL_CHARACTER_AUDIO_DIRS}, serve the folder over HTTP inside your network, or run the speech server on the VRChat PC. The storage service that earlier editions described no longer exists. Base64 also works but puts the whole file in the agent's context: a 48 KB clip becomes about 64,000 characters.
+
+\subsection{Models, Voices, and Tags}
+
+Tags such as \code{[laughs]} are instructions to the voice model, and the model has to support them (Table~\ref{tab:models}). The code defaults to \code{eleven_v3}, but \code{docker-compose.yml} and \code{.mcp.json.full} set \code{eleven_multilingual_v2}, which may read tags aloud. Pass \code{model} explicitly.
+
+\begin{table}[htbp]
+\caption{ElevenLabs speech models, from the vendor's model and price pages, December 22, 2026\rf{elmodels}\rf{elprice}}
+\label{tab:models}
+\begin{tabularx}{\textwidth}{L{4.15cm} C{1.7cm} C{2.2cm} C{1.9cm} Y}
+\toprule
+\thead \textbf{Model} & \textbf{Price per 1,000 chars} & \textbf{Vendor latency} & \textbf{Chars per request} & \textbf{With this server} \\
+\midrule
+\code{eleven_v3} & \$0.08 & not stated & 5,000 & Code default. Supports tags \\
+\rowline
+\code{eleven_multilingual_v2} & \$0.08 & not stated & 10,000 & Docker default. No tags \\
+\rowline
+\code{eleven_flash_v2_5} & \$0.04 & about 100 ms & 40,000 & No tags \\
+\rowline
+\code{eleven_v4} & \$0.08 & not stated & 100,000 & Not integrated: offered through the Text to Dialogue API \\
+\rowline
+\code{eleven_v4_turbo} & \$0.04 & about 100 ms & not listed & Not integrated: offered through the Text to Dialogue websocket \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The latencies are vendor medians that leave out application and network time. They also describe streaming use. This server does not stream: it downloads the complete file, saves it, and only then returns, so the wait before the avatar speaks grows with the length of the reply. Short sentences sent as separate clips shorten it.
+
+\begin{warnbox}[Default voices expire on December 31, 2026]
+ElevenLabs says its Default voices will not be accessible after that date\rf{elvoices}. The speech server falls back to one of them, \texttt{george}. Set \texttt{ELEVENLABS\_DEFAULT\_VOICE} to a voice you own, or choose one with \texttt{list\_voices}.
+\end{warnbox}
+
+The Virtual Character server recognizes 100 tags. It matches a tag exactly, then word by word, then by stem, so \code{[laughs harder]} and \code{[sarcastic]} also resolve. A tag it does not know is skipped, including some that ElevenLabs documents\rf{eltags}, such as \code{[mischievously]} and \code{[exhales]}. When a reply has several tags, the avatar shows only the one with the highest listed strength, for the whole clip. To change expression partway, split the text into clips or use a sequence.
+
+With \code{eleven_v3} the speech server rounds stability to 0.0, 0.5, or 1.0, so several of its ten presets sound closer to each other than their numbers suggest.
+
+\subsection{Check What Was Heard}
+
+\code{play_audio} returns as soon as playback starts, normally about 0.4 seconds after the file is loaded, because the server waits that long to see whether the player fails. Read two fields in the result. \code{played} is false if nothing was audible, with the reason in \code{notes}; this is the normal result from Docker. \code{duration} is read from WAV files and estimated for MP3; it tells the agent how long to wait before speaking again. A second clip does not queue behind the first; both play at once.
+
+% ---------------------------------------------------------------- 6
+\section{Sequences}
+\label{sec:sequences}
+
+A sequence plays events at fixed times, which spares the agent from timing calls itself. Audio is loaded when the event is added, so a bad file fails early rather than mid-performance. One sequence is built and played at a time, with up to 1,000 events.
+
+\begin{table}[htbp]
+\caption{Event types for \texttt{add\_sequence\_event}}
+\label{tab:events}
+\begin{tabularx}{\textwidth}{L{2.1cm} L{4.9cm} Y}
+\toprule
+\thead \textbf{Type} & \textbf{Fields} & \textbf{Notes} \\
+\midrule
+\code{animation} & \code{animation_params} & Same arguments as \code{send_animation} \\
+\rowline
+\code{expression} & \code{expression}, \code{expression_intensity} & One emotion \\
+\rowline
+\code{movement} & \code{movement_params} & Give the event a \code{duration} too; see below \\
+\rowline
+\code{audio} & \code{audio_data}, \code{text}, \code{expression_tags} & Extends the sequence by the length of the clip if it can be read \\
+\rowline
+\code{wait} & \code{wait_duration} & Extends the end of the sequence. It does not delay other events \\
+\rowline
+\code{parallel} & \code{parallel_events} & Up to 32 events sent one after another at the same timestamp, nested up to 3 deep \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{lstlisting}[language={}]
+{"tool": "create_sequence", "arguments": {"name": "greeting"}}
+{"tool": "add_sequence_event", "arguments": {
+  "event_type": "parallel", "timestamp": 0.0, "parallel_events": [
+    {"event_type": "animation", "animation_params": {"gesture": "wave"}},
+    {"event_type": "audio", "text": "Welcome back.",
+     "audio_data": "outputs/elevenlabs_speech/2026-12-22/hello.wav"}]}}
+{"tool": "add_sequence_event", "arguments": {
+  "event_type": "movement", "timestamp": 2.0, "duration": 1.5,
+  "movement_params": {"move_forward": 0.3, "duration": 1.5}}}
+{"tool": "add_sequence_event", "arguments": {
+  "event_type": "expression", "timestamp": 3.6, "expression": "happy"}}
+{"tool": "add_sequence_event", "arguments": {
+  "event_type": "wait", "timestamp": 3.6, "wait_duration": 3.0}}
+{"tool": "play_sequence", "arguments": {}}
+\end{lstlisting}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1.92cm,y=0.78cm]
+  \foreach \t in {0,1,...,7} { \draw[rsrule,line width=0.5pt] (\t,0.4) -- (\t,-3.6); \node[rslabel,anchor=north] at (\t,-3.65) {\t\ s}; }
+  \node[anchor=east] at (-0.15,0) {Emote};
+  \node[anchor=east] at (-0.15,-1) {Audio};
+  \node[anchor=east] at (-0.15,-2) {Walking};
+  \node[anchor=east] at (-0.15,-3) {Avatar reset};
+  \fill[vcpink!30] (0,-0.32) rectangle (2.0,0.32); \node at (1,0) {wave (1)};
+  \fill[vcpink!30] (3.61,-0.32) rectangle (6.61,0.32); \node at (5.11,0) {cheer (4)};
+  \fill[vcpurple!18] (0,-1.32) rectangle (2.0,-0.68); \node at (1,-1) {2 s clip};
+  \fill[vcteal!22] (2.11,-2.32) rectangle (3.62,-1.68); \node at (2.86,-2) {forward 0.3};
+  \foreach \t in {0,6.61} \fill[vcprimary] (\t,-3) +(-0.055,-0.25) rectangle +(0.055,0.25);
+\end{tikzpicture}
+\caption{The example sequence as recorded at the OSC listener, with a silent 2-second clip. The walk starts 110 ms late because the wave is cleared first. The final \texttt{wait} keeps the cheer visible until the closing reset.}
+\label{fig:timeline}
+\end{figure}
+
+The avatar is reset at the start and end of each pass (Figure~\ref{fig:timeline}). That makes the end of the sequence matter: \textbf{a movement's inner \code{duration} does not lengthen the sequence}. A sequence holding only a movement ends at once, and the closing reset cancels it. Set \code{duration} on the event as well, or add a \code{wait}. Follow a last emotion with a \code{wait} for the same reason.
+
+\code{stop_sequence} leaves the avatar as it was, and any running movement or emote ends on its own timer. An event that fails is counted and reported by \code{get_sequence_status}, and the rest of the sequence carries on. Loop the whole sequence with \code{loop: true}.
+
+% ---------------------------------------------------------------- 7
+\section{Reactions and Memory}
+\label{sec:companions}
+
+Two companion servers extend what an agent can do around the avatar. Neither is connected to it in code.
+
+\textbf{Reaction Search} finds a reaction image from a description of a mood (\code{search_reactions}, with optional \code{tags}, \code{exclude}, and \code{limit}). It returns a link for use in chat or pull request comments. The avatar cannot display it.
+
+\textbf{AgentCore Memory} stores facts and finds them by meaning. Despite the name, it does not use the AWS service: its only store is a ChromaDB you run yourself. It predefines four namespaces for a character (\code{personality/voice_preferences}, \code{expression_patterns}, \code{reaction_history}, and \code{avatar_settings}) and three for conversations under \code{context/}. Nothing writes to them automatically; the agent has to store and look up what should persist.
+
+\begin{lstlisting}[language={}]
+{"tool": "store_facts", "arguments": {
+  "namespace": "personality/avatar_settings",
+  "facts": ["The robot avatar has float parameters Blush and EyesClosed",
+            "Avoid [gasps]: the die emote alarmed people"]}}
+{"tool": "search_memories", "arguments": {
+  "namespace": "personality/avatar_settings",
+  "query": "which facial parameters can I use", "top_k": 5}}
+\end{lstlisting}
+
+Store facts about the character and its settings. Remembering what other people in a public world said or did is a different matter, and they should know about it first.
+
+% ---------------------------------------------------------------- 8
+\section{Timing and Cost}
+\label{sec:timing}
+
+\subsection{Timing}
+
+Earlier editions quoted latency targets as if they were results. Table~\ref{tab:timing} lists only values fixed in the code or measured for this edition. End-to-end time, from a person finishing a sentence to the avatar replying, has not been measured. It is the sum of speech recognition (not part of this system), the model's reply, the full synthesis, and player startup.
+
+\begin{table}[htbp]
+\caption{Known timings. ``Set'' values are constants in the code}
+\label{tab:timing}
+\begin{tabularx}{\textwidth}{Y L{3.8cm} L{5.2cm}}
+\toprule
+\thead \textbf{Step} & \textbf{Value} & \textbf{Basis} \\
+\midrule
+Tool call to OSC message & 0.4 ms median, 0.4 ms at 95\% & Measured: 200 HTTP calls on one PC, debug build, not to VRChat \\
+\rowline
+Full tool call, request to response & 0.6 ms median, 0.6 ms at 95\% & Same run \\
+\rowline
+Switch from one emote to another & 100 ms & Set \\
+\rowline
+Emote cleared before movement & 100 ms & Set \\
+\rowline
+Check that the audio player started & up to 400 ms & Set, per player tried \\
+\rowline
+Emote clears itself & 10 s & Set; configurable \\
+\rowline
+VRChat counted as responding & 30 s since last message & Set \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Cost}
+
+The servers and ChromaDB cost nothing beyond your own hardware. What costs money is speech and the language model behind the agent. At the December 22, 2026 list prices, a 500-character reply costs \$0.04 with \code{eleven_v3} and \$0.02 with Flash\rf{elprice}. The free plan includes 10,000 characters for v3, or about 20 such replies.
+
+The model is whichever one runs your agent. For Claude, a turn with 10,000 input and 500 output tokens, uncached, costs \$0.05 on Claude Opus 5.6 (\$4 and \$20 per million tokens) or \$0.025 on Claude Sonnet 5.6 (\$2 and \$10)\rf{claude}. Input dominates because each turn resends the conversation, so prompt caching helps, and base64 audio in the context is expensive.
+
+% ---------------------------------------------------------------- 9
+\section{Proposal: Dual-Speed Interaction}
+\label{sec:dual}
+
+\begin{ideabox}[Design proposal, not implemented]
+Nothing in this section exists in the repository. The names, targets, and components are a plan to test.
+\end{ideabox}
+
+\subsection{The Problem and the Idea}
+
+Speakers leave very little silence between turns: across ten languages the mean gap was 208 ms\rf{stivers}. An agent that thinks, writes, and synthesizes a whole file cannot come close. The proposal is to react at once with something small, such as a glance, a gesture, or a short filler, while the real answer is prepared (Figure~\ref{fig:dual}). It borrows the image of fast and slow thinking from Kahneman\rf{kahneman} as an analogy; it makes no claim about how language models work.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  \node[rsnode,text width=2.1cm,minimum height=1.3cm] (in) at (0,0) {Transcribed speech or chat};
+  \node[idea,text width=4.7cm,minimum height=1.2cm] (f) at (5.3,1.15) {\textbf{Fast path}\\classify mood, pick a stored reaction};
+  \node[idea,text width=4.7cm,minimum height=1.2cm] (s) at (5.3,-1.15) {\textbf{Slow path}\\model, memory lookup, synthesis};
+  \node[idea,text width=2.3cm,minimum height=1.6cm] (o) at (10.6,0) {\textbf{Arbiter}\\one voice, one emotion at a time};
+  \node[rsnode,draw=vcteal,fill=vcteal!10,text width=2.0cm,minimum height=1.6cm] (v) at (14.35,0) {\textbf{Virtual Character server}};
+  \draw[rsflow] (in.east) -- ++(0.45,0) |- (f.west); \draw[rsflow] (in.east) -- ++(0.45,0) |- (s.west);
+  \draw[rsflow] (f.east) -| node[rslabel,above=1pt,pos=0.25] {first} (o.north);
+  \draw[rsflow] (s.east) -| node[rslabel,below=1pt,pos=0.25] {later} (o.south);
+  \draw[rsflow] (o) -- node[rslabel,above=1pt] {tools} (v);
+\end{tikzpicture}
+\caption{The proposed arrangement. Dashed boxes would be new code outside the existing server.}
+\label{fig:dual}
+\end{figure}
+
+\subsection{What Would Have to Be Built}
+
+\begin{table}[htbp]
+\caption{Pieces of the dual-speed proposal}
+\label{tab:dual}
+\begin{tabularx}{\textwidth}{L{2.5cm} L{5.2cm} Y}
+\toprule
+\thead \textbf{Piece} & \textbf{Job} & \textbf{Starting point and obstacle} \\
+\midrule
+\textbf{Mood classifier} & Turn an utterance into one of the ten emotions & Small public models exist, but one common DistilBERT model has only six labels, including \emph{love}\rf{distil}. It needs a mapping and testing on real dialogue \\
+\rowline
+\textbf{Filler clips} & Play ``Hm, let me think'' without waiting for synthesis & Synthesize in advance and play from disk; possible with today's tools \\
+\rowline
+\textbf{Arbiter} & Stop the filler when the answer is ready; prevent overlapping speech & Needs a way to stop audio, which the server lacks \\
+\rowline
+\textbf{Streaming speech} & Start speaking before synthesis finishes & Needs a streaming path in both servers \\
+\rowline
+\textbf{Emotion blending} & Move gradually between moods & The PAD values and a \code{lerp} function exist. PAD was developed to describe temperament\rf{pad}; the values here are hand-picked and untested \\
+\rowline
+\textbf{Pattern cache} & Learn which reactions suit which inputs & The memory server could hold them; needs feedback worth learning from \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:dual} lists the pieces. Start with a stop command and prerecorded fillers, because they need little code and would show whether people notice the difference at all. Classifiers and caches are only worth adding after that.
+
+Three targets would decide whether it works: the first visible reaction within 200 ms of the end of input, no overlap between filler and answer, and people preferring it to a plain delay in a blind comparison. The 200 ms figure comes from the human turn gap above, not from any test of this system. Earlier editions also gave numeric thresholds for handing over to the slow path. Those were never calibrated and have been removed; here both paths always run.
+
+% ---------------------------------------------------------------- 10
+\section{Extending the System}
+
+\subsection{Adding a Backend}
+
+A new platform implements the \code{BackendAdapter} trait in \code{src/backends/adapter.rs}. Ten methods are required and four have defaults. The core of it is:
+
+\begin{lstlisting}[language={}]
+async fn connect(&mut self, config: HashMap<String, Value>) -> BackendResult<()>;
+async fn disconnect(&mut self) -> BackendResult<()>;
+async fn send_animation_data(&mut self, data: CanonicalAnimationData) -> BackendResult<()>;
+async fn send_audio_data(&mut self, audio: AudioData) -> BackendResult<AudioOutcome>;
+async fn receive_state(&self) -> BackendResult<Option<EnvironmentState>>;
+async fn reset_all(&mut self) -> BackendResult<()>;
+async fn execute_behavior(&mut self, behavior: &str,
+                          parameters: HashMap<String, Value>) -> BackendResult<()>;
+\end{lstlisting}
+
+Then add its name to \code{BACKEND_NAMES} and \code{create_backend} in \code{src/backends/mod.rs}, and a description to \code{list_backends}. \code{mock.rs} is the shortest complete example. Unity is a plausible next target, since a game engine can use the intensity, blend-shape, and viseme fields that VRChat ignores.
+
+\subsection{Several Agents}
+\label{sec:multi}
+
+A server process drives one avatar. Two agents connected to the same process share it and will overwrite each other's emotes and sequences. Several characters need a VRChat client, an account, a server process, and a set of ports each, with their own audio cables. No code exists for taking turns between agents, sharing a view of the world, or avoiding two agents talking over each other. Each would be a separate project, and no scaling figures exist.
+
+\subsection{Uses Worth Trying, and Limits}
+
+The present system suits scripted or lightly interactive roles: a host or guide in a world you run, a presenter reading prepared material, rehearsed characters in recorded video, and studies of how people respond to an embodied agent. Open conversation is harder, because of the delay and because the avatar cannot see or locate anyone.
+
+Tell people they are talking to an AI, in the avatar's name or profile as well as when asked. VRChat's guidelines prohibit using bots to abuse the platform and require each account to be used by one person; they do not address AI-driven avatars directly\rf{vrcg}, so prefer private worlds and check the current rules before going public. Teaching children, customer service with real accounts, and companionship need safeguards this project does not provide. It should not be used for therapy or crisis support.
+
+% ---------------------------------------------------------------- 11
+\section{Troubleshooting and Known Gaps}
+\label{sec:trouble}
+
+Table~\ref{tab:trouble} covers problems in use, and Table~\ref{tab:gaps} the shortcomings found in the code while checking this edition, which apply to server version 1.1.0.
+
+\begin{table}[htbp]
+\caption{Common problems}
+\label{tab:trouble}
+\begin{tabularx}{\textwidth}{L{4.6cm} Y}
+\toprule
+\thead \textbf{Symptom} & \textbf{What to check} \\
+\midrule
+Avatar does not respond & OSC is on in the Action Menu; \code{vrchat_responding} is true after moving in-game; port 9000 is open. Reset the OSC configuration after an avatar change \\
+\rowline
+Status says \code{send-only} & Another OSC program holds port 9001. Close it, or work without feedback \\
+\rowline
+Emote flickers off & The same emotion was sent twice (Section~\ref{sec:emote}) \\
+\rowline
+Emotion accepted, nothing shown & \code{calm}, \code{disgusted}, and \code{contemptuous} have no emote; or a gesture was sent with it \\
+\rowline
+\code{played: false} & Read \code{notes}: the server is in Docker or on another machine, or no player is installed \\
+\rowline
+Heard locally, not in VRChat & VRChat's microphone is VoiceMeeter Output, B1 is on, and you are not muted \\
+\rowline
+Tags are read aloud & The model does not support tags. Pass \code{"model": "eleven_v3"} \\
+\rowline
+Audio file not found & Replace \code{/output/} with \code{outputs/elevenlabs_speech/}, and start the server from the repository root or give a full path \\
+\rowline
+Sequence movement barely moves & Set \code{duration} on the event itself (Section~\ref{sec:sequences}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[htbp]
+\caption{Known gaps in the code and how to work around them}
+\label{tab:gaps}
+\begin{tabularx}{\textwidth}{Y L{6.6cm}}
+\toprule
+\thead \textbf{Gap} & \textbf{Workaround} \\
+\midrule
+No tool stops audio that is already playing, not even \code{panic_reset} & Keep clips short; mute the VoiceMeeter strip in an emergency \\
+\rowline
+The speech server's Docker path is not translated & Rewrite the prefix in the agent \\
+\rowline
+A movement inside a sequence does not extend it & Give the event its own \code{duration} \\
+\rowline
+A gesture with no emote still suppresses the emotion & Send one or the other \\
+\rowline
+Emotion and gesture intensity are ignored on VRChat & Use \code{avatar_params} for graded expression \\
+\rowline
+Bad names in a movement event's \code{avatar_params} are caught only during playback & Check \code{events_failed} after a first run \\
+\rowline
+No authentication or bind address in HTTP mode & Firewall the port, or use \code{stdio} \\
+\rowline
+Speech server has no streaming and no Text to Dialogue support & Use \code{eleven_v3} with short clips \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+To test without VRChat, connect the \code{mock} backend and run the same calls. To see what the server is doing, start it with \code{--log-level debug}. Its own tests run offline with \code{cargo test} in \code{tools/mcp/mcp_virtual_character/}.
+
+% ---------------------------------------------------------------- REFS
+\section*{References}
+\addcontentsline{toc}{section}{References}
+\markboth{References}{}
+
+Web pages were read on December 22, 2026.
+
+\begingroup\small
+\begin{enumerate}[itemsep=1.5pt]
+\item\label{ref:osc} VRChat, \emph{OSC Overview}. \url{https://docs.vrchat.com/docs/osc-overview}
+\item\label{ref:input} VRChat, \emph{OSC as Input Controller}. \url{https://docs.vrchat.com/docs/osc-as-input-controller}
+\item\label{ref:avparams} VRChat, \emph{OSC Avatar Parameters}. \url{https://docs.vrchat.com/docs/osc-avatar-parameters}
+\item\label{ref:params} VRChat Creators, \emph{Animator Parameters}. \url{https://creators.vrchat.com/avatars/animator-parameters/}
+\item\label{ref:vrcg} VRChat, \emph{Community Guidelines}. \url{https://hello.vrchat.com/community-guidelines}
+\item\label{ref:elmodels} ElevenLabs, \emph{Models}. \url{https://elevenlabs.io/docs/overview/models}
+\item\label{ref:elprice} ElevenLabs, \emph{API Pricing}. \url{https://elevenlabs.io/pricing/api}
+\item\label{ref:elvoices} ElevenLabs, \emph{Voices}. \url{https://elevenlabs.io/docs/overview/capabilities/voices}
+\item\label{ref:eltags} ElevenLabs, \emph{Text to Speech Best Practices}. \url{https://elevenlabs.io/docs/overview/capabilities/text-to-speech/best-practices}
+\item\label{ref:claude} Anthropic, \emph{Models Overview}. \url{https://platform.claude.com/docs/en/models/overview}
+\item\label{ref:distil} B. Savani, \emph{distilbert-base-uncased-emotion}, model card. \url{https://huggingface.co/bhadresh-savani/distilbert-base-uncased-emotion}
+\item\label{ref:stivers} T. Stivers et al., ``Universals and cultural variation in turn-taking in conversation,'' \emph{PNAS} 106(26), 2009, pp.~10587--10592. \url{https://pmc.ncbi.nlm.nih.gov/articles/PMC2705608/}
+\item\label{ref:pad} A. Mehrabian, ``Pleasure-arousal-dominance: A general framework for describing and measuring individual differences in temperament,'' \emph{Current Psychology} 14(4), 1996, pp.~261--292. \url{https://doi.org/10.1007/BF02686918}
+\item\label{ref:kahneman} D. Kahneman, \emph{Thinking, Fast and Slow}, Farrar, Straus and Giroux, 2011.
+\end{enumerate}
 \endgroup
 
-\vspace{0.6cm}
+\rsneed{5cm}
+\section*{Revision History}
+\addcontentsline{toc}{section}{Revision History}
 
-% Quick Reference Box after TOC
-\begin{tcolorbox}[
-  enhanced,
-  colback=vcteal!5,
-  colframe=vcteal!50,
-  boxrule=1pt,
-  arc=6pt,
-  left=12pt, right=12pt, top=10pt, bottom=10pt,
-  title={\textcolor{white}{\sffamily\bfseries How to Use This Guide}},
-  colbacktitle=vcteal,
-  fonttitle=\sffamily\bfseries
-]
-\small
-\renewcommand{\arraystretch}{1.4}
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{3.6cm}Y@{}}
-\textcolor{vcteal}{\textbf{New to the system?}} & Start with \textbf{Part I} for the architecture overview, then \textbf{Part II} for the dual-speed cognitive model. \\
-\textcolor{vcpurple}{\textbf{Implementing audio?}} & Jump to \textbf{Part IV} (Sections 9--11) for ElevenLabs, VRChat OSC, and event sequencing. \\
-\textcolor{successgreen}{\textbf{Adding memory?}} & See \textbf{Part V} (Sections 12--13) for AgentCore integration. \\
-\textcolor{warningamber}{\textbf{Quick reference?}} & \textbf{Appendices A--G} contain performance targets, reference tables, troubleshooting, and a glossary.
-\end{tabularx}
-\end{tcolorbox}
-
-\vspace{0.4cm}
-
-% Key metrics summary
-\begin{center}
-\begin{tikzpicture}
-  \node[fill=vcprimary!8, rounded corners=6pt, inner sep=12pt, minimum width=13cm] {
-    \begin{tabular}{cccc}
-      \textcolor{vcteal}{\Large\textbf{<100ms}} & \textcolor{vcpurple}{\Large\textbf{14}} & \textcolor{successgreen}{\Large\textbf{4}} & \textcolor{warningamber}{\Large\textbf{50+}} \\
-      \scriptsize\sffamily Fast Mind Latency & \scriptsize\sffamily Canonical Emotions & \scriptsize\sffamily Platform Backends & \scriptsize\sffamily Audio Tags
-    \end{tabular}
-  };
-\end{tikzpicture}
-\end{center}
-
-% ============================================================================
-% EXECUTIVE SUMMARY: THE INTEGRATION STORY
-% ============================================================================
-\section*{Executive Summary: How It All Works Together}
-\addcontentsline{toc}{section}{Executive Summary}
-
-\begin{tldrbox}
-A user speaks to an AI agent. Within 100ms, the agent's avatar shows that it is listening. While deep reasoning runs, the agent speaks a filler (``Hmm, let me think...'') with a matching expression. Seconds later a coherent response emerges, with voice, face, gesture, and reaction image all aligned to the same emotional state. Memory persists, so in the next session the agent remembers.
-\end{tldrbox}
-
-\subsection*{The Complete Data Flow}
-
-Figure~\ref{fig:dataflow} traces a single user turn. The Fast Mind and Slow Mind start in parallel; both feed the Expression Orchestrator, which drives voice, avatar, and memory from one emotional state.
-
-\begin{figure}[!htbp]
-\centering
-\begin{tikzpicture}[
-  fb/.style={vcnode=#1, minimum width=3.3cm},
-]
-  \node[fb=vcteal, minimum width=4cm] (input) at (0,0) {User Input (Text / Voice)};
-
-  \node[fb=vcteal]   (fast)    at (-3.6,-1.4) {\textbf{Fast Mind} (<100ms)};
-  \node[fb=vcteal]   (emotion) at (-3.6,-2.5) {Emotion Classifier};
-  \node[fb=vcteal]   (filler)  at (-3.6,-3.6) {Filler Generator};
-
-  \node[fb=vcpurple] (slow)    at ( 3.6,-1.4) {\textbf{Slow Mind} (2--30s)};
-  \node[fb=vcpurple] (reason)  at ( 3.6,-2.5) {Claude Opus 4.5};
-  \node[fb=vcpurple] (memory)  at ( 3.6,-3.6) {Memory Query};
-
-  \node[fb=vcprimary, minimum width=5.4cm, font=\footnotesize\sffamily\bfseries] (orch) at (0,-5.0) {Expression Orchestrator (PAD Model)};
-
-  \node[fb=vcpink]       (voice)   at (-4.4,-6.5) {ElevenLabs TTS};
-  \node[fb=warningamber] (avatar)  at ( 0,  -6.5) {VRChat / Unity / Blender};
-  \node[fb=successgreen] (persist) at ( 4.4,-6.5) {AgentCore Memory};
-
-  \draw[vcarrow] (input.west) -| (fast.north);
-  \draw[vcarrow] (input.east) -| (slow.north);
-  \draw[vcarrow] (fast) -- (emotion);
-  \draw[vcarrow] (emotion) -- (filler);
-  \draw[vcarrow] (slow) -- (reason);
-  \draw[vcarrow] (reason) -- (memory);
-  \draw[vcarrow] (filler.south) |- (orch.west);
-  \draw[vcarrow] (memory.south) |- (orch.east);
-  \draw[vcarrow] (orch) -- (voice);
-  \draw[vcarrow] (orch) -- (avatar);
-  \draw[vcarrow] (orch) -- (persist);
-
-  \node[vcnote, anchor=east] at ([xshift=-4pt]fast.west) {local inference};
-  \node[vcnote, anchor=west] at ([xshift=4pt]slow.east) {API calls};
-\end{tikzpicture}
-\caption{End-to-end data flow for one user turn.}\label{fig:dataflow}
-\end{figure}
-
-\subsection*{Why This Architecture?}
-
-\begin{center}
-\renewcommand{\arraystretch}{1.3}
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.2cm}YY@{}}
+\begin{tabularx}{\textwidth}{L{1.4cm} L{2.9cm} Y}
 \toprule
-\textbf{Challenge} & \textbf{Traditional Approach} & \textbf{Virtual Character Solution} \\
+\thead \textbf{Version} & \textbf{Date} & \textbf{Changes} \\
 \midrule
-\textbf{Response Latency} & Wait 5--30s for the LLM, then render & Fast Mind reacts in <100ms; Slow Mind synthesizes in parallel \\
-\textbf{Emotional Coherence} & Voice says happy while the face stays neutral & PAD model coordinates all modalities from a single emotion state \\
-\textbf{Platform Lock-in} & A VRChat bot only works in VRChat & Canonical model translates to any backend \\
-\textbf{Session Memory} & Start fresh each time & AgentCore persists personality across sessions \\
-\textbf{Vendor Lock-in} & Tied to one TTS or LLM provider & Every service is a swappable plugin \\
+3.0 & December 2026 & Rewritten against the source code. The dual-speed architecture and multi-agent coordination, previously described as built, are now labeled proposals. Corrected: ten emotions, not 14; port 8025, not 8020; no storage service; no Unity or Blender backend; memory runs on ChromaDB only; emote numbers for sadness (7) and die (8); listings that did not match the code. Removed unmeasured latency, throughput, hardware, and monthly-cost figures. Added toggle behavior, path translation, security notes, measured timings, known gaps, and prices as of December 22, 2026 \\
+\rowline
+2.1 & December 2025 & Previous edition \\
 \bottomrule
 \end{tabularx}
-\end{center}
-
-\subsection*{Cost Transparency}
-
-\begin{center}
-\renewcommand{\arraystretch}{1.3}
-\begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}p{3.6cm}lY@{}}
-\toprule
-\textbf{Component} & \textbf{Cost Model} & \textbf{Typical Cost} & \textbf{Self-Hosted Alternative} \\
-\midrule
-ElevenLabs TTS & \$0.30/1k chars & \$5--20/month & Coqui TTS (free, lower quality) \\
-Claude Opus 4.5 & \$15/M input, \$75/M output & \$10--50/month & Gemma 2 via OpenRouter \\
-AWS AgentCore & \$0.0001/memory op & \$1--5/month & ChromaDB (free, self-hosted) \\
-Windows GPU & 1$\times$ NVIDIA GPU & \$0 (own hardware) & Cloud GPU (\$0.50--2/hr) \\
-VRChat & Free tier & \$0 & Unity (free tier) \\
-\bottomrule
-\end{tabularx}
-\end{center}
-
-\begin{infobox}[Zero-Cost Option]
-For hobbyist deployments, use Coqui TTS, Gemma 2 via the free OpenRouter tier, ChromaDB for memory, and your own Windows PC. Total recurring cost: \textbf{\$0/month}.
-\end{infobox}
-
-
-% ============================================================================
-% PART I: ARCHITECTURE OVERVIEW
-% ============================================================================
-\partbanner{I}{Architecture Overview}{System vision, plugin-based middleware architecture, and deployment options}{%
-  % Agent -> protocol-agnostic middleware with plugin sockets -> backends
-  \fill[vcteal, opacity=0.2] (0.6,3.75) circle (0.55);
-  \fill[vcdark] (0.6,3.75) circle (0.3);
-  \draw[vclightteal, line width=1.6pt] (0.6,3.75) circle (0.3);
-  \fill[vclightteal] (0.6,3.75) circle (0.12);
-  \draw[vclightteal, line width=0.8pt] (0.9,3.75) -- (2.2,3.75);
-  % middleware spine
-  \fill[vcprimary] (2.2,1.3) rectangle (3.5,6.2);
-  \draw[vclightteal, line width=0.8pt] (2.2,1.3) rectangle (3.5,6.2);
-  \node[artlabel, anchor=north, text=vclightteal] at (2.85,1.05) {MIDDLEWARE};
-  % plugin sockets on the spine, each wired to a backend
-  \foreach \py/\live in {5.4/1, 4.3/1, 3.2/1, 2.1/0} {
-    \ifnum\live=1
-      \fill[vcviolet] (3.35,\py-0.22) rectangle (3.95,\py+0.22);
-      \draw[vcviolet, line width=0.8pt] (3.95,\py) -- (6.4,\py);
-      \fill[vcdark] (6.6,\py) circle (0.2);
-      \draw[vcpink!70!white, line width=1.6pt] (6.6,\py) circle (0.2);
-      \fill[vcpink!70!white] (6.6,\py) circle (0.08);
-    \else
-      \draw[vcviolet, line width=0.8pt] (3.35,\py-0.22) rectangle (3.95,\py+0.22);
-      \draw[white!35!vcdark, line width=0.8pt, dash pattern=on 2pt off 2pt] (3.95,\py) -- (6.4,\py);
-      \draw[white!35!vcdark, line width=1.6pt] (6.6,\py) circle (0.2);
-    \fi
-  }
-  \node[artlabel, anchor=south, text=vcviolet] at (3.65,6.5) {PLUGINS};
-  \node[artlabel, anchor=south, text=vcpink!70!white] at (6.6,6.5) {BACKENDS};
-}
-\partcovered{%
-This part establishes the foundational architecture of the Virtual Character system:
-\begin{itemize}[nosep]
-  \item \textbf{Section 1}: System vision, plugin-based middleware architecture, and deployment options
-\end{itemize}
-}
-
-\section{Vision: AI Agents in Virtual Worlds}
-
-\begin{tldrbox}
-The Virtual Character system transforms AI agents from text-only interfaces into fully embodied entities capable of existing in virtual environments with natural speech, body language, and persistent memory.
-\end{tldrbox}
-
-\subsection{The Embodiment Problem}
-
-Traditional AI agents communicate through text alone, lacking the rich non-verbal cues that make human interaction feel natural. The Virtual Character system addresses this by enabling AI agents to:
-
-\begin{itemize}
-  \item \textbf{Exist} in virtual environments with full avatar embodiment
-  \item \textbf{Speak} with emotional voice synthesis and accurate lip-sync
-  \item \textbf{Express} through gestures, facial expressions, and body language
-  \item \textbf{See} through virtual cameras and respond to their environment
-  \item \textbf{Remember} interaction patterns and personality preferences
-\end{itemize}
-
-\begin{keybox}[Core Innovation]
-This is not just a VRChat controller or Blender animator; it is a \textbf{universal middleware} that gives AI agents an immersive presence in \emph{any} virtual environment, complete with bidirectional communication and emotional coherence.
-\end{keybox}
-
-\subsection{System Architecture}
-
-The system combines the \textbf{Plugin} pattern with the \textbf{Strategy} and \textbf{Adapter} patterns to create an extensible middleware (Figure~\ref{fig:architecture}). Reasoning engines feed the middleware from above, pluggable services attach at the sides, and platform backends receive its output below.
-
-\begin{figure}[!htbp]
-\centering
-\begin{tikzpicture}[
-  sb/.style={vcnode=#1, minimum width=2.1cm, minimum height=0.65cm, font=\scriptsize\sffamily, text height=1.5ex, text depth=0.3ex},
-]
-  % Middleware core
-  \node[vcnode=vcprimary, minimum width=7.6cm, minimum height=1.5cm, font=\footnotesize\sffamily] (mw) at (0,0)
-    {\textbf{\small Virtual Character Middleware}\\[2pt]
-     Canonical Data Model \textbar{} State Management\\Expression Orchestrator};
-
-  % Fast Mind (top left)
-  \node[sb=warningamber] (fast1) at (-3.45, 2.3) {DistilBERT};
-  \node[sb=warningamber] (fast2) at (-1.15, 2.3) {Filler Gen};
-  \node[vcgrouplabel=warningamber, above=3pt of $(fast1.north)!0.5!(fast2.north)$] {Fast Mind \textcolor{coolgray}{\mdseries(<100ms)}};
-
-  % Slow Mind (top right)
-  \node[sb=vcpink] (slow1) at (1.15, 2.3) {Claude API};
-  \node[sb=vcpink] (slow2) at (3.45, 2.3) {Qwen3};
-  \node[vcgrouplabel=vcpink, above=3pt of $(slow1.north)!0.5!(slow2.north)$] {Slow Mind \textcolor{coolgray}{\mdseries(2--30s)}};
-
-  % TTS (left)
-  \node[sb=vcpurple] (tts1) at (-6.4, 0.4) {ElevenLabs};
-  \node[sb=vcpurple] (tts2) at (-6.4,-0.4) {Coqui TTS};
-  \node[vcgrouplabel=vcpurple, above=3pt of tts1] {TTS Services};
-
-  % Memory (right)
-  \node[sb=successgreen] (mem1) at (6.4, 0.4) {AgentCore};
-  \node[sb=successgreen] (mem2) at (6.4,-0.4) {ChromaDB};
-  \node[vcgrouplabel=successgreen, above=3pt of mem1] {Memory Services};
-
-  % Backends (bottom)
-  \node[sb=vcteal] (vrchat)  at (-3.4,-2.4) {VRChat OSC};
-  \node[sb=vcteal] (blender) at ( 0,  -2.4) {Blender API};
-  \node[sb=vcteal] (unity)   at ( 3.4,-2.4) {Unity WebSocket};
-  \node[vcgrouplabel=vcteal, below=3pt of blender] {Platform Backends};
-
-  % Connections
-  \foreach \n in {fast1,fast2,slow1,slow2} { \draw[vcarrow] (\n.south) -- (\n.south |- mw.north); }
-  \draw[vcdash] (tts1.east) -- (tts1.east -| mw.west);
-  \draw[vcdash] (tts2.east) -- (tts2.east -| mw.west);
-  \draw[vcdash] (mem1.west) -- (mem1.west -| mw.east);
-  \draw[vcdash] (mem2.west) -- (mem2.west -| mw.east);
-  \draw[vcarrow] (mw.south -| vrchat) -- (vrchat.north);
-  \draw[vcarrow] (mw.south) -- (blender.north);
-  \draw[vcarrow] (mw.south -| unity) -- (unity.north);
-\end{tikzpicture}
-\caption{Plugin-based middleware architecture. Solid arrows show the main data path; dashed arrows show bidirectional service calls.}\label{fig:architecture}
-\end{figure}
-
-\subsection{Key Components}
-
-\begin{center}
-\begin{tabular}{lll}
-\toprule
-\textbf{Component} & \textbf{Location} & \textbf{Status} \\
-\midrule
-MCP Server & \texttt{src/server.rs} & \textcolor{successgreen}{\faCheck} Complete \\
-Backend Adapter Trait & \texttt{src/backends/adapter.rs} & \textcolor{successgreen}{\faCheck} Complete \\
-VRChat Backend & \texttt{src/backends/vrchat.rs} & \textcolor{successgreen}{\faCheck} Complete \\
-Mock Backend & \texttt{src/backends/mock.rs} & \textcolor{successgreen}{\faCheck} Complete \\
-Audio Handler & \texttt{src/audio.rs} & \textcolor{successgreen}{\faCheck} Complete \\
-Sequence Handler & \texttt{src/sequence\_handler.rs} & \textcolor{successgreen}{\faCheck} Complete \\
-Emotion Mappings & \texttt{src/audio\_emotion\_mappings.rs} & \textcolor{successgreen}{\faCheck} Complete \\
-Storage Service & \texttt{src/storage.rs} & \textcolor{successgreen}{\faCheck} Complete \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\subsection{Deployment Options: Cloud vs Self-Hosted}
-
-Every service in the system offers a choice between \textbf{cloud or paid APIs} (higher quality, usage costs) and \textbf{self-hosted alternatives} (free, full control). Mix and match based on your needs; Figure~\ref{fig:deployment} and Table~\ref{tab:swap} summarize the options.
-
-\begin{figure}[!htbp]
-\centering
-\begin{tikzpicture}[
-  opt/.style={vcnode=#1, minimum width=4.2cm, minimum height=0.8cm, text height=1.6ex, text depth=0.4ex},
-  rowlabel/.style={font=\footnotesize\sffamily\bfseries, text=vcprimary, anchor=east, text height=1.6ex, text depth=0.4ex},
-  trade/.style={font=\scriptsize\sffamily\itshape, text=#1, anchor=north}
-]
-  \foreach \y/\row/\cloud/\cnote/\local/\lnote in {
-      0/TTS/{ElevenLabs (\$0.30/1k chars)}/best quality/{Coqui TTS (free)}/runs offline,
-      -1.5/Reasoner/{Claude API (\$15/M tokens)}/smartest/{Qwen3 (free)}/no API costs,
-      -3.0/Memory/{AWS AgentCore}/managed/{ChromaDB (free)}/your data} {
-    \node[rowlabel] at (-0.4,\y) {\row};
-    \node[opt=vcpurple] (c) at (1.9,\y) {\cloud};
-    \node[opt=successgreen] (l) at (7.1,\y) {\local};
-    \draw[Stealth-Stealth, thick, coolgray!50] (c) -- (l);
-    \node[trade=vcpurple!80] at (c.south) {\cnote};
-    \node[trade=successgreen!80!black] at (l.south) {\lnote};
-  }
-  \node[vcgrouplabel=vcpurple] at (1.9, 0.85) {Cloud / Paid};
-  \node[vcgrouplabel=successgreen!80!black] at (7.1, 0.85) {Self-Hosted};
-\end{tikzpicture}
-\caption{Every service has a cloud option and a self-hosted option that can be swapped independently.}\label{fig:deployment}
-\end{figure}
-
-\begin{table}[!htbp]
-\centering
-\caption{How to swap each service between cloud and self-hosted implementations.}\label{tab:swap}
-\renewcommand{\arraystretch}{1.25}
-\begin{tabularx}{0.92\textwidth}{@{}>{\raggedright\arraybackslash}p{2.1cm}>{\raggedright\arraybackslash}p{3cm}>{\raggedright\arraybackslash}p{3.4cm}Y@{}}
-\toprule
-\textbf{Service} & \textbf{Cloud Option} & \textbf{Self-Hosted} & \textbf{How to Swap} \\
-\midrule
-\textbf{TTS} & ElevenLabs & Coqui TTS & New MCP client, same audio format \\
-\textbf{Reasoner} & Claude API & Qwen3, Gemma 2 & Implement the \texttt{Reasoner} trait \\
-\textbf{Memory} & AWS AgentCore & ChromaDB & Set the \texttt{MEMORY\_PROVIDER} env var \\
-\textbf{Classifier} & n/a & DistilBERT & Any emotion enum output \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-\begin{tipbox}[Zero-Cost Deployment]
-For hobbyist deployments, use all self-hosted options: Coqui TTS + Qwen3 via OpenRouter free tier + ChromaDB + your own Windows PC. Total recurring cost: \textbf{\$0/month}.
-\end{tipbox}
-
-\begin{tipbox}[Graceful Degradation]
-If a service fails (for example, the ElevenLabs quota is exceeded), the system degrades gracefully: the agent keeps reasoning and animating, just without voice. Memory failures mean fresh sessions, not crashes.
-\end{tipbox}
-
-\subsection{Alternative Architectures Considered}
-
-We evaluated three alternative approaches before settling on this middleware design:
-
-\begin{center}
-\renewcommand{\arraystretch}{1.3}
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.2cm}YY>{\raggedright\arraybackslash}p{2.5cm}@{}}
-\toprule
-\textbf{Approach} & \textbf{Advantages} & \textbf{Disadvantages} & \textbf{Verdict} \\
-\midrule
-\textbf{Unity Plugin} (native integration) & Lowest latency, full control & Platform-specific, requires Unity dev, no cross-platform & Good for games only \\
-\textbf{WebRTC Streaming} (render server-side) & Universal client, visual consistency & High bandwidth (5--10 Mbps), server rendering cost & Expensive at scale \\
-\textbf{ML Motion Pipeline} (end-to-end neural) & Most natural motion & Training data needed, GPU-heavy, unpredictable & Research project \\
-\textbf{Protocol-Agnostic Middleware} (our choice) & Cross-platform, swappable, testable & Slight translation overhead & \textcolor{successgreen}{Best balance} \\
-\bottomrule
-\end{tabularx}
-\end{center}
-
-% Part I Summary
-\begin{tcolorbox}[
-  enhanced,
-  colback=vcprimary!5,
-  colframe=vcprimary!50,
-  boxrule=1pt,
-  arc=6pt,
-  title={\textcolor{white}{\sffamily\bfseries Part I Summary: Architecture Foundations}},
-  colbacktitle=vcprimary,
-  partsummary
-]
-\small
-\textbf{Key Takeaways:}
-\begin{itemize}[nosep, leftmargin=1.5em]
-  \item The Virtual Character system is \textbf{protocol-agnostic middleware}, not a VRChat bot or Unity plugin
-  \item \textbf{Plugin architecture} enables swapping any component (backend, TTS, LLM, memory)
-  \item \textbf{Canonical data model} translates to platform-specific protocols automatically
-  \item \textbf{Graceful degradation}: a failure in one subsystem does not crash the agent
-\end{itemize}
-
-\vspace{0.3cm}
-\textbf{Architecture Decision}: Protocol-agnostic middleware chosen over Unity plugins (platform lock-in), WebRTC streaming (expensive), and ML pipelines (unpredictable).
-\end{tcolorbox}
-
-
-% ============================================================================
-% PART II: DUAL-SPEED COGNITIVE ARCHITECTURE
-% ============================================================================
-\partbanner{II}{Dual-Speed Cognition}{The dual-speed insight, the fast and slow minds, and cognitive orchestration}{%
-  % Two parallel streams on a shared time axis, merged by the orchestrator
-  % Fast mind: many short reactions
-  \draw[white!25!vcdark, line width=0.4pt] (0,5.2) -- (6.2,5.2);
-  \foreach \k in {0,...,17} {
-    \fill[vclightteal] ({0.1+\k*0.34},4.95) rectangle ++(0.16,0.5);
-  }
-  \node[artlabel, anchor=south west] at (0,5.75)
-    {\textcolor{vclightteal}{FAST MIND}\enspace\textcolor{white!55!vcdark}{{<}100 MS}};
-  % Slow mind: few long deliberations
-  \draw[white!25!vcdark, line width=0.4pt] (0,2.6) -- (6.2,2.6);
-  \foreach \x/\w in {0.1/2.3, 2.75/1.35, 4.45/1.6} {
-    \fill[vcviolet, opacity=0.8] (\x,2.35) rectangle ++(\w,0.5);
-  }
-  \node[artlabel, anchor=south west] at (0,3.15)
-    {\textcolor{vcviolet}{SLOW MIND}\enspace\textcolor{white!55!vcdark}{2--30 S}};
-  % Merge into the orchestrator
-  \draw[vclightteal, line width=0.8pt] (6.2,5.2) .. controls (6.9,5.2) and (6.9,3.9) .. (7.35,3.9);
-  \draw[vcviolet, line width=0.8pt] (6.2,2.6) .. controls (6.9,2.6) and (6.9,3.9) .. (7.35,3.9);
-  \fill[vcteal, opacity=0.25] (7.65,3.9) circle (0.55);
-  \fill[vcdark] (7.65,3.9) circle (0.3);
-  \draw[white, line width=1.6pt] (7.65,3.9) circle (0.3);
-  \fill[vclightteal] (7.65,3.9) circle (0.12);
-  \node[artlabel, anchor=north, text=white!65!vcdark] at (7.65,3.1) {SYNC};
-  % Time axis
-  \draw[white!35!vcdark, line width=0.8pt] (0,1.3) -- (6.2,1.3);
-  \foreach \k in {0,...,6} {
-    \draw[white!35!vcdark, line width=0.8pt] ({\k*1.0333},1.3) -- ++(0,0.15);
-  }
-}
-\partcovered{%
-The cognitive architecture mirrors human thinking with parallel processing streams:
-\begin{itemize}[nosep]
-  \item \textbf{Section 2}: The dual-speed insight
-  \item \textbf{Section 3}: System 1 (Fast Mind): immediate reactions
-  \item \textbf{Section 4}: System 2 (Slow Mind): deep reasoning and escalation
-  \item \textbf{Section 5}: Cognitive orchestration
-\end{itemize}
-}
-
-\section{The Dual-Speed Insight}
-
-\begin{tldrbox}
-Human cognition operates on two systems (Kahneman's System~1 and System~2): fast, intuitive reactions and slow, deliberate reasoning. Our AI agent mirrors this with parallel processing streams, using fast reactions for immediate presence and slow synthesis for depth.
-\end{tldrbox}
-
-\subsection{Why Dual-Speed?}
-
-A 5-second pause before any response feels unnatural. Users expect:
-\begin{itemize}
-  \item \textbf{Immediate acknowledgment} that their input was received
-  \item \textbf{Visual feedback} showing the agent is ``thinking''
-  \item \textbf{Thoughtful responses} when the topic requires depth
-\end{itemize}
-
-The dual-speed architecture provides all three by running fast and slow systems in parallel.
-
-\section{System 1: Fast Mind}
-
-\begin{systembox}[Fast Mind (<100ms)]
-The Fast Mind provides immediate presence through local inference with zero network dependencies:
-
-\begin{itemize}
-  \item \textbf{Emotion Classification}: DistilBERT-based ($\sim$3ms)
-  \item \textbf{Filler Generation}: Contextual acknowledgments
-  \item \textbf{Escalation Detection}: When to defer to Slow Mind
-  \item \textbf{Pattern Cache}: Pre-computed responses for common inputs
-\end{itemize}
-\end{systembox}
-
-\subsection{Latency Budget}
-
-\begin{center}
-\begin{tabular}{llll}
-\toprule
-\textbf{Stage} & \textbf{Component} & \textbf{Target} & \textbf{Model} \\
-\midrule
-1 & Emotion Classification & 3ms & distilbert-base-uncased-emotion \\
-2 & Pattern Cache Lookup & 5ms & Local vector DB \\
-3 & Reaction Search & 1ms & Model2Vec potion-retrieval-32M \\
-4 & Avatar Expression & 5ms & Direct OSC/WebSocket \\
-5 & Filler TTS Start & 75ms & ElevenLabs Flash v2.5 \\
-\midrule
-\textbf{Total} & & \textbf{$\sim$89ms} & \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\subsection{Filler Library}
-
-The Fast Mind uses contextual fillers for non-committal acknowledgments:
-
-\begin{lstlisting}[caption=Filler Selection]
-use std::collections::HashMap;
-
-static FILLERS: LazyLock<HashMap<&str, Vec<&str>>> = LazyLock::new(|| {
-    HashMap::from([
-        ("thinking", vec!["Hmm...", "Let me think...", "I see..."]),
-        ("curious", vec!["Interesting...", "Oh?", "Tell me more..."]),
-        ("acknowledging", vec!["Got it.", "I understand.", "Right..."]),
-    ])
-});
-
-fn get_contextual_filler(emotion: &EmotionType, vibe: &str) -> &'static str {
-    if vibe == "somber" {
-        return "I understand...";
-    }
-    let category = emotion.category();
-    let fillers = FILLERS.get(category).unwrap_or(&FILLERS["acknowledging"]);
-    fillers[rand::random::<usize>() % fillers.len()]
-}
-\end{lstlisting}
-
-\section{System 2: Slow Mind}
-
-\begin{systembox}[Slow Mind (2--30s)]
-The Slow Mind provides deep reasoning through external services:
-
-\begin{itemize}
-  \item \textbf{Primary Reasoner}: Claude Opus 4.5 (Anthropic API)
-  \item \textbf{Fallback}: Gemma 2 9B / MiniMax M2 (OpenRouter)
-  \item \textbf{Memory Query}: AgentCore semantic search ($\sim$200ms)
-  \item \textbf{Pattern Compiler}: Converts frequent patterns to fast cache
-\end{itemize}
-\end{systembox}
-
-\subsection{Reasoner Interface}
-
-\begin{lstlisting}[caption=Reasoner Trait]
-#[async_trait]
-pub trait Reasoner: Send + Sync {
-    /// Generate a reasoned response.
-    async fn reason(&self, context: &ReasonerContext) -> Result<String>;
-
-    /// Get the name/identifier of this reasoner.
-    fn model_name(&self) -> &str;
-}
-\end{lstlisting}
-
-\subsection{Escalation Triggers}
-
-The Fast Mind defers to the Slow Mind when any of the triggers in Table~\ref{tab:escalation} fires.
-
-\begin{table}[!htbp]
-\centering
-\caption{Escalation triggers from the Fast Mind to the Slow Mind.}\label{tab:escalation}
-\renewcommand{\arraystretch}{1.2}
-\begin{tabular}{lll}
-\toprule
-\textbf{Trigger} & \textbf{Detection Method} & \textbf{Threshold} \\
-\midrule
-Semantic Ambiguity & Cosine distance to patterns & $> 0.4$ \\
-Explicit Complexity & Keyword detection & ``explain'', ``why'', ``how'' \\
-Long Input & Word count & $> 20$ words \\
-Emotional Spike & Sentiment intensity & $|\text{valence}| > 0.8$ \\
-Follow-up Question & Dialogue state & References previous turn \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-\section{Cognitive Orchestration}
-
-The Cognitive Orchestrator dispatches every input to both systems at once (Figure~\ref{fig:orchestration}). The Output Priority Manager then decides what reaches the user: the Fast Mind's reaction first, followed by the Slow Mind's response when it is ready.
-
-\begin{figure}[!htbp]
-\centering
-\begin{tikzpicture}[
-  big/.style={vcnode=#1, minimum width=4.2cm, minimum height=0.9cm, font=\small\sffamily\bfseries},
-  sub/.style={vcnode=#1, minimum width=3.2cm, minimum height=0.6cm, font=\scriptsize\sffamily},
-]
-  \node[big=vcprimary, minimum width=9cm] (orch) at (0,0) {Cognitive Orchestrator};
-
-  \node[big=vcteal]   (fast) at (-3.3,-1.7) {System 1: Fast Mind};
-  \node[sub=vcteal]   (f1) at (-3.3,-2.75) {Emotion Classifier};
-  \node[sub=vcteal]   (f2) at (-3.3,-3.45) {Filler Generator};
-  \node[sub=vcteal]   (f3) at (-3.3,-4.15) {Pattern Cache};
-  \begin{scope}[on background layer]
-    \node[vcgroup=vcteal, fit=(fast)(f3)] (fastgrp) {};
-  \end{scope}
-
-  \node[big=vcpurple] (slow) at (3.3,-1.7) {System 2: Slow Mind};
-  \node[sub=vcpurple] (s1) at (3.3,-2.75) {Claude Opus 4.5};
-  \node[sub=vcpurple] (s2) at (3.3,-3.45) {Memory Query};
-  \node[sub=vcpurple] (s3) at (3.3,-4.15) {Pattern Compiler};
-  \begin{scope}[on background layer]
-    \node[vcgroup=vcpurple, fit=(slow)(s3)] (slowgrp) {};
-  \end{scope}
-
-  \node[big=successgreen, minimum width=9cm] (out) at (0,-5.7) {Output Priority Manager};
-
-  \draw[vcarrow] (orch.south -| fast) -- node[left, font=\scriptsize\sffamily, text=vcteal] {<100ms} (fastgrp.north);
-  \draw[vcarrow] (orch.south -| slow) -- node[right, font=\scriptsize\sffamily, text=vcpurple] {2--30s} (slowgrp.north);
-  \draw[vcarrow] (fastgrp.south) -- (out.north -| fastgrp.south);
-  \draw[vcarrow] (slowgrp.south) -- (out.north -| slowgrp.south);
-\end{tikzpicture}
-\caption{The two systems run in parallel under a single orchestrator, and their outputs are merged by priority.}\label{fig:orchestration}
-\end{figure}
-
-\begin{infobox}[Active Listening]
-While the Slow Mind is processing, the Fast Mind triggers ambient behaviors such as slight nods, gaze shifts, and thinking expressions. Users perceive an immediately responsive agent even during deep reasoning.
-\end{infobox}
-
-% Part II Summary
-\begin{tcolorbox}[
-  enhanced,
-  colback=vcprimary!5,
-  colframe=vcprimary!50,
-  boxrule=1pt,
-  arc=6pt,
-  left=12pt, right=12pt, top=10pt, bottom=10pt,
-  title={\textcolor{white}{\sffamily\bfseries Part II Summary: Dual-Speed Architecture}},
-  colbacktitle=vcprimary,
-  partsummary
-]
-\small
-\begin{tabular}{@{}ll@{}}
-\textbf{Fast Mind (System 1)} & \textbf{Slow Mind (System 2)} \\
-\midrule
-Local inference only & External LLM services \\
-<100ms latency & 2--30s processing \\
-Emotion + filler responses & Deep reasoning \\
-Pattern cache lookup & Pattern compilation \\
-Always runs first & Triggered on escalation \\
-\end{tabular}
-
-\vspace{0.5em}
-\textcolor{coolgray}{\small\textbf{Key Insight:} Both systems run in parallel. Fast Mind provides immediate presence while Slow Mind synthesizes thoughtful responses.}
-\end{tcolorbox}
-
-
-% ============================================================================
-% PART III: EMOTION TAXONOMY
-% ============================================================================
-\partbanner{III}{Unified Emotion System}{The 14 canonical emotions, the PAD model for smooth interpolation, and cross-modal mappings}{%
-  % Emotion ring with PAD space, mapped to three modality vocabularies
-  \begin{scope}[shift={(2.7,3.9)}]
-    \fill[vcprimary] (0,0) circle (2.6);
-    \vcwheel{1.85}{2.5}{12}
-  \end{scope}
-  \node[artlabel, anchor=north] at (2.7,1.0)
-    {\textcolor{vcpink!70!white}{14 EMOTIONS}\enspace\textcolor{white!55!vcdark}{PAD MODEL}};
-  % mapping columns (audio tags, expressions, semantic tags)
-  \foreach \cy/\n in {5.9/5, 3.9/4, 1.9/5} {
-    \draw[vcpink!70!white, opacity=0.75, line width=0.8pt]
-      (5.35,3.9) .. controls (5.9,3.9) and (5.9,\cy) .. (6.4,\cy);
-    \foreach \j in {1,...,\n} {
-      \fill[white!60!vcdark] ({6.3+\j*0.33},\cy-0.2) rectangle ++(0.2,0.4);
-    }
-  }
-  \fill[vcpink!70!white] (5.35,3.9) circle (0.08);
-  \node[artlabel, anchor=south, text=white!65!vcdark] at (7.3,6.4) {MAPPINGS};
-}
-\partcovered{%
-A canonical emotion model enables coherent expression across all modalities:
-\begin{itemize}[nosep]
-  \item \textbf{Section 6}: The 14 canonical emotions
-  \item \textbf{Section 7}: PAD model for smooth interpolation
-  \item \textbf{Section 8}: Cross-modal mappings
-\end{itemize}
-}
-
-\section{Canonical Emotions}
-
-\begin{tldrbox}
-A unified emotion taxonomy solves the vocabulary mismatch between systems. ElevenLabs uses audio tags, Virtual Character uses enums, and Reaction Search uses semantic tags; the canonical model translates between all of them.
-\end{tldrbox}
-
-\subsection{The 14 Primary Emotions}
-
-\begin{center}
-\renewcommand{\arraystretch}{1.2}
-\begin{tabular}{llL{7cm}}
-\toprule
-\textbf{Emotion} & \textbf{Intensity Range} & \textbf{Description} \\
-\midrule
-\texttt{JOY} & 0.3--1.0 & pleased $\rightarrow$ happy $\rightarrow$ ecstatic \\
-\texttt{SADNESS} & 0.3--1.0 & disappointed $\rightarrow$ sad $\rightarrow$ devastated \\
-\texttt{ANGER} & 0.3--1.0 & annoyed $\rightarrow$ angry $\rightarrow$ furious \\
-\texttt{FEAR} & 0.3--1.0 & nervous $\rightarrow$ anxious $\rightarrow$ terrified \\
-\texttt{SURPRISE} & 0.3--1.0 & curious $\rightarrow$ surprised $\rightarrow$ astonished \\
-\texttt{DISGUST} & 0.3--1.0 & distaste $\rightarrow$ disgusted $\rightarrow$ revolted \\
-\texttt{CONTEMPT} & 0.3--1.0 & dismissive $\rightarrow$ contemptuous $\rightarrow$ scornful \\
-\texttt{CONFUSION} & 0.3--1.0 & puzzled $\rightarrow$ confused $\rightarrow$ bewildered \\
-\texttt{CALM} & 0.3--1.0 & relaxed $\rightarrow$ calm $\rightarrow$ serene \\
-\texttt{THINKING} & 0.3--1.0 & pondering $\rightarrow$ thinking $\rightarrow$ deep thought \\
-\texttt{SMUG} & 0.3--1.0 & pleased $\rightarrow$ smug $\rightarrow$ triumphant \\
-\texttt{EMBARRASSMENT} & 0.3--1.0 & shy $\rightarrow$ embarrassed $\rightarrow$ mortified \\
-\texttt{ATTENTIVE} & 0.3--1.0 & interested $\rightarrow$ attentive $\rightarrow$ engrossed \\
-\texttt{BORED} & 0.3--1.0 & uninterested $\rightarrow$ bored $\rightarrow$ disengaged \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\section{PAD Model (Dimensional Emotions)}
-
-\begin{keybox}[Why PAD?]
-Discrete emotion categories are useful for classification but brittle for animation. The PAD (Pleasure, Arousal, Dominance) 3D vector model enables:
-\begin{itemize}
-  \item \textbf{Smooth interpolation} between emotions (no jarring snaps)
-  \item \textbf{Mathematical blending} of conflicting signals
-  \item \textbf{Direct mapping} to animation blend shapes
-  \item \textbf{Intensity-aware} expression
-\end{itemize}
-\end{keybox}
-
-\subsection{PAD Dimensions}
-
-\begin{itemize}
-  \item \textbf{Pleasure} ($-1$ to $+1$): Negative/unhappy to positive/happy
-  \item \textbf{Arousal} ($-1$ to $+1$): Calm/relaxed to excited/energetic
-  \item \textbf{Dominance} ($-1$ to $+1$): Submissive/controlled to dominant/controlling
-\end{itemize}
-
-\begin{lstlisting}[caption=Emotion to PAD Vector Mapping]
-impl EmotionType {
-    pub fn to_pad_vector(self) -> EmotionVector {
-        match self {
-            EmotionType::Happy     => EmotionVector::new( 0.8,  0.5,  0.2),
-            EmotionType::Sad       => EmotionVector::new(-0.7, -0.3, -0.4),
-            EmotionType::Angry     => EmotionVector::new(-0.6,  0.8,  0.6),
-            EmotionType::Fearful   => EmotionVector::new(-0.7,  0.7, -0.6),
-            EmotionType::Surprised => EmotionVector::new( 0.2,  0.8, -0.1),
-            EmotionType::Calm      => EmotionVector::new( 0.3, -0.6,  0.1),
-            EmotionType::Neutral   => EmotionVector::new( 0.0,  0.0,  0.0),
-            // ... remaining emotions
-        }
-    }
-}
-\end{lstlisting}
-
-\subsection{Smooth Transitions}
-
-\begin{lstlisting}[caption=Emotion Transition Manager]
-pub struct EmotionTransitionManager {
-    current_state: EmotionVector,
-    target_state: EmotionVector,
-    transition_speed: f32,
-}
-
-impl EmotionTransitionManager {
-    pub fn new() -> Self {
-        Self {
-            current_state: EmotionVector::neutral(),
-            target_state: EmotionVector::neutral(),
-            transition_speed: 0.3,
-        }
-    }
-
-    /// Called each frame: smooth interpolation
-    pub fn update(&mut self, delta_time: f32) -> EmotionVector {
-        let blend = (self.transition_speed * delta_time * 60.0).min(1.0);
-        self.current_state = self.current_state.lerp(&self.target_state, blend);
-        self.current_state
-    }
-}
-\end{lstlisting}
-
-\section{Cross-Modal Mappings}
-
-\subsection{ElevenLabs Audio Tags}
-
-\begin{lstlisting}[caption=Emotion to Audio Tags]
-pub fn get_audio_tags_for_emotion(
-    emotion: EmotionType,
-    intensity: f32,
-    max_tags: usize,
-) -> Vec<&'static str> {
-    match emotion {
-        EmotionType::Happy => {
-            if intensity > 0.7 {
-                vec!["[laughs]", "[excited]"]
-            } else {
-                vec!["[happy]"]
-            }
-        }
-        EmotionType::Sad => vec!["[sighs]", "[somber]"],
-        // ... remaining mappings (50+ tags in audio_emotion_mappings.rs)
-    }
-}
-\end{lstlisting}
-
-\subsection{Virtual Character Expressions}
-
-\begin{lstlisting}[caption=Emotion to Avatar Config]
-pub fn emotion_to_vrcemote(emotion: &EmotionType) -> u8 {
-    match emotion {
-        EmotionType::Happy    => 4, // Cheer
-        EmotionType::Sad      => 7, // Sadness
-        EmotionType::Excited  => 5, // Dance
-        EmotionType::Calm     => 0, // None (neutral)
-        EmotionType::Neutral  => 0, // None
-        // ... remaining mappings (see constants.rs)
-    }
-}
-\end{lstlisting}
-
-% Part III Summary
-\begin{tcolorbox}[
-  enhanced,
-  colback=vcprimary!5,
-  colframe=vcprimary!50,
-  boxrule=1pt,
-  arc=6pt,
-  left=12pt, right=12pt, top=10pt, bottom=10pt,
-  title={\textcolor{white}{\sffamily\bfseries Part III Summary: Emotion System}},
-  colbacktitle=vcprimary,
-  partsummary
-]
-\small
-\textbf{Core Components:}
-\begin{itemize}[nosep, leftmargin=1.2em]
-  \item \textbf{14 Canonical Emotions}: Universal vocabulary across all systems
-  \item \textbf{PAD Model}: 3D vectors (Pleasure, Arousal, Dominance) for smooth interpolation
-  \item \textbf{Cross-Modal Mappings}: Automatic translation to audio tags and avatar expressions
-\end{itemize}
-
-\vspace{0.5em}
-\textcolor{coolgray}{\small\textbf{Why It Matters:} A single emotion classification propagates consistently to voice tone, facial expression, gesture selection, and reaction images, with no translation gaps.}
-\end{tcolorbox}
-
-
-% ============================================================================
-% PART IV: AUDIO & GESTURES
-% ============================================================================
-\partbanner{IV}{Audio \& Gestures}{ElevenLabs voice synthesis, the VRChat OSC protocol, and event sequencing}{%
-  % Voice waveform, OSC packets, and a sequenced timeline
-  \foreach \k in {0,...,47} {
-    \pgfmathsetmacro{\amp}{0.08+0.55*abs(sin(\k*23))*(0.35+0.65*abs(sin(\k*7.5)))}
-    \draw[vclightteal, line width=0.8pt, line cap=round] ({0.1+\k*0.17},{5.75-\amp}) -- ({0.1+\k*0.17},{5.75+\amp});
-  }
-  \node[artlabel, anchor=south west] at (0,6.6)
-    {\textcolor{vclightteal}{VOICE}\enspace\textcolor{white!55!vcdark}{75 MS TTS}};
-  % OSC parameter packets
-  \draw[white!25!vcdark, line width=0.4pt] (0,3.9) -- (8.2,3.9);
-  \foreach \x/\w in {0.2/0.5, 1.05/0.3, 1.6/0.7, 2.7/0.4, 3.35/0.5, 4.2/0.3, 4.75/0.8, 5.9/0.4, 6.55/0.6, 7.4/0.4} {
-    \fill[vcviolet] (\x,3.72) rectangle ++(\w,0.36);
-  }
-  \node[artlabel, anchor=south west, text=vcviolet] at (0,4.3) {OSC};
-  % Event sequence: tracks with keyed events
-  \foreach \ty in {1.3,1.95} {
-    \draw[white!25!vcdark, line width=0.4pt] (0,\ty) -- (8.2,\ty);
-  }
-  \foreach \ex/\ty in {0.5/1.95, 1.9/1.3, 2.6/1.95, 3.9/1.3, 4.6/1.95, 6.0/1.3, 6.9/1.95, 7.7/1.3} {
-    \fill[vcpink!70!white] (\ex,\ty) -- ++(0.13,0.13) -- ++(0.13,-0.13) -- ++(-0.13,-0.13) -- cycle;
-  }
-  \draw[white!70!vcdark, line width=0.8pt] (3.2,0.95) -- (3.2,2.35);
-  \node[artlabel, anchor=north west, text=vcpink!70!white] at (0,0.85) {SEQUENCES};
-}
-\partcovered{%
-Multi-modal expression with synchronized audio and avatar animation:
-\begin{itemize}[nosep]
-  \item \textbf{Section 9}: ElevenLabs integration
-  \item \textbf{Section 10}: VRChat OSC protocol
-  \item \textbf{Section 11}: Event sequencing system
-\end{itemize}
-}
-
-\section{ElevenLabs Integration}
-
-\begin{tldrbox}
-ElevenLabs provides emotional voice synthesis with 50+ expression tags and 75ms streaming latency. The integration handles expression tag injection, audio format conversion, and context-efficient file transfer.
-\end{tldrbox}
-
-\subsection{Expression Tags}
-
-ElevenLabs supports rich expression through audio tags:
-
-\begin{center}
-\begin{tabular}{ll}
-\toprule
-\textbf{Category} & \textbf{Example Tags} \\
-\midrule
-Emotions & \texttt{[happy]}, \texttt{[sad]}, \texttt{[excited]}, \texttt{[angry]} \\
-Sounds & \texttt{[laughs]}, \texttt{[sighs]}, \texttt{[gasps]}, \texttt{[clears throat]} \\
-Style & \texttt{[whisper]}, \texttt{[shouting]}, \texttt{[singing]} \\
-Pauses & \texttt{[pause: 500ms]}, \texttt{[breath]} \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\subsection{Audio Handler}
-
-The audio handler provides secure, asynchronous audio processing:
-
-\begin{lstlisting}[caption=Audio Handler]
-pub struct AudioHandler {
-    allowed_paths: Vec<PathBuf>,
-}
-
-impl AudioHandler {
-    /// Process audio from various sources:
-    /// - File paths: /tmp/speech.mp3
-    /// - Base64: data:audio/mp3;base64,...
-    /// - URLs: https://storage.example.com/audio.mp3
-    pub async fn process_audio(&self, audio_data: &str) -> Result<AudioData> {
-        // Path traversal protection via canonicalize + whitelist
-        // Format detection via magic bytes (MP3, WAV, OGG, FLAC)
-        // HTML error page detection
-        // Minimum size validation (100 bytes)
-        todo!()
-    }
-}
-\end{lstlisting}
-
-\begin{warnbox}[Context Window Protection]
-\textbf{Never send base64 audio to Claude's context window.} Use file paths or storage URLs instead. The audio handler automatically uploads files to the storage service for cross-machine transfer.
-\end{warnbox}
-
-\section{VRChat OSC Protocol}
-
-\subsection{OSC Parameters}
-
-VRChat avatars are controlled through OSC messages:
-
-\begin{lstlisting}[language={}, caption=OSC Message Examples]
-# Avatar expressions
-/avatar/parameters/VRCEmote 1          # Wave
-/avatar/parameters/FaceHappy 0.75      # Smile intensity
-/avatar/parameters/GestureLeft 3       # Hand gesture
-
-# Emotion parameters
-/avatar/parameters/Emotion_Joy 0.8
-/avatar/parameters/Emotion_Thinking 1.0
-\end{lstlisting}
-
-\begin{tipbox}[VRChat Lip-Sync]
-VRChat's built-in lip-sync from audio is excellent, so there is no need to control visemes manually. Focus on emotion and gesture parameters; VRChat handles mouth movements automatically.
-\end{tipbox}
-
-\subsection{VRChat Backend}
-
-\begin{lstlisting}[caption=VRChat Remote Backend]
-pub struct VRChatBackend {
-    osc_sender: UdpSocket,
-    config: VRChatConfig,
-}
-
-#[async_trait]
-impl BackendAdapter for VRChatBackend {
-    async fn send_animation_data(
-        &mut self,
-        data: &CanonicalAnimationData,
-    ) -> Result<(), BackendError> {
-        // Emotion via VRCEmote toggle system
-        if let Some(ref emotion) = data.emotion {
-            let emote_value = emotion_to_vrcemote(emotion);
-            self.send_osc_int("/avatar/parameters/VRCEmote", emote_value)?;
-        }
-
-        // Gesture
-        if let Some(ref gesture) = data.gesture {
-            let emote_value = gesture_to_vrcemote(gesture);
-            self.send_osc_int("/avatar/parameters/VRCEmote", emote_value)?;
-        }
-
-        Ok(())
-    }
-}
-\end{lstlisting}
-
-\section{Event Sequencing}
-
-\begin{systembox}[Sequence System]
-The event sequencer enables choreographed multi-modal performances with precise timing:
-\begin{itemize}[nosep]
-  \item Sequential and parallel event execution
-  \item Audio/animation synchronization
-  \item Loop and hold behaviors
-  \item Panic reset for interruption
-\end{itemize}
-\end{systembox}
-
-\subsection{Sequence API}
-
-A sequence is built and played through a series of MCP tool calls:
-
-\begin{lstlisting}[language={}, caption=Creating a Sequence (MCP Tool Calls)]
-// create_sequence
-{"name": "greeting_sequence", "description": "Wave and greet the user"}
-
-// add_sequence_event - expression at t=0
-{
-  "event_type": "expression",
-  "timestamp": 0.0,
-  "expression": "happy",
-  "expression_intensity": 0.8
-}
-
-// add_sequence_event - audio at t=0.5
-{
-  "event_type": "audio",
-  "timestamp": 0.5,
-  "duration": 3.0
-}
-
-// play_sequence
-{}
-\end{lstlisting}
-
-% Part IV Summary
-\begin{tcolorbox}[
-  enhanced,
-  colback=vcprimary!5,
-  colframe=vcprimary!50,
-  boxrule=1pt,
-  arc=6pt,
-  left=12pt, right=12pt, top=10pt, bottom=10pt,
-  title={\textcolor{white}{\sffamily\bfseries Part IV Summary: Audio \& Gestures}},
-  colbacktitle=vcprimary,
-  partsummary
-]
-\small
-\textbf{Integration Stack:}
-\begin{itemize}[nosep, leftmargin=1.2em]
-  \item \textbf{ElevenLabs TTS}: 50+ expression tags, 75ms streaming latency
-  \item \textbf{VRChat OSC}: Direct avatar control via OSC messages
-  \item \textbf{Event Sequencer}: Choreographed multi-modal performances
-\end{itemize}
-
-\vspace{0.5em}
-\textcolor{coolgray}{\small\textbf{Best Practice:} Let VRChat handle lip-sync automatically from audio. Focus your control on emotion parameters and high-level gestures.}
-\end{tcolorbox}
-
-
-% ============================================================================
-% PART V: MEMORY & PERSONALITY
-% ============================================================================
-\partbanner{V}{Memory \& Personality}{AgentCore Memory integration, personality namespaces, and preference learning}{%
-  % Event stream -> fact store -> semantic search (as in AgentCore Memory)
-  \foreach \k in {0,...,8} {
-    \pgfmathsetmacro{\op}{0.3+0.08*\k}
-    \fill[vclightteal, opacity=\op] ({0.1+\k*0.3},5.8) rectangle ++(0.16,0.16);
-  }
-  \draw[vclightteal, line width=0.8pt, rounded corners=0.5cm] (2.9,5.88) -- (3.4,5.88) -- (3.4,4.95);
-  \node[artlabel, anchor=south west, text=vclightteal] at (0,6.3) {EVENTS};
-  % fact layers
-  \foreach \h/\edge in {2.4/white!35!vcdark, 3.3/white!45!vcdark, 4.2/vcviolet} {
-    \fill[vcprimary] (1.6,\h) -- (3.4,\h+0.7) -- (5.2,\h) -- (3.4,\h-0.7) -- cycle;
-    \draw[\edge, line width=0.8pt, line join=round] (1.6,\h) -- (3.4,\h+0.7) -- (5.2,\h) -- (3.4,\h-0.7) -- cycle;
-  }
-  \node[artlabel, anchor=north, text=vcviolet] at (3.4,1.35) {FACTS};
-  % semantic search: query ring over a small cluster
-  \foreach \px/\py in {6.9/4.4, 7.2/4.0, 7.45/4.55, 6.75/3.85, 7.6/3.7, 7.05/3.45, 7.8/4.25} {
-    \fill[white!70!vcdark] (\px,\py) circle (0.06);
-  }
-  \draw[vcpink!70!white, line width=0.4pt, dash pattern=on 2pt off 1.5pt] (7.2,4.05) circle (0.62);
-  \fill[vcdark] (7.2,4.05) circle (0.1);
-  \draw[vcpink!70!white, line width=0.8pt] (7.2,4.05) circle (0.1);
-  \draw[white!40!vcdark, line width=0.4pt, dash pattern=on 1.5pt off 1.5pt] (5.2,4.2) -- (6.45,4.1);
-  \node[artlabel, anchor=north, text=vcpink!70!white] at (7.2,3.15) {SEARCH};
-}
-\partcovered{%
-Persistent memory enables personality coherence across sessions:
-\begin{itemize}[nosep]
-  \item \textbf{Section 12}: AgentCore Memory integration and personality namespaces
-  \item \textbf{Section 13}: Preference learning and expression pattern compilation
-\end{itemize}
-}
-
-\section{AgentCore Memory Integration}
-
-\begin{tldrbox}
-AgentCore Memory provides persistent storage with semantic search. The Virtual Character system uses it to remember voice preferences, expression patterns, and reaction history, giving the agent personality continuity across sessions.
-\end{tldrbox}
-
-\subsection{Memory Types}
-
-\begin{center}
-\begin{tabular}{lll}
-\toprule
-\textbf{Type} & \textbf{API} & \textbf{Rate Limit} \\
-\midrule
-Short-term Events & \texttt{store\_event()} & 0.25 req/sec \\
-Long-term Facts & \texttt{store\_facts()} & No limit \\
-Semantic Search & \texttt{search\_memories()} & No limit \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\subsection{Personality Namespaces}
-
-\begin{lstlisting}[language={}, caption=Namespace Organization]
-personality/
-  voice_preferences     # Preferred voices, speaking styles
-  expression_patterns   # Learned emotion expression preferences
-  reaction_history      # Which reactions resonate with users
-  avatar_settings       # Preferred gestures, emotion intensities
-
-context/
-  conversation_tone     # Current conversation emotional arc
-  user_preferences      # User-specific communication preferences
-  interaction_history   # Past interaction patterns
-\end{lstlisting}
-
-\section{Preference Learning}
-
-\subsection{Voice Preferences}
-
-\begin{lstlisting}[language={}, caption=Storing Voice Preferences (MCP Tool Calls)]
-// store_facts tool
-{
-  "facts": [
-    "User responded positively to Rachel voice with github_review preset",
-    "Professional tone with subtle humor works well for code reviews"
-  ],
-  "namespace": "personality/voice_preferences"
-}
-
-// search_memories tool
-{
-  "query": "voice preferences for code review",
-  "namespace": "personality/voice_preferences"
-}
-\end{lstlisting}
-
-\subsection{Expression Pattern Compilation}
-
-The Slow Mind periodically compiles frequent patterns from memory into the Fast Mind's cache:
-
-\begin{lstlisting}[caption=Pattern Compilation]
-impl SlowMind {
-    /// Compile frequent patterns from memory -> fast cache
-    async fn compile_patterns_to_cache(&self) -> Result<()> {
-        // Query common patterns via AgentCore Memory MCP
-        let patterns = self.memory.search_memories(
-            "frequently used expressions and reactions",
-            "personality/expression_patterns",
-            100, // top_k
-        ).await?;
-
-        // Aggregate and weight by frequency
-        let compiled = self.pattern_compiler.compile(&patterns);
-
-        // Push to fast system's pattern cache
-        self.fast_mind.pattern_cache.bulk_update(compiled).await
-    }
-}
-\end{lstlisting}
-
-\begin{keybox}[Learning Compounds]
-The Slow Mind's pattern compilation means the Fast Mind gets smarter over time. Frequent interactions become reflexive, reducing latency for common scenarios.
-\end{keybox}
-
-% Part V Summary
-\begin{tcolorbox}[
-  enhanced,
-  colback=vcprimary!5,
-  colframe=vcprimary!50,
-  boxrule=1pt,
-  arc=6pt,
-  left=12pt, right=12pt, top=10pt, bottom=10pt,
-  title={\textcolor{white}{\sffamily\bfseries Part V Summary: Memory \& Personality}},
-  colbacktitle=vcprimary,
-  partsummary
-]
-\small
-\textbf{Memory Architecture:}
-\begin{itemize}[nosep, leftmargin=1.2em]
-  \item \textbf{Short-term Events}: Session-scoped interactions (rate-limited)
-  \item \textbf{Long-term Facts}: Persistent patterns and preferences (no limit)
-  \item \textbf{Semantic Search}: Context-aware memory retrieval
-\end{itemize}
-
-\vspace{0.5em}
-\textcolor{coolgray}{\small\textbf{Result:} The agent develops consistent personality traits over time. Voice preferences, reaction styles, and expression patterns persist across sessions.}
-\end{tcolorbox}
-
-
-% ============================================================================
-% PART V.5: APPLICATION SCENARIOS
-% ============================================================================
-\partbanner{V.5}{Applications \& Multi-Agent}{Virtual assistants and enterprise use, multi-agent socialization, and research and creative applications}{%
-  % Three groups of embodied agents, linked by a coordination layer
-  \foreach \gx/\gy/\col/\lab in {1.3/5.3/vclightteal/ENTERPRISE, 6.9/5.3/vcviolet/SOCIAL AI, 4.1/1.9/vcpink!70!white/RESEARCH} {
-    \fill[\col, opacity=0.1] (\gx,\gy) circle (1.05);
-    \foreach \a in {90,210,330} {
-      \draw[\col, opacity=0.6, line width=0.4pt] (\gx,\gy) -- ++(\a:0.62);
-      \fill[vcdark] ($(\gx,\gy)+(\a:0.62)$) circle (0.13);
-      \draw[\col, line width=0.8pt] ($(\gx,\gy)+(\a:0.62)$) circle (0.13);
-    }
-    \fill[vcdark] (\gx,\gy) circle (0.22);
-    \draw[\col, line width=1.6pt] (\gx,\gy) circle (0.22);
-    \fill[\col] (\gx,\gy) circle (0.09);
-  }
-  \draw[white!40!vcdark, line width=0.8pt, dash pattern=on 2pt off 2pt] (1.52,5.3) -- (6.68,5.3);
-  \draw[white!40!vcdark, line width=0.8pt, dash pattern=on 2pt off 2pt] (1.42,5.1) -- (3.98,2.1);
-  \draw[white!40!vcdark, line width=0.8pt, dash pattern=on 2pt off 2pt] (6.78,5.1) -- (4.22,2.1);
-  \node[artlabel, anchor=south, text=vclightteal] at (1.3,6.55) {ENTERPRISE};
-  \node[artlabel, anchor=south, text=vcviolet] at (6.9,6.55) {SOCIAL AI};
-  \node[artlabel, anchor=north, text=vcpink!70!white] at (4.1,0.65) {RESEARCH};
-}
-\partcovered{%
-Real-world applications and multi-agent coordination capabilities:
-\begin{itemize}[nosep]
-  \item \textbf{Section 14}: Virtual assistants and enterprise use cases
-  \item \textbf{Section 15}: Multi-agent socialization and coordination
-  \item \textbf{Section 16}: Research and creative applications
-\end{itemize}
-}
-
-\section{Virtual Assistants \& Enterprise Applications}
-
-\begin{tldrbox}
-Beyond entertainment, AI agents with bodies can demonstrate products in VR showrooms, teach students in virtual classrooms, provide therapeutic companionship, and serve customers with genuine emotional presence. None of these applications is possible with a text-only interface.
-\end{tldrbox}
-
-\subsection{Virtual Customer Service}
-
-\begin{center}
-\begin{tikzpicture}[
-  scene/.style={vcnode=vcprimary, text width=4.2cm, minimum height=1.6cm, fill=vcprimary!5, draw=vcprimary!40}
-]
-  \node[scene] (show) at (0,0) {\textbf{\small VR Showroom}\\[2pt]Agent demonstrates products: points, gestures, shows features};
-  \node[scene] (support) at (5.3,0) {\textbf{\small Tech Support}\\[2pt]Agent shows empathy for frustration and guides the user through steps};
-  \node[scene] (onboard) at (10.6,0) {\textbf{\small Onboarding}\\[2pt]Welcomes new users with personalized guidance};
-\end{tikzpicture}
-\end{center}
-
-\textbf{Why embodiment matters for customer service:}
-\begin{itemize}
-  \item \textbf{Trust through presence}: A visible agent builds rapport faster than a chatbot
-  \item \textbf{Non-verbal reassurance}: Nodding, eye contact, and calm gestures reduce anxiety
-  \item \textbf{Product demonstration}: ``Let me show you,'' while the agent literally points at the feature
-  \item \textbf{Emotional mirroring}: The agent detects frustration and responds with empathy signals
-\end{itemize}
-
-\subsection{Virtual Education \& Training}
-
-\begin{systembox}[AI Tutors in VR Classrooms]
-\textbf{Scenario}: A student struggles with calculus. The AI tutor notices confusion (via emotion detection), pauses, leans forward with an encouraging expression, and says ``Let me try explaining that differently...'' in a warmer tone.
-
-\vspace{0.5em}
-\textbf{Implementation}:
-\begin{itemize}[nosep]
-  \item Fast Mind detects \texttt{CONFUSION} emotion from student's hesitation patterns
-  \item Slow Mind retrieves alternative explanation from memory
-  \item Expression Orchestrator coordinates: concerned expression, open gesture, softer voice
-  \item Memory stores: ``Student Alex responds well to visual explanations''
-\end{itemize}
-\end{systembox}
-
-\subsection{Therapeutic \& Companion Applications}
-
-\begin{warnbox}[Ethical Considerations]
-Therapeutic applications require careful design. Virtual companions should:
-\begin{itemize}[nosep]
-  \item Clearly identify as AI (no deception about nature)
-  \item Escalate to human professionals when appropriate
-  \item Avoid creating unhealthy dependency
-  \item Maintain appropriate emotional boundaries
-\end{itemize}
-\end{warnbox}
-
-\textbf{Legitimate use cases}:
-\begin{itemize}
-  \item \textbf{Social skills practice}: Safe environment for autistic individuals to practice interaction
-  \item \textbf{Grief support}: Consistent, patient presence during difficult times
-  \item \textbf{Elderly companionship}: Combat isolation with responsive, personalized interaction
-  \item \textbf{Anxiety exposure}: Gradual social exposure in controlled VR environments
-\end{itemize}
-
-\section{Multi-Agent Socialization}
-
-\begin{tldrbox}
-Multiple AI agents can inhabit the same virtual space and form social dynamics such as cooperation, competition, and emergent behavior. This enables research into AI social cognition, as well as entertainment applications like AI-vs-AI debates and collaborative storytelling.
-\end{tldrbox}
-
-\subsection{Coordination Architecture}
-
-Agents never talk to each other directly. Each one reads and writes a shared world state, and a coordinator keeps that state synchronized (Figure~\ref{fig:multiagent}).
-
-\begin{figure}[!htbp]
-\centering
-\begin{tikzpicture}[
-  ag/.style={vcnode=#1, minimum width=2.6cm, minimum height=0.8cm, font=\footnotesize\sffamily\bfseries},
-  rw/.style={font=\scriptsize\sffamily, text=#1, fill=white, inner sep=1.5pt}
-]
-  \node[vcnode=vcprimary, minimum width=9cm, minimum height=1.1cm, font=\small\sffamily\bfseries] (world) at (0,0) {Shared World State};
-  \node[ag=vcteal]   (a1) at (-3.6, 2.2) {Agent A};
-  \node[ag=vcpurple] (a2) at ( 0,   2.2) {Agent B};
-  \node[ag=vcpink]   (a3) at ( 3.6, 2.2) {Agent C};
-  \node[ag=successgreen, minimum width=4cm] (coord) at (0,-2.1) {Multi-Agent Coordinator};
-
-  \draw[Stealth-Stealth, thick, vcteal!70]   (a1.south) -- node[rw=vcteal]   {read / write} (a1.south |- world.north);
-  \draw[Stealth-Stealth, thick, vcpurple!70] (a2.south) -- node[rw=vcpurple] {read / write} (world.north);
-  \draw[Stealth-Stealth, thick, vcpink!70]   (a3.south) -- node[rw=vcpink]   {read / write} (a3.south |- world.north);
-  \draw[Stealth-Stealth, thick, successgreen!70] (world.south) -- node[rw=successgreen!70!black] {sync / coordinate} (coord.north);
-\end{tikzpicture}
-\caption{Multi-agent coordination through a shared world state.}\label{fig:multiagent}
-\end{figure}
-
-\begin{lstlisting}[caption=Multi-Agent Coordination Example]
-pub struct MultiAgentCoordinator {
-    agents: Vec<AgentInstance>,
-}
-
-impl MultiAgentCoordinator {
-    /// Spawn N agents into the same virtual world.
-    pub async fn spawn_agents(
-        &mut self,
-        count: usize,
-        world_id: &str,
-    ) -> Result<()> {
-        for i in 0..count {
-            let mut agent = AgentInstance::new(&format!("agent_{i}"));
-            agent.connect("vrchat", world_id).await?;
-            self.broadcast_event("agent_joined", &agent.id).await?;
-            self.agents.push(agent);
-        }
-        Ok(())
-    }
-
-    /// Coordinate turn-taking between two agents.
-    pub async fn coordinate_interaction(
-        &self,
-        agent_a: &str,
-        agent_b: &str,
-    ) -> Result<()> {
-        // Agent A speaks, Agent B shows listening expression
-        // When A finishes, B responds with emotion-appropriate reaction
-        Ok(())
-    }
-}
-\end{lstlisting}
-
-\subsection{Social Scenarios}
-
-\begin{center}
-\renewcommand{\arraystretch}{1.4}
-\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.2cm}YY@{}}
-\toprule
-\textbf{Scenario} & \textbf{Description} & \textbf{Technical Implementation} \\
-\midrule
-\textbf{AI Debate} & Two agents argue opposing positions & Turn-taking protocol, emotion escalation, memory of opponent's points \\
-\textbf{Collaborative Story} & Agents build narrative together & Shared story state, creative handoff, character consistency \\
-\textbf{Virtual Conference} & Panel of AI experts discussing topics & Moderated turn-taking, topic threading, audience Q\&A \\
-\textbf{Social Experiment} & Observe emergent group dynamics & Minimal coordination, record all interactions for analysis \\
-\bottomrule
-\end{tabularx}
-\end{center}
-
-\subsection{Scalability Considerations}
-
-\begin{center}
-\begin{tabular}{@{}lll@{}}
-\toprule
-\textbf{Constraint} & \textbf{Limit} & \textbf{Workaround} \\
-\midrule
-VRChat avatars per instance & 1 & Multiple VRChat instances (resource heavy) \\
-Concurrent API calls & Rate limited & Request queuing, local model fallback \\
-Shared world state sync & $\sim$50ms latency & Eventual consistency, optimistic updates \\
-OSC message rate & 100 msg/sec & Batch messages, prioritize critical updates \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\section{Research \& Creative Applications}
-
-\subsection{Research Applications}
-
-\begin{itemize}
-  \item \textbf{Human-AI Interaction Studies}: Controlled experiments on embodiment effects
-  \item \textbf{Social Cognition Research}: How do humans respond to emotionally coherent AI?
-  \item \textbf{Non-Verbal Communication}: Study gesture/expression timing and perception
-  \item \textbf{Multi-Agent Dynamics}: Emergent behavior in AI social systems
-\end{itemize}
-
-\subsection{Creative Production}
-
-\begin{itemize}
-  \item \textbf{Machinima}: AI actors perform scripted scenes with natural motion
-  \item \textbf{Virtual Influencers}: Consistent character with persistent personality
-  \item \textbf{Interactive Storytelling}: Audience-responsive narrative characters
-  \item \textbf{Game NPCs}: More believable non-player characters with memory
-\end{itemize}
-
-\begin{keybox}[The Research Value]
-This system creates a \textbf{controlled laboratory} for studying embodied AI. Unlike real-world deployments, every variable is measurable: response latency, emotion classification accuracy, expression timing. Researchers can run reproducible experiments on human-AI interaction at scale.
-\end{keybox}
-
-% Part V.5 Summary
-\begin{tcolorbox}[
-  enhanced,
-  colback=vcprimary!5,
-  colframe=vcprimary!50,
-  boxrule=1pt,
-  arc=6pt,
-  title={\textcolor{white}{\sffamily\bfseries Part V.5 Summary: Applications \& Multi-Agent}},
-  colbacktitle=vcprimary,
-  partsummary
-]
-\small
-\textbf{Application Domains:}
-\begin{itemize}[nosep, leftmargin=1.5em]
-  \item \textbf{Enterprise}: VR showrooms, tech support, customer onboarding
-  \item \textbf{Education}: AI tutors with emotion-aware responses
-  \item \textbf{Therapeutic}: Social skills practice, grief support, companionship
-  \item \textbf{Multi-Agent}: AI debates, collaborative storytelling, social experiments
-\end{itemize}
-
-\vspace{0.3cm}
-\textbf{Key Constraints}: VRChat limits 1 avatar per instance; API rate limits require request queuing; OSC messages capped at 100/sec. Design for eventual consistency in multi-agent scenarios.
-\end{tcolorbox}
-
-
-% ============================================================================
-% PART VI: INTEGRATION GUIDE
-% ============================================================================
-\partbanner{VI}{Integration Guide}{Expression orchestration, the end-to-end workflow, and deployment topology}{%
-  % Orchestrator fans expression out; workflow steps; two-machine deployment
-  \fill[vcteal, opacity=0.25] (0.7,4.6) circle (0.6);
-  \fill[vcdark] (0.7,4.6) circle (0.34);
-  \draw[white, line width=1.6pt] (0.7,4.6) circle (0.34);
-  \fill[vclightteal] (0.7,4.6) circle (0.13);
-  \node[artlabel, anchor=north, text=vclightteal] at (0.7,3.6) {ORCHESTRATOR};
-  % workflow: ordered steps
-  \foreach \i in {0,...,3} {
-    \pgfmathsetmacro{\sx}{2.0+\i*0.95}
-    \fill[vcprimary] (\sx,4.25) rectangle ++(0.7,0.7);
-    \draw[vcviolet, line width=0.8pt] (\sx,4.25) rectangle ++(0.7,0.7);
-    \node[artlabel, text=vcviolet] at (\sx+0.35,4.6) {\pgfmathparse{int(\i+1)}\pgfmathresult};
-  }
-  \draw[vcviolet, line width=0.8pt] (1.04,4.6) -- (2.0,4.6);
-  \foreach \i in {0,...,2} {
-    \draw[vcviolet, line width=0.8pt] ({2.7+\i*0.95},4.6) -- ({2.95+\i*0.95},4.6);
-  }
-  \node[artlabel, anchor=north, text=vcviolet] at (3.78,3.95) {WORKFLOW};
-  % deployment: two machines
-  \foreach \mx/\n in {5.4/3, 7.05/2} {
-    \fill[vcprimary] (\mx,1.3) rectangle ++(1.15,2.3);
-    \draw[vcpink!70!white, line width=0.8pt] (\mx,1.3) rectangle ++(1.15,2.3);
-    \foreach \j in {1,...,\n} {
-      \fill[vcpink!70!white, opacity=0.8] (\mx+0.2,{3.6-\j*0.55}) rectangle ++(0.75,0.28);
-    }
-  }
-  \draw[white!40!vcdark, line width=0.8pt] (6.55,2.45) -- (7.05,2.45);
-  \draw[vcviolet, line width=0.8pt, rounded corners=0.3cm] (5.65,4.6) -- (5.95,4.6) -- (5.95,3.6);
-  \node[artlabel, anchor=north, text=vcpink!70!white] at (6.6,1.05) {DEPLOY};
-}
-\partcovered{%
-Complete examples for common use cases:
-\begin{itemize}[nosep]
-  \item \textbf{Section 17}: Expression orchestration
-  \item \textbf{Section 18}: End-to-end workflow
-  \item \textbf{Section 19}: Deployment topology
-\end{itemize}
-}
-
-\section{Expression Orchestrator}
-
-The Expression Orchestrator coordinates expression across voice, avatar, and reaction images:
-
-\begin{lstlisting}[caption=Expression Orchestrator]
-pub struct ExpressionOrchestrator {
-    elevenlabs: ElevenLabsClient,
-    virtual_character: VirtualCharacterClient,
-    reaction_search: ReactionSearchClient,
-}
-
-impl ExpressionOrchestrator {
-    /// Coordinates expression across all modalities.
-    pub async fn express(
-        &self,
-        text: &str,
-        emotion: &EmotionType,
-        intensity: f32,
-        modalities: &[&str],
-    ) -> Result<ExpressionResult> {
-        let mut results = ExpressionResult::default();
-
-        // 1. Generate voice with emotion-mapped audio tags
-        if modalities.contains(&"voice") {
-            let tags = get_audio_tags_for_emotion(emotion, intensity);
-            let tagged = format!("{} {}", tags.join(" "), text);
-            results.audio = Some(
-                self.elevenlabs.synthesize_stream(&tagged).await?
-            );
-        }
-
-        // 2. Set avatar expression via send_animation MCP tool
-        if modalities.contains(&"avatar") {
-            self.virtual_character.send_animation(
-                emotion, intensity,
-            ).await?;
-        }
-
-        // 3. Find matching reaction image
-        if modalities.contains(&"reaction") {
-            let query = emotion_to_reaction_query(emotion, intensity, text);
-            results.reaction = Some(
-                self.reaction_search.search(&query).await?
-            );
-        }
-
-        Ok(results)
-    }
-}
-\end{lstlisting}
-
-\section{End-to-End Workflow}
-
-\begin{lstlisting}[caption=Complete Response Flow]
-async fn respond_with_embodiment(input_text: &str) -> Result<()> {
-    // 1. Fast Mind reacts immediately (<100ms)
-    let fast_handle = tokio::spawn(fast_mind.react(input_text.to_string()));
-    let slow_handle = tokio::spawn(slow_mind.synthesize(input_text.to_string()));
-
-    // 2. Get fast reaction
-    let fast_reaction = fast_handle.await??;
-
-    // 3. Set "thinking" expression via send_animation MCP tool
-    virtual_character.send_animation(
-        &EmotionType::Neutral,
-        fast_reaction.emotion.intensity,
-    ).await?;
-
-    // 4. Speak filler acknowledgment
-    elevenlabs.synthesize_stream(&fast_reaction.filler_text).await?;
-
-    // 5. Wait for deep synthesis
-    let synthesis = slow_handle.await??;
-
-    // 6. Full response with emotional coherence
-    expression_orchestrator.express(
-        &synthesis.response,
-        &synthesis.emotion,
-        0.5,
-        &["voice", "avatar", "reaction"],
-    ).await?;
-
-    Ok(())
-}
-\end{lstlisting}
-
-\section{Deployment Topology}
-
-\begin{center}
-\begin{tabular}{llll}
-\toprule
-\textbf{Component} & \textbf{Location} & \textbf{Requirements} & \textbf{Port} \\
-\midrule
-MCP Middleware & Linux Dev Machine & Rust (mcp-virtual-character) & 8020 \\
-ElevenLabs MCP & Linux Dev Machine & API Key & 8018 \\
-VRChat + Bridge & Windows GPU Machine & NVIDIA GPU & 8021 \\
-OBS Studio & Windows GPU Machine & WebSocket Plugin & 4455 \\
-AgentCore Memory & Linux Dev Machine & AWS/ChromaDB & 8023 \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\subsection{Multi-Machine Architecture}
-
-\begin{center}
-\begin{tikzpicture}[
-  svc/.style={vcnode=#1, minimum width=4.2cm, minimum height=0.65cm, font=\footnotesize\sffamily}
-]
-  \node[svc=vcteal] (mcp)   at (0, 0)    {MCP Middleware \texttt{:8020}};
-  \node[svc=vcteal] (el)    at (0,-0.9)  {ElevenLabs MCP \texttt{:8018}};
-  \node[svc=vcteal] (mem)   at (0,-1.8)  {AgentCore Memory \texttt{:8023}};
-  \node[vcgrouplabel=vcteal] (lt) at (0, 0.85) {Linux Development Machine};
-  \begin{scope}[on background layer]
-    \node[vcgroup=vcteal, fit=(lt)(mcp)(mem)] (linux) {};
-  \end{scope}
-
-  \node[svc=vcpurple] (br)  at (8, 0)    {VRChat Bridge \texttt{:8021}};
-  \node[svc=vcpurple] (obs) at (8,-0.9)  {OBS WebSocket \texttt{:4455}};
-  \node[svc=vcpurple] (vid) at (8,-1.8)  {Video Stream \texttt{:8022}};
-  \node[vcgrouplabel=vcpurple] (wt) at (8, 0.85) {Windows GPU Machine};
-  \begin{scope}[on background layer]
-    \node[vcgroup=vcpurple, fit=(wt)(br)(vid)] (win) {};
-  \end{scope}
-
-  \draw[vcdash] (linux.east) -- node[above, font=\scriptsize\sffamily, text=coolgray] {HTTP / WebSocket} node[below, font=\scriptsize\sffamily, text=coolgray] {LAN} (win.west);
-\end{tikzpicture}
-\end{center}
-
-\begin{infobox}[Network Requirements]
-\begin{itemize}
-  \item OSC Commands: <50ms latency (local network recommended)
-  \item Video Stream: 5--10 Mbps (1080p at 30fps)
-  \item Control Channel: <100 Kbps
-  \item \textbf{Minimum}: Gigabit LAN between machines
-\end{itemize}
-\end{infobox}
-
-\subsection{Hardware Requirements}
-
-\begin{center}
-\renewcommand{\arraystretch}{1.3}
-\begin{tabular}{@{}L{2.5cm}L{4.5cm}L{4.5cm}@{}}
-\toprule
-\textbf{Component} & \textbf{Minimum} & \textbf{Recommended} \\
-\midrule
-\textbf{Linux Machine} & 4 cores, 8GB RAM & 8 cores, 16GB RAM \\
-\textbf{Windows GPU} & GTX 1060 6GB & RTX 3060 12GB \\
-\textbf{Network} & 100 Mbps LAN & 1 Gbps LAN \\
-\textbf{Storage} & 20GB SSD & 100GB NVMe \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\begin{tipbox}[Single-Machine Option]
-For development and testing, run everything on one Windows machine, using WSL2 for the Linux services. Performance is acceptable for single-agent scenarios, but multi-agent setups and streaming require dedicated hardware.
-\end{tipbox}
-
-% Part VI Summary
-\begin{tcolorbox}[
-  enhanced,
-  colback=vcprimary!5,
-  colframe=vcprimary!50,
-  boxrule=1pt,
-  arc=6pt,
-  left=12pt, right=12pt, top=10pt, bottom=10pt,
-  title={\textcolor{white}{\sffamily\bfseries Part VI Summary: Integration Guide}},
-  colbacktitle=vcprimary,
-  partsummary
-]
-\small
-\textbf{Implementation Checklist:}
-\begin{itemize}[nosep, leftmargin=1.2em]
-  \item \textbf{Expression Orchestrator}: Coordinates voice, avatar, and reactions
-  \item \textbf{Parallel Processing}: Fast/Slow minds run concurrently
-  \item \textbf{Multi-Machine Setup}: Linux dev + Windows GPU for VRChat
-\end{itemize}
-
-\vspace{0.5em}
-\textcolor{coolgray}{\small\textbf{Getting Started:} Deploy the MCP middleware on Linux, connect to VRChat via OSC bridge on Windows, and integrate ElevenLabs for emotional speech synthesis.}
-\end{tcolorbox}
-
-% ============================================================================
-% APPENDIX
-% ============================================================================
-\newpage
-\appendix
-
-\section{Performance Targets}
-
-\begin{center}
-\begin{tabular}{lll}
-\toprule
-\textbf{Metric} & \textbf{Target} & \textbf{Stretch Goal} \\
-\midrule
-TTS Latency & <500ms & <200ms \\
-Viseme Generation & <1s & <500ms \\
-OSC Round-trip & <50ms & <20ms \\
-Animation Blend & 60 FPS & 120 FPS \\
-Concurrent Avatars & 10 & 50 \\
-Cache Hit Rate & >80\% & >95\% \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\section{VRCEmote Reference}
-
-\begin{center}
-\begin{tabular}{cl}
-\toprule
-\textbf{Index} & \textbf{Emote} \\
-\midrule
-1 & Wave \\
-2 & Clap \\
-3 & Point \\
-4 & Cheer \\
-5 & Dance \\
-6 & Backflip \\
-7 & Die \\
-8 & Sadness \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\section{OSC Message Examples}
-
-\begin{lstlisting}[language={}, caption=Common OSC Messages]
-/avatar/parameters/VRCEmote 1              # Wave emote
-/avatar/parameters/FaceBlendshapes/Smile 0.75
-/avatar/parameters/ToggleHat true
-/avatar/parameters/GestureLeft 3           # Hand gesture
-/avatar/parameters/Emotion_Joy 0.8         # Emotion intensity
-\end{lstlisting}
-
-\section{Troubleshooting}
-
-\begin{center}
-\renewcommand{\arraystretch}{1.4}
-\begin{tabular}{@{}L{4.2cm}L{4.2cm}L{5.2cm}@{}}
-\toprule
-\textbf{Symptom} & \textbf{Likely Cause} & \textbf{Solution} \\
-\midrule
-Avatar not responding & VRChat OSC disabled & Enable OSC in VRChat settings \\
-Audio plays but no lip-sync & VRChat mic not configured & Set VRChat to use virtual audio cable \\
-High latency (>1s) & Network bottleneck & Use wired LAN, check MTU settings \\
-Emotion detection wrong & Model mismatch & Retrain classifier on domain data \\
-Memory search empty & Wrong namespace & Check namespace spelling in config \\
-ElevenLabs quota exceeded & Rate limiting & Switch to Coqui fallback \\
-OBS not responding & WebSocket auth failed & Regenerate OBS WebSocket password \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\section{Quick-Start Checklist}
-
-\begin{tcolorbox}[
-  enhanced,
-  colback=successgreen!5,
-  colframe=successgreen!50,
-  boxrule=1pt,
-  arc=6pt,
-  title={\textcolor{white}{\sffamily\bfseries Deployment Checklist}},
-  colbacktitle=successgreen
-]
-\small
-\begin{enumerate}[nosep, leftmargin=1.5em]
-  \item[\ding{111}] \textbf{Linux Machine}: Rust toolchain or pre-built binary, Docker installed
-  \item[\ding{111}] \textbf{Windows Machine}: VRChat installed, OBS Studio + WebSocket plugin
-  \item[\ding{111}] \textbf{Environment}: Set \texttt{ELEVENLABS\_API\_KEY}, \texttt{STORAGE\_SECRET\_KEY}
-  \item[\ding{111}] \textbf{VRChat}: Enable OSC in settings, configure avatar with parameters
-  \item[\ding{111}] \textbf{OBS}: Create scene with VRChat window capture, enable Virtual Camera
-  \item[\ding{111}] \textbf{Network}: Verify connectivity between machines (ping test)
-  \item[\ding{111}] \textbf{Storage Service}: Start on Windows machine (port 8021)
-  \item[\ding{111}] \textbf{MCP Server}: Start on Linux machine (port 8020)
-  \item[\ding{111}] \textbf{Test}: Run \texttt{cargo test} in \texttt{tools/mcp/mcp\_virtual\_character/}
-\end{enumerate}
-\end{tcolorbox}
-
-\section{Glossary}
-
-\begin{center}
-\renewcommand{\arraystretch}{1.25}
-\begin{tabular}{@{}L{3.8cm}L{10cm}@{}}
-\toprule
-\textbf{Term} & \textbf{Definition} \\
-\midrule
-\textbf{MCP} & Model Context Protocol: a standard for AI tool interfaces \\
-\textbf{PAD Model} & Pleasure-Arousal-Dominance 3D emotion vector space \\
-\textbf{OSC} & Open Sound Control: a lightweight protocol for real-time messaging \\
-\textbf{Viseme} & Visual phoneme: the mouth shape corresponding to a speech sound \\
-\textbf{Canonical Model} & Platform-agnostic data format translated to backend-specific protocols \\
-\textbf{Fast Mind} & System 1: immediate reactions via local inference (<100ms) \\
-\textbf{Slow Mind} & System 2: deep reasoning via an external LLM (2--30s) \\
-\textbf{Backend Adapter} & Plugin that translates canonical data to platform-specific format \\
-\textbf{Expression Orchestrator} & Coordinates multi-modal output (voice, face, gesture) \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\section{References}
-
-\begin{itemize}
-  \item VRChat OSC Documentation: \url{https://docs.vrchat.com/docs/osc-overview}
-  \item ElevenLabs API: \url{https://docs.elevenlabs.io/}
-  \item MCP Protocol: \url{https://github.com/modelcontextprotocol/specification}
-  \item Kahneman, D. (2011). \textit{Thinking, Fast and Slow}
-  \item Mehrabian, A. (1996). ``Pleasure-arousal-dominance: A general framework for describing and measuring individual differences in temperament.'' \textit{Current Psychology}.
-  \item Russell, J.A. (1980). ``A circumplex model of affect.'' \textit{Journal of Personality and Social Psychology}.
-\end{itemize}
-
-\vfill
-\begin{center}
-\textcolor{coolgray}{\small\sffamily
-Document generated December 2025 | Version 2.1\\
-Virtual Character System: Dual-Speed Cognitive Architecture Guide
-}
-\end{center}
 
 \end{document}

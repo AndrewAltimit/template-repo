@@ -40,7 +40,7 @@ Key claims carry a marker for their *dominant* evidence basis:
 
 Scenario probabilities in every report are **single-author subjective judgments**. They are not the output of a statistical model, a forecasting tournament, or an expert elicitation, and reasonable analysts could assign substantially different values. They exist to support relative prioritization and to make the author's reasoning auditable across revisions.
 
-**Unscored priors.** No prediction in the series has yet resolved and been scored, so the author has no track record against which these numbers can be checked. The grid, the change threshold, and the revision tables make the reasoning auditable: a reader can see what moved, when, and why. They do not show that the numbers are accurate. Until predictions resolve (Section 9), every probability should be read as an unscored prior.
+**Unscored priors.** No prediction in the series has yet resolved clearly yes or no, so the author has no track record against which these numbers can be checked. The grid, the change threshold, and the revision tables make the reasoning auditable: a reader can see what moved, when, and why. They do not show that the numbers are accurate. Until predictions resolve (Section 9), every probability should be read as an unscored prior.
 
 **Resolution (the grid).** Estimates are held on a coarse **5-percentage-point grid**. The author does not claim to distinguish, for example, 42% from 43%, or 8% from 10%.
 
@@ -97,7 +97,7 @@ The reports analyze capabilities, incentives, and institutional dynamics. They e
 
 ## 9. Resolution Log
 
-This section will record predictions as they resolve. It is empty because none has resolved yet.
+This section records predictions as they resolve. One claim has come due so far, and it resolved ambiguous, so there is nothing to score yet.
 
 **What gets scored.** Only claims with a stated date and a checkable outcome: dated projections ("by 2028...") and indicator thresholds with a named trigger. Scenario partitions whose horizon has not passed are not scored.
 
@@ -107,4 +107,4 @@ This section will record predictions as they resolve. It is empty because none h
 
 | Report | Version | Claim | Value | Due | Outcome | Source | Resolution |
 |--------|---------|-------|-------|-----|---------|--------|------------|
-| (none resolved yet) | | | | | | | |
+| Political Targeting | 3.0 | "The US general election on November 3, 2026, and the certification period that follows are the highest-risk window for process targeting (harassment of election officials, deepfake robocalls and ads, post-election information disorder)" | No probability given; [E] | December 2026 | Synthetic ads and Election Day threats occurred, but refusals to certify were isolated and changed no result | Political Targeting v4.0, Sections 5.3 and 5.4 | Ambiguous: a relative-risk claim with no threshold. The report grades the certification part overstated |

@@ -1,296 +1,175 @@
-# Virtual Character + ElevenLabs Integration Guide
+# Virtual Character and ElevenLabs: Making an Avatar Speak
 
-This guide demonstrates how to combine the Virtual Character MCP server with ElevenLabs Speech synthesis to create expressive, talking virtual characters with synchronized animation and emotion.
+This is the short, practical guide to giving a VRChat avatar a voice with two MCP servers: `virtual-character` (18 tools) and `elevenlabs-speech` (7 tools). The [Virtual Character System Guide](../ai-services/Virtual_Character_System_Guide.tex) (version 3.0, December 2026) covers the whole system, including design proposals, timing, costs, and known gaps.
 
-> **Implementation**: Both MCP servers are implemented in Rust. The Virtual Character server
-> lives at `tools/mcp/mcp_virtual_character/` and exposes 18 MCP tools for animation, audio,
-> sequences, and state management.
+Checked against the source code (Virtual Character server 1.1.0) and vendor pages on December 22, 2026. The example calls were replayed against a UDP listener standing in for VRChat, not against a live VRChat client or the ElevenLabs API.
 
-## Overview
+## How It Fits Together
 
-The integration enables:
-- **Expressive Speech**: Generate natural-sounding voice with emotional nuance via 50+ ElevenLabs expression tags
-- **Synchronized Animation**: Automatic emotion and lip-sync from audio via OSC protocol
-- **Performance Sequencing**: Build complex multimedia performances with parallel event execution
-- **Cross-Platform Support**: Pluggable backend system (VRChat via OSC, Mock for testing)
+The two servers do not call each other. The agent asks ElevenLabs for speech, gets a file path back, and passes that file to the Virtual Character server.
 
-## Architecture
-
-```
-ElevenLabs TTS --> Audio + Tags --> Virtual Character MCP --> Backend Platform
-                       |                                          |
-               Expression Mapping                          VRChat (OSC/UDP)
-                       |                                          |
-               Emotion + Visemes                          Avatar Animation
+```mermaid
+flowchart LR
+    A[Agent] -->|text with tags| E[elevenlabs-speech<br/>synthesize_speech]
+    E -->|file path| A
+    A -->|path and text| P[virtual-character<br/>play_audio]
+    P --> V[VLC, ffplay, or PowerShell]
+    V --> M[VoiceMeeter]
+    M -->|microphone| R[VRChat<br/>voice and lip-sync]
+    P -->|OSC: emote| R
 ```
 
-## Quick Start
+VRChat accepts no audio over OSC and makes its own lip-sync from the microphone. The available backends are `vrchat_remote` and `mock`; there is no Unity or Blender backend.
 
-### 1. Start Both MCP Servers
+## Setup
+
+Run the Virtual Character server **natively on the Windows PC that runs VRChat**. In Docker or on another machine it can still send emotes and movement, but no speech.
+
+```powershell
+cd tools\mcp\mcp_virtual_character
+cargo build --release
+.\target\release\mcp-virtual-character.exe --mode standalone --port 8025 --backend vrchat_remote
+```
+
+Start the speech server with Docker. It needs `ELEVENLABS_API_KEY` in `.env` and serves port 8018:
 
 ```bash
-# Terminal 1: Start Virtual Character server (Rust binary via Docker)
-docker compose --profile services up mcp-virtual-character
-
-# Terminal 2: Start ElevenLabs server
-docker compose --profile services up mcp-elevenlabs-speech
+docker compose --profile services up -d mcp-elevenlabs-speech
 ```
 
-### 2. Basic Integration (MCP Tool Calls)
+Then route the sound: install [VoiceMeeter](../../../tools/mcp/mcp_virtual_character/docs/VOICEMEETER_SETUP.md) and VLC, enable output B1, and choose *VoiceMeeter Output* as VRChat's microphone. Turn on OSC in VRChat's Action Menu.
 
-AI agents interact with the Virtual Character via MCP tool calls. Here is the typical flow:
+Both servers are in `.mcp.json.full`, not in the default `.mcp.json`.
 
-```json
-// Step 1: Generate speech with ElevenLabs (elevenlabs-speech MCP)
-{
-  "tool": "synthesize_speech",
-  "params": {
-    "text": "Hello! [laughs] I'm so excited to meet you [whisper] it's been a while.",
-    "voice_id": "Sarah",
-    "model": "eleven_v3"
-  }
-}
+> **Security.** In HTTP mode the server listens on all interfaces without authentication, and `play_audio` downloads any HTTP or HTTPS address it is given. Allow port 8025 only from the agent's machine, or use `--mode stdio` on one PC.
 
-// Step 2: Play audio on character (virtual-character MCP)
-{
-  "tool": "play_audio",
-  "params": {
-    "audio_data": "<base64 audio or file path>",
-    "audio_format": "mp3",
-    "text": "Hello! I'm so excited to meet you, it's been a while."
-  }
-}
-```
+## Speak One Line
 
-## Advanced Features
-
-### Creating Complex Performances
-
-```json
-// 1. Create a new sequence
-{"tool": "create_sequence", "params": {
-  "name": "storytelling_intro",
-  "description": "Animated story introduction"
-}}
-
-// 2. Add initial expression with animation
-{"tool": "add_sequence_event", "params": {
-  "event_type": "animation",
-  "timestamp": 0.0,
-  "expression": "happy",
-  "expression_intensity": 0.7,
-  "animation_params": {"gesture": "wave"}
-}}
-
-// 3. Add audio event with expression sync
-{"tool": "add_sequence_event", "params": {
-  "event_type": "audio",
-  "timestamp": 1.0,
-  "audio_data": "<base64 narration audio>",
-  "sync_with_audio": true
-}}
-
-// 4. Add movement during speech
-{"tool": "add_sequence_event", "params": {
-  "event_type": "movement",
-  "timestamp": 5.0,
-  "move_forward": 0.3,
-  "duration": 2.0
-}}
-
-// 5. Play the sequence
-{"tool": "play_sequence", "params": {}}
-```
-
-### Emotional Dialogue System
-
-For dynamic conversations with emotional progression, chain multiple MCP tool calls:
-
-```json
-// Segment 1: Set serious emotion, play audio
-{"tool": "send_animation", "params": {
-  "emotion": "neutral", "emotion_intensity": 0.8, "gesture": "none"
-}}
-{"tool": "play_audio", "params": {
-  "audio_data": "<audio for: I need to tell you something important>",
-  "text": "I need to tell you something important."
-}}
-
-// Segment 2: Transition to sadness
-{"tool": "send_animation", "params": {
-  "emotion": "sad", "emotion_intensity": 0.6
-}}
-{"tool": "play_audio", "params": {
-  "audio_data": "<audio for: [sighs] It's been on my mind>",
-  "text": "[sighs] It's been on my mind for a while."
-}}
-
-// Segment 3: Transition to happiness
-{"tool": "send_animation", "params": {
-  "emotion": "happy", "emotion_intensity": 0.9, "gesture": "cheer"
-}}
-{"tool": "play_audio", "params": {
-  "audio_data": "<audio for: [laughs] I realized it doesn't matter!>",
-  "text": "But you know what? [laughs] I realized it doesn't matter!"
-}}
-```
-
-## Expression Tag Mapping
-
-The Rust server automatically maps ElevenLabs expression tags to character emotions (50+ mappings in `src/audio_emotion_mappings.rs`):
-
-| ElevenLabs Tag | Character Emotion | Intensity | Animation Effect |
-|----------------|-------------------|-----------|------------------|
-| `[laughs]` | Happy | 0.8 | Smile, Cheer VRCEmote |
-| `[sighs]` | Sad | 0.6 | Sadness VRCEmote |
-| `[whisper]` | Calm | 0.5 | Lean forward slightly |
-| `[shouts]` / `[yelling]` | Angry | 0.9 | Wide eyes, open mouth |
-| `[gasps]` | Surprised | 0.8 | Wide eyes, raised eyebrows |
-| `[nervously]` | Fearful | 0.6 | Shrinking posture |
-| `[excited]` | Excited | 0.9 | Dance VRCEmote |
-| `[calmly]` | Calm | 0.7 | Relaxed neutral pose |
-
-## Platform-Specific Considerations
-
-### VRChat Integration
-
-```json
-// Connect to VRChat via OSC (requires VRChat on Windows)
-{"tool": "set_backend", "params": {
-  "backend": "vrchat_remote",
-  "config": {
-    "remote_host": "192.168.1.100",
-    "osc_in_port": 9000,
-    "osc_out_port": 9001,
-    "use_vrcemote": true
-  }
-}}
-```
-
-The VRChat backend communicates via OSC over UDP with bidirectional support:
-- **Outbound**: Emotion, gesture, movement, and audio state parameters
-- **Inbound**: Avatar parameter tracking from VRChat
-- **VRCEmote Toggle**: Sending same emote value twice turns it off
-
-### Mock Backend (Testing)
-
-```json
-// Use mock backend for development without VRChat
-{"tool": "set_backend", "params": {
-  "backend": "mock"
-}}
-
-// Mock backend tracks all animation/audio history for assertions
-{"tool": "get_backend_status", "params": {}}
-```
-
-## Best Practices
-
-### 1. Audio Quality Settings
-
-```json
-// ElevenLabs v3 optimal settings for character voice
-{
+```jsonc
+// 1. elevenlabs-speech
+{"tool": "synthesize_speech", "arguments": {
+  "text": "[laughs] Good to see you again. [whispers] I kept your seat.",
   "model": "eleven_v3",
-  "voice_settings": {
-    "stability": 0.5,
-    "similarity": 0.75,
-    "style": 0.4,
-    "use_speaker_boost": true
-  }
-}
+  "voice_id": "<a voice you own>",
+  "preset": "emotional_dialogue"
+}}
+// returns "local_path": "/output/2026-12-22/speech_20261222_101500_1a2b3c4d.mp3"
+
+// 2. virtual-character
+{"tool": "set_backend", "arguments": {"backend": "vrchat_remote"}}
+{"tool": "play_audio", "arguments": {
+  "audio_data": "outputs/elevenlabs_speech/2026-12-22/speech_20261222_101500_1a2b3c4d.mp3",
+  "text": "[laughs] Good to see you again. [whispers] I kept your seat."
+}}
 ```
 
-### 2. Performance Optimization
+- **Translate the path.** The Docker speech server reports `/output/...`; on the host that is `outputs/elevenlabs_speech/...`. Passing `local_path` unchanged fails with "Audio file not found". Relative paths are resolved from the server's working directory, so start it in the repository root or use a full path. Files must be inside `outputs/`, `/tmp`, the system temporary folder, or a folder listed in `VIRTUAL_CHARACTER_AUDIO_DIRS`.
+- **On two machines,** share the output folder, serve it over HTTP inside your network, or run the speech server on the VRChat PC too. Base64 works, but a 48 KB clip adds about 64,000 characters to the agent's context.
+- **Read the result.** `played: false` means nobody heard it, and `notes` says why. Use `duration` to wait before the next clip, because a second clip plays over the first.
 
-- **Pre-generate Audio**: Generate all audio segments before starting a sequence
-- **Use Sequences**: Build complete performances with `create_sequence` for smooth playback
-- **Parallel Events**: Use `event_type: "parallel"` to synchronize animation with audio
-- **Batch Operations**: Add all events to a sequence before calling `play_sequence`
+## Models and Voices
 
-### 3. Emotional Consistency
+Pass `model` explicitly. The code defaults to `eleven_v3`, but `docker-compose.yml` and `.mcp.json.full` set `eleven_multilingual_v2`, which may read tags aloud.
 
-The PAD (Pleasure-Arousal-Dominance) model in the Rust server enables smooth emotion interpolation:
+| Model | Price per 1,000 characters | Vendor latency | Characters per request | With this server |
+|---|---|---|---|---|
+| `eleven_v3` | $0.08 | not stated | 5,000 | Code default. Supports tags |
+| `eleven_multilingual_v2` | $0.08 | not stated | 10,000 | Docker default. No tags |
+| `eleven_flash_v2_5` | $0.04 | about 100 ms | 40,000 | No tags |
+| `eleven_v4` | $0.08 | not stated | 100,000 | Not integrated (Text to Dialogue API) |
+| `eleven_v4_turbo` | $0.04 | about 100 ms | not listed | Not integrated (Text to Dialogue websocket) |
 
-```rust
-// From types.rs: each emotion maps to a 3D vector
-impl EmotionType {
-    pub fn to_pad_vector(self) -> EmotionVector {
-        match self {
-            EmotionType::Happy     => EmotionVector::new( 0.8,  0.5,  0.2),
-            EmotionType::Sad       => EmotionVector::new(-0.7, -0.3, -0.4),
-            EmotionType::Angry     => EmotionVector::new(-0.6,  0.8,  0.6),
-            EmotionType::Calm      => EmotionVector::new( 0.3, -0.6,  0.1),
-            // ...
-        }
-    }
-}
+Sources: ElevenLabs [models](https://elevenlabs.io/docs/overview/models) and [API pricing](https://elevenlabs.io/pricing/api), December 22, 2026. The latencies are vendor medians without application and network time. The speech server does not stream: it returns only when the whole file is saved, so short clips start sooner.
+
+> **Default voices expire on December 31, 2026,** [according to ElevenLabs](https://elevenlabs.io/docs/overview/capabilities/voices). The speech server falls back to one of them, `george`. Set `ELEVENLABS_DEFAULT_VOICE` to a voice you own, or pick one with `list_voices`.
+
+Voice settings are top-level arguments of `synthesize_speech`: `stability`, `similarity_boost`, `style`, `speed`, and `use_speaker_boost`. Explicit values override a `preset`. With `eleven_v3`, stability is rounded to 0.0, 0.5, or 1.0.
+
+## Tags, Emotions, and Emotes
+
+The server recognizes 100 tags and maps them to ten emotions. A clip shows only its strongest tag. Unknown tags are skipped.
+
+| Emotion | VRChat emote | Example tags (strength) |
+|---|---|---|
+| `neutral` | 0, clears | `[thoughtfully]` 0.4, `[hmm]` 0.2 |
+| `happy` | 4, cheer | `[laughs]` 0.8, `[chuckles]` 0.5 |
+| `sad` | 7, sadness | `[crying]` 0.9, `[sighs]` 0.4 |
+| `angry` | 3, point | `[shouts]` 0.9, `[frustrated]` 0.5 |
+| `surprised` | 6, backflip | `[shocked]` 0.9, `[awkwardly]` 0.3 |
+| `fearful` | 8, die | `[gasps]` 0.7, `[nervously]` 0.5 |
+| `excited` | 5, dance | `[excited]` 0.9, `[cheers]` 0.9 |
+| `disgusted` | none | `[disgusted]` 0.7 |
+| `contemptuous` | none | `[sarcastically]` 0.6 |
+| `calm` | none | `[calmly]` 0.6, `[whispers]` 0.4 |
+
+The strength only picks the winning tag. VRChat receives the same message at any intensity.
+
+Emotes behave like switches, which leads to four rules:
+
+1. Send an emotion when it changes, not with every reply. A second `happy` within ten seconds turns the first off. Emotions from `play_audio` tags never do this.
+2. Send a gesture or an emotion, not both. The gesture wins, even one that shows nothing, such as `shrug`.
+3. Movement ends the current emote.
+4. Emotes are coarse: `[gasps]` makes the avatar fall down dead. For subtler expression, set `use_vrcemote` to `false` and drive the avatar's own parameters through `parameters.avatar_params`.
+
+## Perform a Sequence
+
+Sequences fire events at fixed times, so the agent does not have to time its calls.
+
+```jsonc
+{"tool": "create_sequence", "arguments": {"name": "greeting"}}
+{"tool": "add_sequence_event", "arguments": {
+  "event_type": "parallel", "timestamp": 0.0, "parallel_events": [
+    {"event_type": "animation", "animation_params": {"gesture": "wave"}},
+    {"event_type": "audio", "text": "Welcome back.",
+     "audio_data": "outputs/elevenlabs_speech/2026-12-22/hello.wav"}]}}
+{"tool": "add_sequence_event", "arguments": {
+  "event_type": "movement", "timestamp": 2.0, "duration": 1.5,
+  "movement_params": {"move_forward": 0.3, "duration": 1.5}}}
+{"tool": "add_sequence_event", "arguments": {
+  "event_type": "expression", "timestamp": 3.6, "expression": "happy"}}
+{"tool": "add_sequence_event", "arguments": {
+  "event_type": "wait", "timestamp": 3.6, "wait_duration": 3.0}}
+{"tool": "play_sequence", "arguments": {}}
 ```
 
-The `lerp()` method enables smooth transitions between emotional states.
+- The avatar is reset at the start and end. The final `wait` keeps the cheer visible until then.
+- Give a movement event its own `duration`. The one inside `movement_params` does not lengthen the sequence, and the closing reset would cut the movement short.
+- `wait` extends the end of the sequence. It does not delay other events.
+- `get_sequence_status` reports failed events. A failure does not stop the rest.
+
+## Test Without VRChat
+
+```jsonc
+{"tool": "set_backend", "arguments": {"backend": "mock"}}
+{"tool": "send_animation", "arguments": {"emotion": "happy"}}
+{"tool": "get_backend_status", "arguments": {}}
+```
+
+The mock backend checks and records calls and plays nothing. The server's 90 unit tests run offline with `cargo test` in `tools/mcp/mcp_virtual_character/`. For detailed logs, start the server with `--log-level debug`.
 
 ## Troubleshooting
 
-### Common Issues
+| Symptom | What to check |
+|---|---|
+| Avatar does not respond | OSC is on; port 9000 is open; `vrchat_responding` is true after moving in-game |
+| `played: false` | Read `notes`: the server is in Docker or on another machine, or no player is installed |
+| Heard locally, not in VRChat | VRChat's microphone is VoiceMeeter Output, B1 is on, and you are not muted |
+| Tags are read aloud | Pass `"model": "eleven_v3"` |
+| Audio file not found | Replace `/output/` with `outputs/elevenlabs_speech/` and check the working directory |
+| Emote flickers off | The same emotion was sent twice |
+| Emotion accepted, nothing shown | `calm`, `disgusted`, and `contemptuous` have no emote, or a gesture was sent with it |
+| Speech will not stop | No tool stops audio already playing, not even `panic_reset`. Mute the VoiceMeeter strip and keep clips short |
 
-1. **Audio Not Playing**
-   - Check backend connection with `get_backend_status`
-   - Verify audio format (MP3, WAV, OGG, FLAC supported via magic byte detection)
-   - Ensure audio data is properly base64 encoded or a valid file path
+## Tool Reference
 
-2. **Lip-Sync Not Working**
-   - Confirm VRChat OSC is enabled in settings
-   - Set VRChat to use virtual audio cable for mic input
-   - VRChat handles lip-sync automatically from audio
+**virtual-character:** `set_backend`, `disconnect_backend`, `list_backends`, `get_backend_status`, `get_avatar_state`, `send_animation`, `send_vrcemote`, `execute_behavior`, `reset`, `play_audio`, `create_sequence`, `add_sequence_event`, `play_sequence`, `pause_sequence`, `resume_sequence`, `stop_sequence`, `get_sequence_status`, `panic_reset`.
 
-3. **Expression Tags Not Recognized**
-   - Use standard ElevenLabs v3 bracket syntax: `[laughs]`, `[sighs]`, etc.
-   - Check `src/audio_emotion_mappings.rs` for the complete tag list
-   - The server uses regex parsing to extract bracketed tags
+**elevenlabs-speech:** `synthesize_speech`, `generate_sound_effect`, `list_voices`, `get_user_subscription`, `get_models`, `list_presets`, `clear_cache`.
 
-### Debug Mode
+## Related Documentation
 
-```bash
-# Run with debug logging
-RUST_LOG=debug cargo run -p mcp-virtual-character
-
-# Test with mock backend first
-```
-
-```json
-{"tool": "set_backend", "params": {"backend": "mock"}}
-{"tool": "send_animation", "params": {"emotion": "happy", "emotion_intensity": 0.8}}
-{"tool": "get_backend_status", "params": {}}
-```
-
-## MCP Tools Reference
-
-### Virtual Character Tools (18 total)
-
-| Tool | Description |
-|------|-------------|
-| `set_backend` | Connect to backend (mock, vrchat_remote) |
-| `disconnect_backend` | Disconnect, stop playback, release ports |
-| `list_backends` | List available backends |
-| `get_backend_status` | Get backend status and statistics |
-| `get_avatar_state` | World/avatar id, current emotion/gesture, avatar parameters from VRChat |
-| `send_animation` | Send emotion + gesture + movement |
-| `execute_behavior` | High-level behaviors (greet, dance, sit, stand) |
-| `send_vrcemote` | Direct VRCEmote value (0-8) |
-| `play_audio` | Play audio with lip-sync metadata |
-| `create_sequence` | Create named event sequence |
-| `add_sequence_event` | Add event to sequence |
-| `play_sequence` | Start sequence playback |
-| `pause_sequence` | Pause playback |
-| `resume_sequence` | Resume from pause |
-| `stop_sequence` | Stop playback |
-| `get_sequence_status` | Query sequence state |
-| `reset` | Clear emotes and reset to neutral |
-| `panic_reset` | Emergency reset (stops everything) |
-
-## Resources
-
-- [Virtual Character Documentation](../../../tools/mcp/mcp_virtual_character/README.md)
-- [ElevenLabs Speech Documentation](../../../tools/mcp/mcp_elevenlabs_speech/README.md)
-- [Audio Sequencing Guide](../../../tools/mcp/mcp_virtual_character/docs/AUDIO_SEQUENCING.md)
-- [VRChat Setup Guide](../../../tools/mcp/mcp_virtual_character/docs/VRCHAT_SETUP.md)
+- [Virtual Character server](../../../tools/mcp/mcp_virtual_character/README.md): every parameter and setting
+- [ElevenLabs Speech server](../../../tools/mcp/mcp_elevenlabs_speech/README.md)
+- [Audio and sequencing](../../../tools/mcp/mcp_virtual_character/docs/AUDIO_SEQUENCING.md)
+- [VRChat setup](../../../tools/mcp/mcp_virtual_character/docs/VRCHAT_SETUP.md)
+- [VoiceMeeter setup](../../../tools/mcp/mcp_virtual_character/docs/VOICEMEETER_SETUP.md)

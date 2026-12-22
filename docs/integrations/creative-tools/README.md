@@ -19,6 +19,9 @@ Automated model transfer between AI Toolkit and ComfyUI
 - Model versioning
 - Troubleshooting
 
+### [Virtual Character and ElevenLabs Speech](./virtual-character-elevenlabs.md)
+Driving a VRChat avatar and expressive speech from an agent
+
 ## Quick Start
 
 ### For LoRA Training

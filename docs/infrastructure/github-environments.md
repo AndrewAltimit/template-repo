@@ -1,207 +1,91 @@
-# GitHub Environments Setup for AI Agents
+# GitHub Secrets and Variables for AI Agents
 
-This guide explains how to set up GitHub Environments for secure secret management with the AI agents.
+What to configure in GitHub before the agent workflows can run, and how to turn them off.
 
-## Why GitHub Environments?
+The agent workflows read **repository** secrets and variables. They do not declare a GitHub Environment, so secrets or variables stored in an environment are not visible to them. Only the deployment job in `main-ci.yml` uses the `production` environment.
 
-GitHub Environments provide:
-- **Environment-specific secrets** - Different tokens for dev/staging/prod
-- **Protection rules** - Require reviews before deployment
-- **Deployment history** - Track when agents run
-- **Access control** - Limit who can trigger deployments
+## The Kill Switch: `ENABLE_AGENTS`
 
-## Setup Instructions
+`ENABLE_AGENTS` is a repository variable. Jobs that run an agent start only when its value is exactly `true`. If it is missing or has any other value, they are skipped.
 
-### 1. Create the Production Environment
+| Workflow | Jobs gated |
+|----------|------------|
+| `scheduled-agent-work.yml`, `board-agent-worker.yml` | Board queries, stale-claim cleanup, and agent work |
+| `pr-validation.yml` | AI reviews, automatic review response, automatic failure repair |
+| `pr-review-monitor.yml`, `auto-review.yml` | All agent jobs |
+| `backlog-refinement.yml`, `codebase-analysis.yml` | All agent jobs |
 
-1. Go to your repository on GitHub
-2. Navigate to **Settings** → **Environments**
-3. Click **New environment**
-4. Name it: `production`
-5. Click **Configure environment**
-
-### 2. Add Environment Secrets
-
-In the production environment, add these secrets:
-
-#### Secrets (sensitive values):
-| Secret Name | Description | Required |
-|------------|-------------|----------|
-| `AGENT_TOKEN` | GitHub Personal Access Token with appropriate permissions | Yes |
-
-#### Variables (configuration values):
-| Variable Name | Description | Default | Effect |
-|--------------|-------------|---------|--------|
-| `ENABLE_AGENTS` | Master switch for AI agents | `false` | When `true`: Enables scheduled runs AND auto-fix capabilities |
-
-#### Creating a Fine-Grained Personal Access Token
-
-1. Go to GitHub Settings → Developer settings → Personal access tokens → Fine-grained tokens
-2. Click **Generate new token**
-3. Set token details:
-   - **Token name**: `AI-Agents-Production` (or similar)
-   - **Expiration**: 90 days (recommended)
-   - **Repository access**: Select only your specific repository
-
-4. **Required Repository Permissions** (exactly 5):
-
-   | Permission | Access Level | Purpose |
-   |------------|--------------|---------|
-   | **Actions** | Read | View workflow runs and logs |
-   | **Commit statuses** | Read | See CI/CD status on PRs |
-   | **Contents** | Read + Write | Read files, create branches, push commits |
-   | **Issues** | Read + Write | Read issues/comments, post comments |
-   | **Pull requests** | Read + Write | Read PRs/reviews, create PRs, post comments |
-   | **Metadata** | Read | (Automatically included) |
-
-5. **Account Permissions**: Leave all unchecked (0 selected)
-
-6. Click **Generate token** and save it securely
-
-### 3. Configure Protection Rules (Optional but Recommended)
-
-Add protection rules to the production environment:
-
-1. **Required reviewers**: Require approval before agent runs
-2. **Deployment branches**: Limit to `main` branch only
-3. **Environment secrets**: Only available to workflows using this environment
-
-Example protection rules:
-```
-✓ Required reviewers: 1
-✓ Restrict deployment branches: main
-✓ Deployment branch policy: Protected branches only
-```
-
-### 4. Workflow Configuration
-
-The workflows are already configured to use the production environment:
-
-```yaml
-jobs:
-  monitor-issues:
-    runs-on: self-hosted
-    environment: production  # This line enables environment secrets
-    steps:
-      - name: Run issue monitor
-        env:
-          GITHUB_TOKEN: ${{ secrets.AGENT_TOKEN }}  # From environment secret
-          ENABLE_AGENTS: ${{ vars.ENABLE_AGENTS || 'false' }}  # From environment variable
-```
-
-## Testing Your Setup
-
-### 1. Manual Trigger Test
+Formatting, linting, tests, and builds do not depend on it.
 
 ```bash
-# Trigger issue monitor manually
-gh workflow run issue-monitor.yml --repo YOUR_OWNER/YOUR_REPO
-
-# Trigger PR review monitor manually
-gh workflow run pr-review-monitor.yml --repo YOUR_OWNER/YOUR_REPO
+gh variable set ENABLE_AGENTS --body "true"    # allow agents
+gh variable set ENABLE_AGENTS --body "false"   # stop new agent jobs
 ```
 
-### 2. Check Workflow Runs
+**It does not stop a job that is already running.** Cancel those separately:
 
-1. Go to **Actions** tab in your repository
-2. Select the workflow (Issue Monitor or PR Review Monitor)
-3. Check that it shows "production" environment was used
-4. Verify no secret exposure in logs
-
-### 3. Verify Token Permissions
-
-Create a test issue with the keyword trigger:
-```
-This is a test issue to verify the AI agent setup.
-
-Expected behavior: The agent should respond
-Steps to reproduce: Just this issue creation
-Version: main branch
-
-[Approved][Claude]
+```bash
+gh run list --status in_progress
+gh run cancel RUN_ID
 ```
 
-## Security Best Practices
+It must be a repository (or organization) variable. GitHub evaluates the condition before the job enters an environment, so an environment variable of the same name has no effect.
 
-### 1. Token Rotation
+The switch is a condition in the workflow files. Anyone who can change those files on a branch that runs can remove it. If you suspect a compromised token, revoke the token as well.
 
-- Rotate PATs every 90 days
-- Use GitHub's token expiration reminders
-- Keep tokens minimal in scope
+## Repository Secrets
 
-### 2. Environment Protection
+Add these under **Settings > Secrets and variables > Actions**.
 
-- Always use protection rules for production
-- Require reviews for sensitive operations
-- Limit environment to specific branches
+| Secret | Used for | Required |
+|--------|----------|----------|
+| `AGENT_TOKEN` | Pushing branches, opening pull requests, posting comments | Yes |
+| `GH_PROJECTS_TOKEN` | Reading and updating the project board (classic token, `project` scope) | For board work |
+| `OPENROUTER_API_KEY` | OpenRouter reviews, OpenCode, and Crush | For those agents |
 
-### 3. Monitoring
+Claude Code uses the subscription login stored on the self-hosted runner, not a repository secret.
 
-- Review deployment history regularly
-- Check for unexpected workflow runs
-- Monitor token usage in GitHub settings
+### Creating `AGENT_TOKEN`
 
-### 4. Secret Management
+Prefer a separate GitHub account for agents. If the token belongs to an approver, GitHub cannot distinguish the agent from that person.
 
-- **Never** commit tokens to the repository
-- Use environment-specific tokens
-- Enable secret scanning in repository settings
+1. Go to **Settings > Developer settings > Personal access tokens > Fine-grained tokens** and choose **Generate new token**.
+2. Limit it to this one repository and set an expiry, for example 90 days.
+3. Grant these repository permissions and nothing else:
+
+   | Permission | Access |
+   |------------|--------|
+   | Actions | Read |
+   | Commit statuses | Read |
+   | Contents | Read and write |
+   | Issues | Read and write |
+   | Pull requests | Read and write |
+
+4. Leave all account permissions unset.
+
+## Protecting `main`
+
+Add a branch ruleset for the default branch that requires a pull request, at least one approval, and your status checks, and that blocks force pushes. This is what keeps an agent from merging its own work.
+
+For a public repository, also require approval for workflow runs from all external contributors, under **Settings > Actions > General**.
+
+## Checking the Setup
+
+```bash
+gh variable list
+gh secret list
+gh workflow run scheduled-agent-work.yml -f agent=claude -f dry-run=true
+```
+
+The dry run syncs approved issues to the board, releases stale claims, and lists ready work, but does not run an agent. With `ENABLE_AGENTS` off, its job shows as skipped.
 
 ## Troubleshooting
 
-### Issue: "Bad credentials" or "Resource not accessible by personal access token"
+| Symptom | Likely cause |
+|---------|--------------|
+| Agent jobs are skipped | `ENABLE_AGENTS` is not exactly `true`, or it was set as an environment variable |
+| Secret is empty in the job | It was stored in an environment, not in the repository |
+| Board query fails | `GH_PROJECTS_TOKEN` is missing or lacks the `project` scope |
+| Push or comment is refused | `AGENT_TOKEN` expired or lacks a permission above |
 
-**Solution**:
-- Verify your PAT has all 5 required repository permissions listed above
-- Check that the token hasn't expired
-- Ensure you selected the correct repository when creating the token
-- Confirm no Account permissions are selected (should show "0 selected")
-
-### Issue: Workflow waits for approval
-
-**Solution**: This is expected if you have protection rules. Approve in the Actions tab.
-
-### Issue: Environment not found
-
-**Solution**: Ensure the environment name in the workflow matches exactly (`production`).
-
-### Issue: Token not available in workflow
-
-**Solution**: Verify the workflow job includes `environment: production`.
-
-## Multiple Environments (Advanced)
-
-You can create multiple environments for different purposes:
-
-```yaml
-# Development environment - more permissive
-environment: development
-
-# Staging environment - test changes
-environment: staging
-
-# Production environment - restricted
-environment: production
-```
-
-Each environment can have:
-- Different tokens with varying permissions
-- Different protection rules
-- Different deployment branch restrictions
-
-## Migration from File-Based Secrets
-
-If you were previously using file-based secrets:
-
-1. Remove any `.secrets/` directories
-2. Update workflows to use environment variables
-3. Ensure `get_github_token()` prioritizes environment variables
-4. Test thoroughly before removing old setup
-
-## Benefits of This Approach
-
-1. **No filesystem operations** - Secrets stay in GitHub
-2. **Better audit trail** - See who accessed secrets when
-3. **Environment isolation** - Dev can't access prod secrets
-4. **Native GitHub feature** - No custom implementation needed
-5. **Protection rules** - Additional security layer
+See [AI Agents Security](../agents/security.md) for the approval model and its limits.

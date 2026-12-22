@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Research and reports | Letting agents write the code</title>
+<meta name="description" content="Research from the repository on sleeper agents, containment, agent honeypots, looped language models and AI risk projections, with PDF, Markdown and source links.">
+<link rel="canonical" href="https://andrewaltimit.github.io/template-repo/research.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="template-repo">
+<meta property="og:title" content="Research and reports">
+<meta property="og:description" content="Research from the repository on sleeper agents, containment, agent honeypots, looped language models and AI risk projections, with PDF, Markdown and source links.">
+<meta property="og:url" content="https://andrewaltimit.github.io/template-repo/research.html">
+<meta name="twitter:card" content="summary">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/style.css">
+<script src="js/main.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+  <a class="home" href="index.html">template-repo</a>
+  <nav aria-label="Main">
+    <ul>
+      <li><a href="index.html">The path</a></li>
+      <li><a href="start.html">Copy it</a></li>
+      <li><a href="research.html" aria-current="page">Research</a></li>
+      <li><a href="reference.html">Reference</a></li>
+      <li><a href="https://github.com/AndrewAltimit/template-repo">GitHub</a></li>
+    </ul>
+  </nav>
+</div></header>
+<main id="main"><div class="wrap">
+<div class="intro">
+  <h1>Research and reports</h1>
+  <p class="lead">The workflow on this site limits what an agent can do. This work asks the harder questions: whether a model can be trusted at all, what containment takes, and what happens when other people's agents misbehave.</p>
+  <p>It is independent work by a single author, drafted with AI assistance and not reviewed by any institution. PDFs come from the latest release, so the Markdown may be newer.</p>
+  <ul class="onpage" aria-label="On this page"><li><a href="#detect">Detect and contain</a></li><li><a href="#projections">Risk projections</a></li><li><a href="#essay">Essay</a></li><li><a href="#prototypes">Prototypes and system guides</a></li></ul>
+</div>
+
+<section id="detect" aria-labelledby="detect-t">
+  <h2 id="detect-t">Detect and contain</h2>
+  <article class="doc" id="sleeper"><h3>Sleeper agent detection</h3><div>
+    <p>Trains small models with a known backdoor, plus clean twins, and tests whether detectors can tell them apart. With the trigger in hand, the backdoor is easy to confirm and locate. Without it, no method tested so far could tell a backdoored model from a clean one.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/sleeper-agents-framework-guide.pdf">PDF guide</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/SUMMARY.md">Experiment results</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/packages/sleeper_agents/docs/Sleeper_Agents_Framework_Guide.tex">LaTeX</a><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/sleeper_agents">Code</a></p></div></article>
+  <article class="doc" id="containment"><h3>AI agent containment and infrastructure security</h3><div>
+    <p>Helps you decide how much isolation an agent needs. It sorts agents into four trust tiers and gives the sandbox, network, credential, monitoring and shutdown controls that fit each, with a playbook for a breakout.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agent-containment-infrastructure-security-framework.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/ai-agent-containment-infrastructure-security-framework.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/latex/ai-agent-containment-infrastructure-security-framework.tex">LaTeX</a></p></div></article>
+  <article class="doc" id="honeypot"><h3>Agent swarm honeypot guide</h3><div>
+    <p>Shows defenders how to catch autonomous agents with decoys. Its main recommendation is decoy credentials for services you run yourself, because any attempt to use one lands in your own logs.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/agent-swarm-honeypot-guide.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/agent-swarm-honeypot-guide.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/latex/agent-swarm-honeypot-guide.tex">LaTeX</a></p></div></article>
+  <article class="doc" id="recurrent"><h3>Recurrent depth signatures</h3><div>
+    <p>Explains how to tell whether a language model loops over its own layers, which lets it reason without writing anything down. Reading the config or code settles it. Through an API alone, the honest answer today is usually "inconclusive".</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/recurrent-depth-signatures.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/recurrent-depth-signatures.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/latex/recurrent-depth-signatures.tex">LaTeX</a><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/recurrent_depth">Code</a></p></div></article>
+</section>
+
+<section id="projections" aria-labelledby="proj-t">
+  <h2 id="proj-t">Risk projections</h2>
+  <p>Six scenario reports looking ahead to 2030, written for defensive planning. The series is called Emerging Technology Risk Assessment (ETRA). That name is a document format, not an organization. Probabilities are one author's judgment, and the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/methodology.md">shared methodology</a> says how they are set and when they may move.</p>
+  <article class="doc"><h3>Political targeting</h3><div>
+    <p>Finds no public evidence that AI meaningfully helped plan a major recent attack. It argues that the best defense is closing off home addresses and other personal data for officials without protection.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-political-targeting-report.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/ai-agents-political-targeting.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-political-targeting.tex">LaTeX</a></p></div></article>
+  <article class="doc"><h3>WMD proliferation</h3><div>
+    <p>Finds that AI helps actors who already have partial capability more than it helps novices, and treats verified screening of synthesis orders as the control that matters most.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-wmd-proliferation-report.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/ai-agents-wmd-proliferation.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-wmd-proliferation.tex">LaTeX</a></p></div></article>
+  <article class="doc"><h3>Espionage operations</h3><div>
+    <p>Finds that states already use agents for espionage in the field, while AI-managed recruitment of a cleared insider remains undocumented in open sources.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-espionage-operations-report.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/ai-agents-espionage-operations.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-espionage-operations.tex">LaTeX</a></p></div></article>
+  <article class="doc"><h3>Economic actors</h3><div>
+    <p>Finds that agents can now pay and be paid on behalf of a verified person or business, that none is publicly known to support itself, and that liability for bad transactions is unsettled.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-economic-actors-report.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-economic-actors.tex">LaTeX</a><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/economic_agents">Simulation code</a></p></div></article>
+  <article class="doc"><h3>Financial integrity</h3><div>
+    <p>Finds that payment schemes verify who an agent acts for but not where the money comes from, and argues for making agent identity part of anti-money-laundering checks.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-financial-integrity-report.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/ai-agents-financial-integrity.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-financial-integrity.tex">LaTeX</a></p></div></article>
+  <article class="doc"><h3>Institutional erosion</h3><div>
+    <p>Finds that intelligence agencies are losing their monopoly on analysis, and that checking whether information is true is becoming harder than collecting it.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-institutional-erosion-report.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/ai-agents-institutional-erosion.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-institutional-erosion.tex">LaTeX</a></p></div></article>
+</section>
+
+<section id="essay" aria-labelledby="essay-t">
+  <h2 id="essay-t">Essay</h2>
+  <article class="doc"><h3>Architectural Qualia: What Is It Like to Be an LLM?</h3><div>
+    <p>Sets aside whether AI systems are conscious and asks a narrower question: if one had experience, how would its architecture shape that experience? It offers a way to think, not a finding.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/architectural-qualia.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/philosophy/architectural-qualia.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/philosophy/latex/architectural-qualia.tex">LaTeX</a></p></div></article>
+</section>
+
+<section id="prototypes" aria-labelledby="proto-t">
+  <h2 id="proto-t">Prototypes and system guides</h2>
+  <article class="doc"><h3>BioForge</h3><div>
+    <p>A design for letting an agent run bacterial gene editing experiments behind safety limits and human gates. The control layers are tested against simulated hardware. It has never moved a pump or touched biological material.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/bioforge-crispr-automation.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/bioforge-crispr-automation.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/latex/bioforge-crispr-automation.tex">LaTeX</a><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/bioforge">Code</a></p></div></article>
+  <article class="doc"><h3>Secure terminal briefcase</h3><div>
+    <p>A design for a Raspberry Pi agent terminal in a case that detects tampering, asks for a password, and destroys its disk keys if the answer is wrong. The code passes its unit tests but is not deployable yet, and the document lists the open defects.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/secure-terminal-briefcase.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/secure-terminal-briefcase.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/latex/secure-terminal-briefcase.tex">LaTeX</a><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/tamper_briefcase">Code</a></p></div></article>
+  <article class="doc"><h3>Agent memory</h3><div>
+    <p>How agents store and search what they learned in earlier sessions.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/agentcore-memory-integration-guide.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/ai-services/agentcore-memory-integration.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/ai-services/AgentCore_Memory_Integration_Guide.tex">LaTeX</a><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_agentcore_memory">Code</a></p></div></article>
+  <article class="doc"><h3>Virtual character system</h3><div>
+    <p>How an agent moves, speaks and gestures as an avatar in a virtual world.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/virtual-character-system-guide.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/creative-tools/virtual-character-elevenlabs.md">Markdown</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/ai-services/Virtual_Character_System_Guide.tex">LaTeX</a><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_virtual_character">Code</a></p></div></article>
+  <article class="doc"><h3>Agentic workflow handout</h3><div>
+    <p>A printable summary of the path from issue to merge.</p>
+    <p class="links"><a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/agentic-workflow-handout.pdf">PDF</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/board-workflow.md">Markdown guide</a><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/Agentic_Workflow_Handout.tex">LaTeX</a></p></div></article>
+</section>
+</div></main>
+<footer class="foot"><div class="wrap">
+  <div class="cols">
+    <div><h2>Use at your own risk</h2><p>This repository contains dual-use research and tooling. Public domain under the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/LICENSE">Unlicense</a>, with no warranty.</p></div>
+    <div><h2>Read, copy, fork</h2><p>No contributions, support or feature requests are accepted. <a href="https://github.com/AndrewAltimit/template-repo/blob/main/CONTRIBUTING.md">Why not</a>.</p></div>
+    <div><h2>Independent research</h2><p>Not affiliated with any institution. Maintained by <a href="https://github.com/AndrewAltimit">AndrewAltimit</a>. <a href="reference.html#notices">All notices</a>.</p></div>
+  </div>
+</div></footer>
+</body>
+</html>

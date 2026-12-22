@@ -1,101 +1,56 @@
 # Board-Centric Agent Workflow
 
-This document describes the end-to-end workflow for AI-assisted issue resolution, from initial issue creation through merged PR.
+How an issue becomes a merged pull request: what a person decides, what agents do, and what each step checks.
 
-> **PDF Version**: Build from [Agentic_Workflow_Handout.tex](Agentic_Workflow_Handout.tex) using `pdflatex` for a printable 1-page handout.
+> **PDF Version**: Build from [Agentic_Workflow_Handout.tex](Agentic_Workflow_Handout.tex) using `pdflatex` for a printable 1-page handout. Where it differs from this page, this page is current.
 
 ## Overview
 
-All agent work flows through the **GitHub Projects v2 board** as a deliberate triage step. This ensures:
-
-- Human oversight on what gets worked on
-- Clear visibility into work queue
-- Prevents agents from working on inappropriate issues
-- Single source of truth for agent work status
-
-### Key Principle
-
-> **Humans decide WHAT** to work on and **WHEN** to merge.
-> **Agents handle HOW** with automated quality loops.
-
-### Main Workflow Diagram
+A person decides twice: which issue an agent may work on, and which pull request gets merged. Agents do the work in between.
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│                        AI-ASSISTED DEVELOPMENT WORKFLOW                         │
-│                  Human oversight with automated agent feedback loops            │
-├─────────────────────────────────────────────────────────────────────────────────┤
-│                                                                                 │
-│═════════════════════════════════════════════════════════════════════════════════│
-│                                FORWARD FLOW                                     │
-│═════════════════════════════════════════════════════════════════════════════════│
-│                      (human+agent)                                              │
-│  ┌────────────┐     ┌────────────┐     ┌────────────┐     ┌────────────┐        │
-│  │   Issue    │────►│  Add to    │────►│  Approve   │────►│   Agent    │        │
-│  │ Refinement │     │   Board    │     │   Work     │     │ Implements │        │
-│  │  (Agent)   │     │ (Human OR  │     │  (Human)   │     │  (Agent)   │        │
-│  │            │     │   Agent)   │     │            │     │            │        │
-│  └────────────┘     └────────────┘     └────────────┘     └────────────┘        │
-│       │                  │                  │                   │               │
-│       │                  │               GATE 1                 │               │
-│       │                  │             (Approval)               │               │
-│       ▼                  ▼                  ▼                   ▼               │
-│   [Backlog]           [Todo]            [Todo]           [In Progress]          │
-│                                                                 │               │
-│═════════════════════════════════════════════════════════════════│═══════════════│
-│                                                                 ▼               │
-│   ┌────────────┐     ┌────────────┐     ┌────────────┐     ┌────────────┐       │
-│   │   Merge    │◄────│   Review   │◄────│     CI     │◄────│  Create    │       │
-│   │    PR      │     │   Code     │     │  Feedback  │     │    PR      │       │
-│   │  (Human)   │     │  (Human)   │     │   Loop     │     │  (Agent)   │       │
-│   └────────────┘     └────────────┘     └────────────┘     └────────────┘       │
-│        │                  │                  ▲                   │              │
-│     GATE 3             GATE 2                │                   │              │
-│    (Merge)            (Review)    ┌──────────┴──────────┐        ▼              │
-│        ▼                  │       │                     │   ┌────────────┐      │
-│     [Done]                │       │    Auto-Fix Loop    │   │ AI Council │      │
-│                           │       │   (Format/Lint)     │   │  Reviews   │      │
-│                           │       │  Max 5 iterations   │   └─────┬──────┘      │
-│                           │       └──────────┬──────────┘         │             │
-│                           │                  ▲                    │             │
-│                           │                  │                    ▼             │
-│                           │                  └────────────────────┘             │
-│                           │                   (review response)                 │
-│                           │                                                     │
-│                           └─────────────────────────────────────────────┐       │
-│                                    (changes requested)                  │       │
-│                                                                         ▼       │
-│                                                                  ┌────────────┐ │
-│                                                                  │ AI Council │ │
-│                                                                  │  Re-review │ │
-│                                                                  └────────────┘ │
-│                                                                                 │
-└─────────────────────────────────────────────────────────────────────────────────┘
-
-Legend: ■ Human Gate (3 total)   □ Agent Work   ◇ Review/Feedback   ○ Kanban State
-
-Key: Humans decide WHAT to work on and WHEN to merge. Agents handle HOW.
-     Both humans AND agents can add issues to the board.
+Issue written
+     |
+Approved by a person        [Approved][Claude] on the issue
+     |
+Added to the board          automatically, if it is not there yet
+     |
+Claimed by a worker         twice a day; status: In Progress
+     |
+Agent writes the change     branch agent/claude/issue-42
+     |
+Pull request opened
+     |
+AI reviews  <-----------+   advisory
+     |                  |
+Agent answers reviews --+   each push starts again, up to 5 rounds
+     |
+Lint and tests  --------+   an agent may repair failures, up to 5 rounds
+     |
+Merged by a person
 ```
+
+Every agent job requires the repository variable `ENABLE_AGENTS` to equal `true`. Setting it to anything else stops new jobs, including the scheduled board worker, but not jobs already running. See [GitHub Secrets and Variables](../infrastructure/github-environments.md).
+
+The rules and their limits are in the [Security Model](security.md).
 
 ## Stage 1: Issue Refinement
 
 **Workflow**: `backlog-refinement.yml`
-**Schedule**: Manual trigger (can be scheduled)
+**Schedule**: Manual only (the schedule is commented out)
 
-AI agents periodically review open issues and add insights:
+This optional step asks agents to comment on open issues:
 
-- **Architecture perspective**: Design considerations, patterns to use
-- **Security perspective**: Potential vulnerabilities, auth requirements
-- **Implementation perspective**: Suggested approach, complexity estimate
-- **Maintenance perspective**: Testing needs, documentation requirements
+- **Claude**: architecture
+- **OpenCode**: maintainability
+- **Crush**: implementation
 
 ### How It Works
 
-1. Workflow queries issues older than N days (default: 3)
-2. Multiple AI agents analyze each issue
-3. Agents post comments with unique insights
-4. 14-day cooldown prevents same agent re-commenting
+1. The workflow selects issues between the minimum age (default 3 days) and 365 days
+2. Each selected agent reads the issue and its comments
+3. An agent comments only if it has something to add
+4. The same agent does not comment on the same issue again for 14 days
 
 ### Configuration
 
@@ -106,54 +61,29 @@ max-issues: 5                # Issues per run
 max-comments: 2              # Comments per issue
 min-age-days: 3              # Minimum issue age
 dry-run: true                # Preview without posting
-enable-issue-management: false  # Allow agents to close/update issues
 ```
 
-### Issue Management (Optional)
-
-When `enable-issue-management: true`, agents can:
-
-- Close duplicate or resolved issues
-- Update unclear titles
-- Add/remove labels
-- Link related PRs
-
-Maintainer comments (from `agent_admins`) get highest priority in decisions.
+The `enable-issue-management` input has no effect. Agents only comment; they do not close, retitle, or label issues.
 
 ---
 
-## Stage 2: Add to Board (Manual Triage)
+## Stage 2: Add to Board
 
-**Action**: Manual
-**Who**: Repository maintainer
+Adding an issue by hand is optional. Before each run, the board worker finds open issues with a valid `[Approved][Agent]` trigger and adds any that are missing from the board. **Approval alone is therefore enough to start work.**
 
-After refinement, maintainers decide which issues are ready for agent work:
-
-1. Review issue and AI insights
-2. Add issue to the GitHub Projects v2 board
-3. Set status to "Todo"
-4. Optionally assign an agent via the "Agent" field
+Add an issue yourself when you want to set its priority or dependencies first.
 
 ### Board Configuration
 
-The board is configured in `ai-agents-board.yml`:
+The board is configured in `ai-agents-board.yml`: project number and owner, field names, enabled agents, excluded labels, and claim timeouts.
 
-```yaml
-project:
-  owner: AndrewAltimit
-  number: 1  # Your project number
-
-columns:
-  todo: "Todo"
-  in_progress: "In Progress"
-  blocked: "Blocked"
-  done: "Done"
-
-fields:
-  agent: "Agent"           # Which agent should work on it
-  priority: "Priority"     # P0, P1, P2, P3
-  complexity: "Complexity" # Low, Medium, High
-```
+| Field | Values |
+|-------|--------|
+| Status | Todo, In Progress, Blocked, Done, Abandoned |
+| Priority | Critical, High, Medium, Low |
+| Agent | The agent assigned to the issue |
+| Type, Estimated Size | Descriptive |
+| Blocked By, Discovered From | Issue relationships |
 
 ### What Makes an Issue "Ready"
 
@@ -193,21 +123,13 @@ To authorize an agent to work on an issue:
 
 The trigger must name the agent. A bare `[Approved]` does not approve an issue for board work, because the workflows only pick up issues whose trigger names the agent they run as.
 
-### Trigger Keywords
-
-| Keyword | Action |
-|---------|--------|
-| `[Approved]` | Implement the issue (the only keyword that approves board work) |
-| `[Review]` | Review and provide feedback |
-| `[Summarize]` | Summarize the discussion |
-| `[Debug]` | Debug the issue |
-| `[Close]` | Close the issue |
+Other keywords (`[Review]`, `[Summarize]`, `[Debug]`, `[Close]`) do not approve board work. What they do elsewhere is listed under [Supported Actions](security.md#supported-actions).
 
 ### Agent Selection Priority
 
-1. **Explicit in trigger**: `[Approved][Claude]` uses Claude
-2. **Board field**: Agent field on the project board item
-3. **Config priority**: First available from `agent_priorities.issue_creation`
+A worker runs as one agent, chosen by the workflow input (`claude` by default, and always on the schedule). It picks up issues whose trigger names that agent. If the board's Agent field is set, it must match as well.
+
+An issue approved for OpenCode or Crush waits until someone starts the worker with that agent.
 
 ### Who Can Approve
 
@@ -224,6 +146,8 @@ security:
 - When an agent is given (`ready --agent A --approved-only`, `check-approval --agent A`, `find-approved --agent A`), the trigger must name that agent. Workflow and board names are equivalent: `[Approved][Claude]` and `[Approved][Claude Code]` both approve for `claude`
 - `find-approved` verifies each search hit against these rules and drops unverified ones (`--unverified` returns raw hits)
 
+An approval covers the issue as it is **when the agent runs**. Later edits to the issue, and new comments by anyone, reach the agent too. Approvals do not expire.
+
 ```bash
 board-manager --format json check-approval 123 --agent claude   # {approved, issue, approver}
 ```
@@ -237,12 +161,18 @@ board-manager --format json check-approval 123 --agent claude   # {approved, iss
 
 ### How It Works
 
-1. Janitor releases stale claims (see below), then the workflow queries the board for ready work
-2. Agent claims the issue (prevents conflicts)
-3. Agent creates feature branch: `fix-issue-{number}-{short-id}`
-4. Agent implements the fix using its tools
-5. Agent creates PR linked to issue
-6. Claim is released
+1. Cleanup: stale claims are released (see below)
+2. Approved issues missing from the board are added
+3. The workflow picks ready work: one issue per scheduled run
+4. The approval is checked again
+5. The worker claims the issue and sets its status to `In Progress`
+6. It creates the branch `agent/<agent>/issue-<number>` from the latest `main`
+7. The agent works on the issue, with a time limit of 30 minutes on the schedule
+8. The workflow commits, pushes, opens the pull request, and releases the claim
+
+The agent receives the issue and all its comments, grouped by how much each author is trusted. Claude runs directly on the runner host with permission prompts off.
+
+The workflow does not run lint or tests before opening the pull request. The prompt asks the agent to, and the pull request pipeline checks it afterwards.
 
 ### Claim Management
 
@@ -252,6 +182,7 @@ Claims prevent multiple agents from working on the same issue. They are structur
 - Claims expire after `work_claims.timeout` seconds without renewal (`ai-agents-board.yml`, default 86400)
 - Agents can renew claims for long-running work (`renew ISSUE --agent A --session S`)
 - `release ISSUE --agent A --reason R`: `completed` (default) and `pr_created` keep the status, `blocked` sets `Blocked`, `abandoned`/`error` set `Abandoned`
+- A failed run therefore ends as `Abandoned` and is **not retried**. Set the status back to `Todo` to try again
 
 **Who can claim**: only claim, renewal and release comments written by a user in `security.agent_admins` or `security.trusted_sources` of `.agents.yaml` count (case-insensitive; GitHub App authors such as the Actions bot match their `name[bot]` entry, e.g. `github-actions[bot]`). Look-alike comments from anyone else are ignored, so they cannot squat on, renew or release a claim. If `.agents.yaml` cannot be loaded, only comments by the repository owner count (fail closed). This applies to `claim`, `renew`, `janitor` and every other command that reads claims.
 
@@ -267,31 +198,17 @@ For open `In Progress` issues, `janitor` releases claims with no activity for `H
 
 ### PR Format
 
-The agent creates a PR with:
-
-```markdown
-## Summary
-- Brief description of changes
-
-## Test plan
-- [ ] Unit tests added/updated
-- [ ] Manual testing performed
-
-Fixes #123
-
----
-Generated by Claude via board-agent-worker
-```
+The agent writes the title and description. The workflow adds `Closes #<number>` and opens the pull request against `main`, ready for review. If the agent writes no description, a short default is used.
 
 ---
 
 ## Stage 5: AI + Human Feedback Loop
 
-Once the PR is created, multiple feedback mechanisms engage in a **tight automated loop**.
+`pr-validation.yml` runs reviews and checks on the pull request, and may push fixes to it. This loop starts by itself and needs no further approval.
 
 ### Automated Reviewers
 
-`pr-validation.yml` runs three reviews in parallel on every non-draft PR:
+Three reviews run in parallel on every non-draft PR, and on drafts labelled `help wanted`:
 
 | Reviewer | Profile (`review-profiles.yaml`) | Focus |
 |----------|----------------------------------|-------|
@@ -299,143 +216,48 @@ Once the PR is created, multiple feedback mechanisms engage in a **tight automat
 | Claude | `quality` | Correctness, code quality, project standards |
 | OpenRouter (`particle-ai/particle-1`) | `openrouter-general` | General second opinion |
 
-An optional AgentCore review runs when the `agentcore-review` label is applied. GitHub Copilot may add suggestions in the PR UI. Reviews are not weighted equally: maintainer feedback outranks AI suggestions. Gemini and Codex are [legacy / not allowed](agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed) and take no part in review.
+An optional AgentCore review runs when the `agentcore-review` label is applied. GitHub Copilot may add suggestions in the PR UI. Reviews are advisory: they do not fail the pipeline. Gemini and Codex are [legacy / not allowed](agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed) and take no part in review.
 
 ### 5a. Inline Agent Review Response
 
-**Workflow**: `pr-validation.yml` → `agent-review-response` job
-**Trigger**: After the Claude security, Claude quality, and OpenRouter reviews complete
+**Job**: `agent-review-response` in `pr-validation.yml`
+**Runs**: after the three reviews, on non-draft PRs without the `no-auto-fix` label
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  TIGHT FEEDBACK LOOP 1                          │
-│                  (Review Response)                              │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
-│  │   Claude    │  │   Claude    │  │ OpenRouter  │              │
-│  │  Security   │  │  Quality    │  │  General    │              │
-│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘              │
-│         └────────────────┼────────────────┘                     │
-│                          ▼                                      │
-│  ┌─────────────┐     ┌─────────────┐     ┌─────────────┐        │
-│  │   Push      │◄────│   Claude    │◄────│  Download   │        │
-│  │   Changes   │     │  Auto-Fix   │     │  Artifacts  │        │
-│  └──────┬──────┘     └─────────────┘     └─────────────┘        │
-│         │                                                       │
-│         │         (Re-triggers pipeline)                        │
-│         └──────────────────────────────────────────────────►    │
-│                                                                 │
-│  Reviews always run on all commits.                             │
-│  Agent evaluates if there are new/unaddressed issues to fix.    │
-│  Safety: Max 5 iterations per PR                                │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+1. Claude receives the reviews and the PR comments, grouped by trust. Maintainer comments are marked as authoritative
+2. It edits files on the branch, on the runner host with permission prompts off
+3. The formatter and basic lint run
+4. Changes to tracked files are committed. New files are not included
+5. A comment lists what was fixed, ignored, or left to a person
+6. The commit is pushed, which starts the pipeline again
 
-**How It Works:**
-
-1. The three reviews run in parallel and upload review artifacts
-2. Agent-review-response downloads the review artifacts
-3. Claude parses them for actionable feedback and applies fixes
-4. Changes are committed by the agent (detected via author name)
-5. Push retriggers the pipeline; reviews run again and the agent evaluates whether new issues exist
+The job works on the current branch tip, not on a pinned commit. If the branch moves in the meantime, it rebases and pushes on top.
 
 ### 5b. CI Failure Handler
 
-**Workflow**: `pr-validation.yml` → `agent-failure-handler` job
-**Trigger**: When format-check, basic-lint, or full-lint fails
+**Job**: `agent-failure-handler` in `pr-validation.yml`
+**Runs**: when the format check, basic or full lint, Python tests, sleeper-agents tests, or dashboard tests fail, under the same label and draft conditions
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                  TIGHT FEEDBACK LOOP 2                          │
-│                  (CI Failure Handler)                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ┌─────────────┐     ┌─────────────┐     ┌─────────────┐        │
-│  │  Format/    │────►│  Autoformat │────►│   Claude    │        │
-│  │  Lint Fail  │     │   (black,   │     │  Fixes      │        │
-│  │             │     │   isort)    │     │  Remaining  │        │
-│  └─────────────┘     └─────────────┘     └──────┬──────┘        │
-│                                                 │               │
-│                                                 ▼               │
-│                                          ┌─────────────┐        │
-│                                          │    Push     │        │
-│                                          │  Changes    │        │
-│       ◄──────────────────────────────────┴─────────────┘        │
-│       │         (Re-triggers pipeline)                          │
-│       ▼                                                         │
-│  ┌─────────────┐                                                │
-│  │   CI Runs   │  Fixed issues should pass                      │
-│  │   Again     │                                                │
-│  └─────────────┘                                                │
-│                                                                 │
-│  Handles: formatting, linting, type errors, unused imports      │
-│  Does NOT handle: test failures, build errors                   │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
+It runs the formatters first, then asks Claude to fix what remains, commits, and pushes.
 
-**Scope (Safe Categories):**
-
-- Formatting issues (ruff format)
-- Linting errors (ruff)
-- Type errors (mypy)
-- Unused imports
-
-**Out of Scope (Requires Human):**
-
-- Test failures (may indicate logic bugs)
-- Build failures (may require architecture decisions)
+This includes **failing tests**. An agent can make a test pass by changing the test, so read test changes in the final diff carefully.
 
 ### 5c. Human Comments
 
-Humans can:
+Comments on an open pull request reach the agent in two ways:
 
-- Add comments with suggestions
-- Request specific changes
-- Ask clarifying questions
+- **With the next review round**: the review-response job reads PR comments whenever it runs. A comment alone does not start it
+- **With a trigger**: an approver writes `[Approved][Claude]` or `[Review][Claude]` on the PR. `pr-review-monitor.yml` runs the agent and posts its answer **as a comment**. It does not commit or push
 
-The PR Review Monitor can respond to human feedback if it contains clear action items.
+The monitor runs hourly, on inline review comments, and on "changes requested" reviews. It ignores comments and reviews without a trigger. An `[Approved]` answer is discarded if the branch changes while the agent works.
 
 ### Loop Prevention
 
-Multiple safety mechanisms prevent infinite loops:
-
 | Mechanism | Description |
 |-----------|-------------|
-| **Always Review** | Reviews run on all commits; agent decides whether to act on feedback |
-| **Clean Slate** | Working directory cleaned between reviewers to ensure consistency |
-| **Iteration Counter** | Max 5 iterations via workflow artifacts |
-| **Human Reset** | Counter resets when human pushes |
-| **Smart Agent** | Agent checks if issues are new/unaddressed before committing |
-
-### Feedback Priority
-
-1. **Security issues**: Auto-fixed immediately
-2. **Maintainer feedback**: Highest priority (from `agent_admins`)
-3. **AI review feedback**: Standard priority
-4. **Community feedback**: Considered but requires maintainer validation
-
-### Auto-Fix Confidence
-
-The agent uses a confidence system:
-
-| Confidence | Action |
-|------------|--------|
-| High (>80%) | Auto-fix without asking |
-| Medium (50-80%) | Fix but flag for review |
-| Low (<50%) | Ask maintainer for guidance |
-
-High-confidence issues:
-- Formatting/linting errors
-- Type errors with clear fixes
-- Security issues with standard solutions
-
-Low-confidence issues:
-- Architectural changes
-- API modifications
-- Behavioral changes
+| **Iteration limit** | 5 for review response and 5 for failure repair, counted from markers in PR comments. A human push does not reset the count |
+| **`[CONTINUE]`** | A comment by an agent admin allows 5 more review-response rounds. It does not currently extend failure repair |
+| **`no-auto-fix` label** | Turns off both jobs for the PR |
+| **No changes, no push** | If the agent changes nothing, nothing is pushed and the loop ends |
 
 ---
 
@@ -444,29 +266,15 @@ Low-confidence issues:
 **Action**: Manual
 **Who**: Repository maintainer
 
-### Merge Requirements
+No workflow merges a pull request.
 
-A PR is ready to merge when:
+1. Read the diff, the reviews, the agent's account of what it skipped, and the check results
+2. Merge (squash recommended for a clean history)
+3. The issue closes through the `Closes #N` reference
 
-1. **CI Passes**: All required checks green
-2. **Reviews Approved**: No outstanding "changes_requested"
-3. **Human Approval**: Maintainer approves the PR
-4. **No Conflicts**: Branch is up to date with main
+Whether a failed check or a missing approval blocks the merge is a GitHub setting. Require both on `main`; see [Protecting main](../infrastructure/github-environments.md#protecting-main).
 
-### Auto-Undraft
-
-The PR Review Monitor automatically marks PRs as "Ready for Review" when:
-
-- All CI checks pass
-- No pending review changes
-- Agent work is complete
-
-### Merge Process
-
-1. Maintainer reviews final changes
-2. Approves PR via GitHub UI
-3. Merges (squash recommended for clean history)
-4. Issue automatically closes via "Fixes #N" reference
+No workflow sets the board status to `Done`. Use GitHub Projects' built-in automation for closed issues, or set it by hand.
 
 ---
 
@@ -474,11 +282,11 @@ The PR Review Monitor automatically marks PRs as "Ready for Review" when:
 
 | Workflow | Purpose | Trigger |
 |----------|---------|---------|
-| `backlog-refinement.yml` | AI insights on issues | Manual/scheduled |
+| `backlog-refinement.yml` | AI insights on issues | Manual |
 | `scheduled-agent-work.yml` | Process board work | Every 12 hours |
-| `board-agent-worker.yml` | Reusable agent executor | Called by above |
-| `pr-validation.yml` | Claude + OpenRouter PR reviews | PR events |
-| `pr-review-monitor.yml` | Respond to feedback | Hourly + review events |
+| `board-agent-worker.yml` | Reusable agent executor | Called by above, or manual |
+| `pr-validation.yml` | AI reviews, checks, automatic fixes | PR events |
+| `pr-review-monitor.yml` | Answer triggers on PRs with comments | Hourly + review events |
 
 ---
 
@@ -486,8 +294,8 @@ The PR Review Monitor automatically marks PRs as "Ready for Review" when:
 
 | File | Purpose |
 |------|---------|
-| `.agents.yaml` | Agent config, security lists |
-| `ai-agents-board.yml` | Board column/field mapping |
+| `.agents.yaml` | Approver and trusted-source lists |
+| `ai-agents-board.yml` | Board fields, enabled agents, claim timeouts |
 | `CLAUDE.md` | Instructions for Claude |
 | `review-profiles.yaml` | Review profiles (security, quality, openrouter-general) |
 
@@ -495,70 +303,40 @@ The PR Review Monitor automatically marks PRs as "Ready for Review" when:
 
 ## Security Model
 
-### Separation of Concerns
+What holds in this workflow:
 
-```yaml
-# .agents.yaml
-security:
-  # Can trigger [Approved][Agent] - humans only
-  agent_admins:
-    - AndrewAltimit
+1. **Approval first**: the board worker starts an agent only on an issue with a valid `[Approved][Agent]` trigger
+2. **Trusted claims**: only claim comments from `agent_admins`/`trusted_sources` count
+3. **No automatic merge**: work stops at a pull request
 
-  # Comments trusted for context - includes bots
-  trusted_sources:
-    - AndrewAltimit
-    - github-actions[bot]
-    - dependabot[bot]
-```
+What does not:
 
-### Safety Guarantees
+- Approval is not tied to the issue text
+- The fix loop on pull requests needs no approval and is not tied to a commit
+- Claude is not sandboxed
 
-1. **Board gating**: Issues must be triaged before agent work
-2. **Approval required**: Only `agent_admins` (and the project/repository owner) can approve, with an `[Approved][Agent]` trigger naming the agent
-3. **Trusted claims**: Only claim comments from `agent_admins`/`trusted_sources` are honoured
-4. **Human merge**: Final merge always requires human approval
-5. **CI validation**: All changes must pass automated checks
-6. **Audit trail**: All agent actions logged in issue/PR comments
+See [Known Limits](security.md#known-limits) for the full list.
 
 ---
 
 ## Example: Full Lifecycle
 
-```bash
-# Day 1: Issue Created
-# User opens issue #42: "Add rate limiting to API"
+```text
+Issue #42: "Add rate limiting to API"
 
-# Day 4: Refinement
-# backlog-refinement.yml runs
-# Claude comments: "Consider token bucket algorithm, add Redis for distributed limiting"
-# OpenCode comments: "Security: Ensure rate limit headers are included in responses"
+The maintainer reads the issue and comments: [Approved][Claude]
 
-# Day 5: Triage
-# Maintainer reviews insights, adds issue to board
-# Sets Agent field to "Claude"
+6 PM UTC, scheduled-agent-work.yml:
+  adds #42 to the board, checks the approval, claims the issue
+  Claude works on branch agent/claude/issue-42
+  the workflow opens PR #43 with "Closes #42"
 
-# Day 5: Approval
-# Maintainer comments: [Approved][Claude]
+pr-validation.yml on PR #43:
+  Claude and OpenRouter review; one asks for a health check bypass
+  the review-response job adds it and pushes
+  the reviews run again, and the tests pass
 
-# Day 5 (6 PM UTC): Implementation
-# scheduled-agent-work.yml runs
-# Claude claims issue, creates branch fix-issue-42-abc123
-# Implements rate limiting with tests
-# Creates PR #43
-
-# Day 5: Review
-# Claude and OpenRouter auto-review the PR
-# Requests change: "Add rate limit bypass for health checks"
-
-# Day 5: Feedback Loop
-# pr-review-monitor.yml detects feedback
-# Claude implements health check bypass
-# Commits and comments completion
-
-# Day 6: Merge
-# Maintainer reviews final changes
-# Approves and merges PR
-# Issue #42 automatically closes
+The maintainer reads the diff and merges. Issue #42 closes.
 ```
 
 ---
@@ -567,25 +345,23 @@ security:
 
 ### Issue Not Being Picked Up
 
-1. Check issue is on the board with "Todo" status
-2. Verify an `[Approved][Agent]` comment naming the agent exists from an `agent_admin` (`board-manager check-approval ISSUE --agent AGENT`)
-3. Check for blocking issues (`board-manager deps ISSUE`)
-4. Check for a stale claim by another agent (`board-manager janitor --dry-run`)
-4. Review `scheduled-agent-work.yml` logs
+1. Check that `ENABLE_AGENTS` is exactly `true` as a repository variable (`gh variable list`). Otherwise the jobs show as skipped
+2. Check the approval (`board-manager check-approval ISSUE --agent AGENT`). The trigger must name the agent the worker runs as
+3. Check that the status is `Todo`. A failed run leaves the issue as `Abandoned`
+4. Check for blocking issues (`board-manager deps ISSUE`)
+5. Check for a stale claim by another agent (`board-manager janitor --dry-run`)
+6. On a retry, delete the old remote branch `agent/<agent>/issue-<number>` first, or the push can fail
+7. Review the `scheduled-agent-work.yml` logs
 
 ### Agent Not Responding to Feedback
 
-1. Check `pr-review-monitor.yml` workflow runs
-2. Verify review state is "changes_requested"
-3. Check agent availability (Claude auth, API keys)
-4. Review feedback format (must be actionable)
+- **Automatic response**: check that the PR is not a draft, has no `no-auto-fix` label, and has not reached 5 rounds
+- **Trigger on a PR**: check that an approver wrote `[Action][Agent]` outside quotes and code, and look at the `pr-review-monitor.yml` runs
+- Check Claude's login on the runner, or `OPENROUTER_API_KEY` for the other agents
 
 ### PR Stuck in Draft
 
-1. Check all CI checks pass
-2. Verify no "changes_requested" reviews
-3. Review agent comments for errors
-4. Manually undraft if needed
+No workflow changes the draft state. Mark the PR as ready for review yourself. That starts the pipeline, including the AI reviews.
 
 ---
 

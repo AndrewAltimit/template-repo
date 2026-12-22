@@ -65,6 +65,8 @@ concurrency:
 jobs:
   analyze:
     name: Analyze Codebase
+    # Kill switch: no agent runs unless the ENABLE_AGENTS repository variable is 'true'
+    if: vars.ENABLE_AGENTS == 'true'
     runs-on: self-hosted
     timeout-minutes: 120
 

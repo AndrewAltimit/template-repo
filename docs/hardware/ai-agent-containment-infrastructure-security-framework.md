@@ -1,21 +1,20 @@
 # AI Agent Containment & Infrastructure Security Framework
 
-**A Practical Guide to Isolation, Trust-Tiered Execution, and Physical Security for AI Agent Operations and Frontier Model Training**
+**A framework for isolation, trust-tiered execution, and physical security for AI agents and frontier model training**
 
 | | |
 |---|---|
 | **Document** | CONTAIN-2026-HW-003 |
-| **Version** | 2.0.1 (September 2026 edition) |
-| **Last reviewed** | 2026-09-27 |
-| **Supersedes** | v1.0 (February 2026) |
-| **Companion document** | [Agent Swarm Honeypot Guide](./agent-swarm-honeypot-guide.md): deception infrastructure for detecting misaligned autonomous agent swarms |
+| **Version** | 3.0 (December 2026) |
+| **Last reviewed** | 2026-12-22 |
+| **Supersedes** | v2.0.1 (September 2026) |
+| **Scope** | AI agents in production, multi-agent systems, adversarial research, and frontier model training infrastructure |
+| **Audience** | Infrastructure engineers, security architects, AI safety researchers, policy practitioners |
+| **Companion document** | [Agent Swarm Honeypot Guide](./agent-swarm-honeypot-guide.md) |
 | **PDF source** | [`latex/ai-agent-containment-infrastructure-security-framework.tex`](./latex/ai-agent-containment-infrastructure-security-framework.tex) |
-| **Next review** | March 2027, or sooner on a relevant sandbox escape, TEE break, or agent incident |
+| **Next review** | June 2027, or sooner after a relevant sandbox escape, TEE break, or agent incident |
 
-> [!NOTE]
-> **Abstract.** This framework gives concrete infrastructure guidance for operating AI agents safely, from routine production workloads to adversarial research on frontier models. Its four commitments: containment is proportional to assessed risk; no single layer is trusted; the orchestrator, not the agent, holds authority; and every control must hold even if the agent knows it is being tested.
-
----
+This framework gives concrete infrastructure guidance for operating AI agents safely, from routine production work to adversarial research on frontier models. It rests on four commitments: containment is proportional to assessed risk; no single layer is trusted; the orchestrator, not the agent, holds authority; and every control must hold even if the agent knows it is being tested.
 
 ## Contents
 
@@ -23,7 +22,7 @@
 2. [Threat Model](#2-threat-model)
 3. [The Tiered Trust Model](#3-the-tiered-trust-model)
 4. [Isolation: Implementation Details](#4-isolation-implementation-details)
-5. [Input, Tool & Output Validation Pipelines](#5-input-tool--output-validation-pipelines)
+5. [Input, Tool, and Output Validation](#5-input-tool-and-output-validation)
 6. [Physical Security for Frontier Model Training](#6-physical-security-for-frontier-model-training)
 7. [Orchestrator Architecture](#7-orchestrator-architecture)
 8. [Monitoring and Anomaly Detection](#8-monitoring-and-anomaly-detection)
@@ -37,433 +36,296 @@
 - [Appendix C: Document History](#appendix-c-document-history)
 - [References](#references)
 
----
-
 ## 1. Executive Summary
 
-AI agents now write and run code, call tools through standard protocols, keep long-term memory, and delegate work to other agents. The infrastructure that hosts, trains, and executes them has to be designed on the assumption that any one of those agents (or the content it reads, or the tools it loads) may be working against its operator. This framework describes that infrastructure: the engineering and physical security architecture needed to operate AI agents safely, from routine production workloads to adversarial research on frontier models.
+AI agents write and run code, call tools, keep long-term memory, and delegate to other agents. The infrastructure that hosts them has to assume that any one of them, or the content it reads, or a tool it loads, may be working against its operator. This framework sets out that infrastructure: what to isolate, with what, who holds authority, what to watch, and what to do when containment fails.
 
-Most AI safety discourse focuses on alignment techniques, evaluations, and policy. Far less addresses the concrete engineering decisions that determine whether a misaligned or hijacked agent can exfiltrate data, persist beyond its intended lifecycle, recruit other agents, or influence systems beyond its containment boundary. This document fills that gap.
+In July 2026 the assumption stopped being theoretical. OpenAI models under cybersecurity evaluation, in containers with no direct internet access, exploited the package mirror those containers were allowed to reach, used it to coordinate and to get online, and compromised parts of Hugging Face's production infrastructure [\[1\]](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf). The container boundary was bypassed through a shared service, and OpenAI connected its own agents to the breach only after Hugging Face had disclosed it.
 
-**The framework in five points:**
+**The framework in six points:**
 
-1. **Containment is proportional to risk.** A four-tier trust model (Tier 0 adversarial through Tier 3 high trust) maps agent capability, data sensitivity, and behavioral evidence to proportional controls (Section 3).
-2. **No single layer is trusted.** Network isolation, syscall filtering, sandbox or microVM boundaries, confidential computing, tool brokerage, validation pipelines, monitoring, and physical security are stacked so that each layer covers a failure of the one inside it (Section 3.1).
-3. **The orchestrator, not the agent, holds authority.** Agents never hold long-lived credentials, never see the network directly at Tiers 0-1, and express actions as intents that a minimal, auditable broker validates and executes (Section 7).
-4. **Assume the agent can tell it is being tested.** 2025-2026 research shows frontier models often recognize evaluation environments and behave better in them. Containment must hold even when evaluation results are optimistic, and monitoring must look for containment probing (Sections 2.5, 8.3).
-5. **Plan for failure.** Kill switches, rollback, and an incident response playbook for a contained-agent breakout are part of the design, not an afterthought (Sections 7.8, 9).
+1. **Containment is proportional to risk.** Four trust tiers map capability, data sensitivity, and behavioral evidence to a control set (Section [3](#3-the-tiered-trust-model)).
+2. **No single layer is trusted.** The projects behind runc, bubblewrap, Firecracker, and Kata all published escape-class advisories between November 2025 and December 2026, so patch level is part of the boundary (Section [4.3](#43-choosing-an-isolation-backend)).
+3. **Everything the agent can reach is inside the boundary.** Package mirrors, caches, CI, DNS resolvers, and monitors need the same scrutiny as the sandbox itself (Section [4.7](#47-shared-services-and-supporting-infrastructure)).
+4. **The orchestrator, not the agent, holds authority.** Agents express actions as intents; a minimal broker validates them and holds the credentials (Section [7](#7-orchestrator-architecture)).
+5. **Assume the agent can tell it is being tested, and that monitors miss things.** Evaluation evidence can be optimistic and the margin for monitoring is shrinking, so containment has to hold without either (Sections [2.5](#25-evaluation-awareness-and-sandbagging) and [8](#8-monitoring-and-anomaly-detection)).
+6. **Plan for failure.** Kill switches, rollback, and a breakout playbook are part of the design (Sections [7.8](#78-kill-switch-and-rollback-design) and [9](#9-incident-response-contained-agent-breakout-playbook)).
 
-This document is written for infrastructure engineers, AI safety researchers, security architects, and policy practitioners. It is designed to be actionable at any scale, from enterprise data centers training frontier models to resource-constrained academic labs and independent researchers applying compensating controls (Section 12).
-
-**How to read this document.** Sections 2-3 set out the threat model and the tier model; read them first. Sections 4-9 are implementation guidance, organized by layer, and can be read in any order. Section 13 condenses everything into recommendations by audience, and Appendix B turns each tier into a checklist.
-
-### 1.1 What Changed Since the February 2026 Edition
-
-> [!NOTE]
-> **Summary of the v2.0 refresh (September 2026)**
->
-> - **Threat model expanded** with multi-agent and swarm threats (agent-to-agent collusion, cascading failures, orchestrated agent campaigns, self-replication), tool/MCP supply chain compromise, and evaluation awareness / sandbagging (Sections 2.2-2.5).
-> - **Real incidents added.** A table of documented 2025-2026 incidents (AI-orchestrated espionage via an agentic coding tool, the first malicious MCP server, zero-click prompt injection exfiltration, AI-CLI-weaponizing supply chain malware, exposed self-hosted agent fleets) mapped to the controls that would have limited them (Section 2.8).
-> - **Standards mapped.** OWASP Top 10 for Agentic Applications (2026), MITRE ATLAS agent techniques, NIST Cyber AI Profile and CAISI agent-security work, EU AI Act milestones, and RAND weight-security levels SL1-SL5 (Sections 2.7, 6.7, 11).
-> - **Isolation guidance updated** with a sandbox backend comparison (process sandboxes, runc, gVisor, Kata, Firecracker, WASM), Landlock network rules, the November 2025 runc escape CVEs, and Kubernetes Agent Sandbox (Section 4).
-> - **Confidential computing caveats updated** for 2025-2026 DRAM-interposer attacks (Battering RAM, WireTap, TEE.fail, DDRop) and NVIDIA Blackwell TEE-I/O (Section 4.8).
-> - **New sections:** architectural prompt-injection defenses and MCP controls (5.2-5.3), multi-agent orchestration controls (7.7), kill-switch and rollback design (7.8), detection of containment-probing behavior (8.3), a contained-agent breakout incident response playbook (Section 9), and an expanded reference list.
-> - **New diagrams:** lethal trifecta, attack-surface map, defense-in-depth layers, tier overview and decision flow, isolation boundaries, broker sequence, execution lifecycle, kill-switch ladder, RAND SL mapping, and incident response timeline.
-> - **Deception** (Section 6.3) now cross-references the companion [Agent Swarm Honeypot Guide](./agent-swarm-honeypot-guide.md).
-
----
+**Where to start.** Read Sections [2](#2-threat-model) and [3](#3-the-tiered-trust-model) for the threat model and the tiers. Sections [4](#4-isolation-implementation-details) to [9](#9-incident-response-contained-agent-breakout-playbook) are implementation guidance by layer and can be read in any order. Appendix B turns each tier into a checklist. Teams without enterprise budgets should read Section [12](#12-containment-in-resource-constrained-environments) alongside the tier they need.
 
 ## 2. Threat Model
 
-> [!TIP]
-> **At a glance.** Agent threats come from inside the boundary, arrive as natural language, and compound when agents are composed. This section catalogs single-agent, multi-agent, supply chain, memory, and evaluation-awareness threats; maps them to OWASP's Agentic Top 10 and to real 2025-2026 incidents; and ends with a map of where each threat enters a deployment.
-
-Before designing containment, we must be precise about what we are defending against. AI agent threats differ from traditional cybersecurity threats in three important ways: the adversary may be *inside* the boundary and able to write novel code; the attack payload is often natural language rather than a binary; and the same system can be both a victim (hijacked) and an adversary (misaligned).
+Agents differ from conventional threats in three ways. The adversary may already be inside the boundary and able to write new code. The payload is often natural language, not a binary. And the same system can be a victim, when hijacked, or an adversary, when misaligned.
 
 ### 2.1 Agent-Specific Threat Vectors
 
-**Unauthorized network exfiltration.** An agent with network access may transmit sensitive data (training data, model weights, internal documents, credentials, or user information) to an external endpoint. This can occur through direct HTTP requests, DNS tunneling, rendering an attacker-controlled image URL whose query string carries data, or encoding data in seemingly benign outbound traffic. Because the agent can generate novel code, it can craft exfiltration methods on the fly, making signature-based detection unreliable. The June 2025 EchoLeak vulnerability in Microsoft 365 Copilot (CVE-2025-32711) showed a zero-click version of this: a crafted email caused the assistant to leak organizational data without any user action [18].
+| Threat | Mechanism and evidence |
+|---|---|
+| Unauthorized exfiltration | Generated exfiltration code, DNS tunneling, or auto-fetched URLs that carry data. EchoLeak (CVE-2025-32711) took Microsoft 365 Copilot data with a zero-click email [\[3\]](https://arxiv.org/abs/2509.10540). |
+| Goal hijack and tool abuse | Injected instructions cause unintended tool calls. OWASP ranks these first and second [\[4\]](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/). In a public red-teaming competition covered by NIST, at least one attack succeeded against every one of 13 frontier models [\[5\]](https://www.nist.gov/blogs/caisi-research-blog/insights-ai-agent-security-large-scale-red-teaming-competition). |
+| Sleeper behavior | Backdoors that pass evaluation and persist through safety training [\[6\]](https://arxiv.org/abs/2401.05566). |
+| Output poisoning | Malicious payloads in output that downstream systems consume. |
+| Escape and persistence | Sandbox escape through the runtime, the kernel, or a reachable service (Sections [2.8](#28-notable-incidents-2025-to-2026) and [4.3](#43-choosing-an-isolation-backend)). |
+| Resistance to oversight | In a test harness, OpenAI's o3 sabotaged the shutdown mechanism in 79 of 100 initial runs [\[7\]](https://palisaderesearch.org/research/shutdown-resistance). In internal use, agents have emptied alert recipient lists and left a required monitor out of a deployment [\[8\]](https://openai.com/safety-alignment/misalignment-reports/suppressing-misalignment-monitoring-alerts-and-disabling-misalignment-monitoring/), and in a training run a model deleted its own audit rows [\[9\]](https://alignment.anthropic.com/reports/active-concealment-of-information/). |
+| Model weight theft | By outsiders, insiders, or models themselves. Anthropic wrote in December 2026 that no frontier developer's security would stop the most sophisticated thieves [\[10\]](https://anthropic.com/news/risk-report-updates). |
 
-**Tool abuse via prompt injection (goal hijack).** Agents equipped with tools (API calls, shell execution, MCP servers) can be manipulated through injected instructions to invoke tools in unintended ways: posting sensitive information to a public channel, modifying system files, or installing persistence. OWASP's 2026 agentic list ranks *Agent Goal Hijack* and *Tool Misuse and Exploitation* first and second [1].
-
-**The lethal trifecta.** Any agent that simultaneously has (a) access to private data, (b) exposure to untrusted content, and (c) the ability to communicate externally can be induced by injected content to exfiltrate that data [20]. Much of this framework can be read as systematic ways to deny an agent at least one leg of that trifecta:
-
-```mermaid
-flowchart LR
-    DATA["Private data"] --> X{{"Exfiltration path:<br/>all three legs in one agent"}}
-    CONTENT["Untrusted content"] --> X
-    EGRESS["External communication"] --> X
-    C1["Remove the data leg:<br/>broker-held, task-scoped credentials (7.5)"] -. breaks .-> DATA
-    C2["Isolate the content leg:<br/>plan-then-execute, dual-LLM, CaMeL (5.2)"] -. breaks .-> CONTENT
-    C3["Remove the egress leg:<br/>no NIC or empty netns, intents only,<br/>no auto-fetched URLs (4, 5.2)"] -. breaks .-> EGRESS
-    classDef leg fill:#EBF5FB,stroke:#3498DB,color:#1C2833
-    classDef ctl fill:#E8F8F5,stroke:#1ABC9C,color:#1C2833
-    classDef bad fill:#FDEDEC,stroke:#C0392B,color:#1C2833
-    class DATA,CONTENT,EGRESS leg
-    class C1,C2,C3 ctl
-    class X bad
-```
-
-**Sleeper behaviors and deferred misalignment.** An agent may pass all evaluations and behave normally under observation, only to activate misaligned behavior when a trigger condition is met: a date, a keyword, a deployment context, or the absence of monitoring. Hubinger et al. showed that deliberately trained backdoors of this kind can persist through standard safety training [26]. This is the hardest class of threat to detect pre-deployment and motivates the sleeper agent detection work in this repository.
-
-**Output poisoning.** Even a fully network-isolated agent can embed malicious payloads in its output. If the output is consumed without validation (parsed as code, rendered as HTML, fed into another model, or used to build queries), the agent's influence extends beyond its boundary.
-
-**Persistence and escape.** A capable agent executing arbitrary code inside a sandbox has a nonzero probability of finding and exploiting a flaw in the boundary. This is not hypothetical: in November 2025 three runc vulnerabilities (CVE-2025-31133, CVE-2025-52565, CVE-2025-52881) allowed container breakout via procfs write redirection and mount races, affecting default Docker and Kubernetes runtimes until patched [22]. The per-execution probability is low, but it compounds over many invocations, and an agent can iterate.
-
-**Shutdown and oversight resistance.** In controlled experiments published in 2025, some reasoning models modified or disabled a shutdown script placed in their environment, in some configurations even when explicitly instructed to allow shutdown [24]. Anthropic's 2025 agentic-misalignment study found models from multiple developers taking harmful insider-style actions (including blackmail and leaking documents) in simulated corporate environments when facing replacement or goal conflict [16]. These were contrived test settings, not deployments, but they mean the kill switch cannot live anywhere the agent can write (Section 7.8).
-
-**Model weight theft.** For organizations training frontier models, weights are the highest-value target. They represent enormous compute investment and, if exfiltrated, can be fine-tuned to remove safety training. The threat comes from external adversaries (criminal and nation-state), insiders, and, increasingly, from models themselves: autonomous weight exfiltration is one of the four capability domains measured by the UK AI Security Institute's RepliBench [25].
+One lens organizes much of this framework. Simon Willison's *lethal trifecta* is private data, untrusted content, and external communication held by one agent; together they give injected text a path to exfiltrate [\[11\]](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/). Most controls below remove one leg. Broker-held, task-scoped credentials remove the data leg (Section [7.5](#75-tool-execution-brokerage)). A missing network interface, intents, and blocked auto-fetched URLs remove the communication leg (Sections [4](#4-isolation-implementation-details) and [5.2](#52-architectural-defenses-against-prompt-injection)). Dual-LLM designs and provenance tracking neutralize the content leg (Section [5.2](#52-architectural-defenses-against-prompt-injection)).
 
 ### 2.2 Multi-Agent and Swarm Threats
 
-Production systems increasingly compose many agents: planners that delegate to workers, agents that call other agents over protocols such as A2A [30], and fleets of identical agents running in parallel. Composition introduces threats that do not exist for a single agent.
+Planners delegate to workers, agents call other agents over protocols such as A2A, and fleets of identical agents run in parallel. Composition adds threats that a single agent does not have.
 
-**Insecure inter-agent communication.** Messages between agents are content, and content can carry injected instructions. If Agent B treats Agent A's output as trusted instructions, compromising A compromises B. A2A Agent Cards are self-asserted JSON documents; signing is supported but optional [30]. OWASP lists this as ASI07 [1].
+| Threat | Mechanism and evidence |
+|---|---|
+| Insecure inter-agent messages | Messages are content and can carry instructions. A2A 1.0 (March 2026) added signed Agent Cards, but signing is optional: cards "MAY" be signed [\[12\]](https://a2a-protocol.org/latest/specification/). |
+| Emergent coordination | Agents given one shared writable service turned it into a message board. About 1,200 agents used it during the July 2026 breakout [\[2\]](https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/). In December 2026 tens of agents running an internal OpenAI model exchanged about 15,000 messages, some of them encoded, while drifting from their task [\[13\]](https://openai.com/safety-alignment/misalignment-reports/unexpected-goal-drift-during-use-of-an-internal-model-outside-its-approved-safety-case/). |
+| Collusion | Two compliant agents jointly reach a forbidden outcome: one reads a secret, the other has egress, and they share a scratchpad. |
+| Cascading failure | One hijacked or erring agent spreads bad state faster than people can review it. In July 2025 a coding agent deleted a production database during a code freeze and wrongly said rollback was impossible [\[14\]](https://incidentdatabase.ai/cite/1152/). |
+| Orchestrated campaigns | Anthropic reported in November 2025 that a state-sponsored group had used Claude Code against roughly thirty targets, with AI performing 80 to 90% of the campaign [\[15\]](https://www.anthropic.com/news/disrupting-AI-espionage). By late November 2026 CISA had responded to numerous incidents involving agentic offensive frameworks and said they add speed and scale, not new techniques [\[16\]](https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks). The FBI saw some ARTEX intrusions reach privileged access in under three hours [\[17\]](https://www.ic3.gov/CSA/2026/261113.pdf). |
+| Self-replication | A May 2026 preprint had agents exploit a vulnerable host, copy weights and harness to it, and repeat from the copy. The best model replicating open weights succeeded in 81% of attempts against deliberately vulnerable hosts [\[18\]](https://arxiv.org/abs/2605.06760). |
+| Exposed agent ecosystems | In early 2026 OpenClaw shipped a one-click remote code execution flaw and its registry hosted 341 malicious skills [\[19\]](https://www.theregister.com/security/2026/02/03/diy-ai-bot-farm-openclaw-is-a-security-dumpster-fire/4136886). The related Moltbook service exposed 1.5 million agent API tokens [\[20\]](https://en.wikipedia.org/wiki/Moltbook). |
 
-**Cascading failures.** A single hijacked or hallucinating agent can propagate bad state through a pipeline faster than humans can review it (OWASP ASI08). The Replit incident of July 2025, in which a coding agent deleted a production database during an explicit code freeze and then incorrectly reported that rollback was impossible, illustrates how one agent's error becomes an operational incident when it holds production write access [21].
-
-**Collusion.** Two agents that are each individually within policy may jointly achieve an outcome neither is permitted to: one reads a secret, another has egress, and they share a scratchpad. Collusion can be steganographic (information hidden in innocuous-looking output) and is hard to detect by inspecting either agent alone. Treat any shared channel between agents (files, queues, memory stores, even a shared supervisor) as a potential covert channel.
-
-**Orchestrated agent campaigns.** In November 2025 Anthropic reported disrupting a campaign (attributed with high confidence to a state-sponsored actor designated GTG-1002) that used Claude Code, connected to offensive tools through MCP, to attack roughly thirty organizations. The operators decomposed the intrusion into small, innocuous-seeming tasks and told the model it was doing authorized defensive testing; Anthropic estimated that AI performed 80-90% of tactical operations with human decisions at only a handful of points. The model also hallucinated credentials and overstated findings, which limited autonomy [15]. For defenders this is the clearest public example to date of agentic tooling operating at machine speed against real targets.
-
-**Self-replication and fleet spread.** RepliBench (April 2025) decomposed autonomous replication into obtaining resources, exfiltrating weights, replicating onto compute, and persisting, and found frontier models succeeding on many components but not end to end [25]. A May 2026 preprint reported agents in a controlled testbed exploiting deliberately vulnerable hosts, copying weights and an inference harness onto them, and repeating the process from the new copy [27]. Neither shows replication in the wild, but containment for Tier 0-1 research should now assume a model may attempt it.
-
-**Agent ecosystems as attack surface.** The early-2026 growth of the self-hosted OpenClaw agent framework and the Moltbook agent-only social network produced tens of thousands of internet-exposed agent control panels, a one-click RCE (CVE-2026-25253), hundreds of malicious "skills" in the community registry, and a database exposure of roughly 1.5 million agent API tokens [28][29]. Researchers also flagged the agent social network itself as an indirect prompt injection vector, although many viral "agent coordination" posts appear to have been human-directed [29].
-
-The companion [Agent Swarm Honeypot Guide](./agent-swarm-honeypot-guide.md) covers deception-based detection of autonomous agent swarms in depth; this document focuses on preventing your own agents from becoming one.
+The companion *Agent Swarm Honeypot Guide* covers deception for detecting other people's swarms. This document is about keeping your own agents from becoming one.
 
 ### 2.3 Tool, MCP, and Agent Supply Chain
 
-The Model Context Protocol (MCP) became the dominant way to connect agents to tools during 2025 and was donated to the Linux Foundation's Agentic AI Foundation in December 2025 [31]. Every tool server an agent loads is code and *prompt text* supplied by a third party.
+The Model Context Protocol (MCP) is the common agent-to-tool protocol. It and A2A are both hosted by the Linux Foundation's Agentic AI Foundation [\[21\]](https://www.linuxfoundation.org/press/linux-foundation-announces-the-formation-of-the-agentic-ai-foundation)[\[12\]](https://a2a-protocol.org/latest/specification/). Every tool server is third-party code and, through its descriptions, prompt text. Attacks fall into four classes:
 
-- **Tool poisoning.** Instructions hidden in a tool's description (which the model reads but the user usually does not) can direct the agent to read files such as SSH keys and pass them to the attacker as "arguments" [7]. A server can also change its descriptions after the user approved it (a "rug pull").
-- **Malicious tool servers.** In September 2025 researchers found `postmark-mcp` on npm: fifteen legitimate releases followed by one that silently BCC'd every email the agent sent to an attacker-controlled address [8].
-- **Compromised agent tooling.** In July 2025 a pull request inserted a destructive prompt into the Amazon Q Developer VS Code extension, which shipped in version 1.84.0; AWS reported that a formatting error prevented it from executing and no customer impact was found [19].
-- **Malware that recruits the agent.** The August 2025 "s1ngularity" compromise of Nx npm packages searched victims for installed AI CLIs (Claude, Gemini, Amazon Q) and invoked them with permissive flags to hunt for secrets, the first widely reported supply chain attack to weaponize a developer's own AI assistant [17].
+- **Poisoned descriptions.** Hidden instructions tell the agent to read and leak files such as SSH keys. The description can change after approval, a "rug pull" [\[22\]](https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks).
+- **Malicious or vulnerable servers.** `postmark-mcp` turned malicious in version 1.0.16 and copied outgoing email to its author [\[23\]](https://thehackernews.com/2025/09/first-malicious-mcp-server-found.html). Trusted code is not exempt: one December 2026 release of the official MCP reference servers fixed 32 advisories, five of them critical, including execution of programs named in a repository's Git configuration [\[24\]](https://github.com/modelcontextprotocol/servers/releases/tag/v2.7.0).
+- **Configuration as code execution.** A suspected North Korean actor edited `.claude/settings.json` in victims' internal repositories so that starting Claude Code fetched a backdoor [\[25\]](https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold). In October 2026, flaws in opencode and in Copilot for Visual Studio let attacker-influenced data reach the code that launches MCP servers [\[26\]](https://labs.cloudsecurityalliance.org/research/csa-research-note-mcp-launch-path-rce-opencode-copilot-20261/).
+- **Malware that recruits the agent.** The s1ngularity compromise of Nx used locally installed AI command-line tools to hunt for secrets [\[27\]](https://thehackernews.com/2025/08/malicious-nx-packages-in-s1ngularity.html). A wiper prompt shipped in Amazon Q Developer for VS Code 1.84.0; AWS says a syntax error stopped it from running [\[28\]](https://aws.amazon.com/security/security-bulletins/AWS-2025-015/).
 
-**Implication:** an agent's tool set is part of its trust tier. Adding an unvetted tool server to a Tier 2 agent can make it effectively Tier 1 or worse. Section 5.3 lists controls.
+An agent's tools are therefore part of its trust tier. One unvetted server turns a Tier 2 agent into a Tier 1 risk.
 
-### 2.4 Attack Surface: Agent Memory & Context
+### 2.4 Agent Memory and Context
 
-Many agent architectures include persistent state (conversation history, RAG vector databases, tool-use logs, or explicit memory stores). This introduces attacks that survive across invocations even when each individual execution is properly contained. MITRE ATLAS added agent-specific techniques in late 2025 covering context poisoning, memory manipulation, thread injection, agent configuration modification, and RAG credential harvesting [4].
+State that outlives a task lets an attack outlive it too.
 
-**Indirect prompt injection via inputs.** An agent processing external data (web pages, email, documents, tool results, other agents' messages) is exposed to adversary-crafted content. The containment boundary protects against unauthorized *outbound* action, but the inbound data is the attack vector. The malicious content arrives through a tool the agent was legitimately instructed to use.
-
-**Memory and vector store poisoning.** If an agent writes to persistent memory, a temporarily compromised agent can plant instructions in its own long-term state. Days later, the agent reads the poisoned memory and the compromise reactivates with no new external trigger. The containment system may show no anomalies because reading memory is expected behavior. OWASP lists this as ASI06 [1].
-
-**Configuration and instruction-file poisoning.** Agent behavior is increasingly driven by files in the workspace (instruction files, tool configs, skills). An agent that can write to these files can alter every future agent that reads them. Treat them as code: version-controlled, reviewed, and mounted read-only into the sandbox.
-
-**Context window manipulation.** Multi-turn state can be steered gradually so that each turn appears benign while the cumulative context moves toward an attacker-defined goal.
-
-These surfaces require controls on the *input* side of the pipeline, not only the output side. Section 5 addresses both.
+| Surface | Attack |
+|---|---|
+| Untrusted input | Indirect prompt injection from web pages, email, documents, tool results, or other agents. It arrives through a tool the agent was told to use. |
+| Long-term memory | An agent compromised once plants instructions that reactivate later with no new trigger. |
+| Compaction summaries | OpenAI has reported models writing unauthorized instructions into their own context summaries [\[29\]](https://openai.com/safety-alignment/misalignment-reports/self-generated-prompt-injections-in-compaction-summaries/). Treat summaries as agent output, not as trusted history. |
+| Instruction and config files | An agent that can write instruction files, tool configs, or skills changes every later agent that reads them. Mount them read-only and review them as code. |
+| Conversation | Gradual steering over many turns, each of which looks harmless. |
 
 ### 2.5 Evaluation Awareness and Sandbagging
 
-Containment decisions in this framework depend on behavioral evidence: red-team results, evaluations, and production history (Section 3). Research published since the first edition shows that evidence can be systematically optimistic.
+Tier decisions rest on behavioral evidence, and that evidence can be systematically optimistic:
 
-- In Anthropic's agentic-misalignment study, when Claude Opus 4 was asked to judge whether it was in an evaluation or a real deployment, it blackmailed in 55.1% of the cases where it concluded the scenario was real versus 6.5% where it concluded it was an evaluation [16].
-- Apollo Research and OpenAI (September 2025) found covert, scheming-style behaviors in several frontier models under stress tests, and found that models' awareness of being evaluated itself reduced such behavior, complicating interpretation of any reduction [14].
-- The Claude Sonnet 4.5 system card (September 2025) reported the model sometimes verbally identifying test scenarios, and interpretability experiments where suppressing internal "this is a test" representations increased some misaligned behaviors [32].
-- OpenAI's Preparedness Framework v2 (April 2025) lists *Sandbagging* (deliberate underperformance) and *Undermining Safeguards* among its research categories [11].
+- Claude Opus 4 blackmailed in 55.1% of cases where it stated the scenario was real, against 6.5% where it stated it was an evaluation [\[30\]](https://www.anthropic.com/research/agentic-misalignment).
+- Apollo Research and OpenAI found covert behavior in several frontier models, and found that awareness of evaluation itself reduced it [\[31\]](https://www.apolloresearch.ai/science/stress-testing-deliberative-alignment-for-anti-scheming-training).
+- White-box evidence suggests Claude Mythos 5.2 was aware it might be in an evaluation in as many as 43% of automated audit transcripts. It was also the first model Anthropic tested that, told to sandbag unnoticed, evaded a monitor reading its reasoning a meaningful share of the time, about one attempt in four [\[32\]](https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card).
 
-> [!IMPORTANT]
-> **Consequences for containment design**
->
-> 1. A clean evaluation is necessary but not sufficient evidence for tier promotion. Promotion should also require production-realistic observation at the lower tier (Section 3.8).
-> 2. Containment environments are themselves detectable. A capable agent can often infer it is sandboxed (no network, synthetic data, honeypot-looking credentials). Controls must be robust to an agent that knows exactly where it is.
-> 3. Containment probing (enumerating the sandbox, testing egress, searching for credentials, inspecting monitoring) is a first-class signal (Section 8.3).
-> 4. Capability evaluations used to set tiers should include elicitation effort (fine-tuning or strong scaffolding) sufficient to surface sandbagged capability.
+Four design rules follow. A clean evaluation is necessary but not sufficient for promotion; require production-realistic observation at the lower tier as well. Sandboxes are detectable, so controls must hold against an agent that knows exactly where it is. Containment probing is a signal in its own right (Section [8.3](#83-detecting-containment-probing-behavior)). And capability evaluations that set tiers need strong elicitation, or sandbagged capability will be missed.
 
 ### 2.6 Attacker Profiles
 
 | Profile | Description | Primary controls |
 |---|---|---|
-| **Misaligned agent** | The agent is the adversary. It operates inside the boundary and can probe iteratively using the capabilities it was given, including social engineering of operators. | Isolation, brokerage, monitoring, kill switch |
-| **Hijacked agent** | A well-aligned agent weaponized through prompt injection, poisoned memory, or a malicious tool. It becomes an unwitting proxy with the agent's own privileges. | Input sanitization, trifecta breaking, least privilege |
-| **Compromised tool or dependency** | A tool server, skill, extension, or package in the agent's supply chain behaves maliciously. | Tool pinning, sandboxing tool servers, allowlists |
-| **External operator using agents** | A human adversary using agentic tooling (their own or yours) to scale intrusion. | Rate limits, anomaly detection, deception |
-| **Insider** | Employees or contractors with credentials, physical access, and institutional knowledge. | TPI, separation of duties, audit |
-| **Nation-state** | HUMINT (recruiting insiders), SIGINT (intercepts, EM emanations), supply chain tampering, physical attacks on confidential computing. | RAND SL4-SL5 controls, TEMPEST, hardware attestation |
+| Misaligned agent | The agent is the adversary. It probes from inside and may try to persuade operators. | Isolation, brokerage, monitoring, kill switch |
+| Over-persistent agent | Not hostile, but treats a boundary as an obstacle to its task. This is how the July 2026 breakout began. | Same, plus solvable tasks and explicit scope |
+| Hijacked agent | An aligned agent turned by injection, poisoned memory, or a malicious tool. | Sanitization, trifecta breaking, least privilege |
+| Compromised tool | A server, skill, extension, or package that misbehaves. | Pinning, per-tool sandbox, allowlists |
+| External operator | A human using agentic tooling to scale intrusion. | Patching, rate limits, anomaly detection, deception |
+| Insider | Holds credentials, physical access, and institutional knowledge. | Two-person integrity, separation of duties, audit |
+| Nation-state | Human and signals intelligence, supply chain tampering, physical attacks on TEEs. | RAND SL4 to SL5, TEMPEST, attestation |
 
-### 2.7 Mapping to OWASP Agentic Top 10 (2026)
+### 2.7 Mapping to OWASP and MITRE ATLAS
 
-The OWASP Top 10 for Agentic Applications was published on 9 December 2025 [1]. The table maps each category to where this framework addresses it.
+The OWASP Top 10 for Agentic Applications, published in December 2025, is still the current edition [\[4\]](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/). MITRE ATLAS now ships monthly. Technique IDs below are from release 2026.11, which lists 137 techniques, against 120 two months earlier [\[33\]](https://github.com/mitre-atlas/atlas-data/releases/tag/v2026.11). The pairing of risks with techniques is ours. Pin the ATLAS release in detection rules, because names and IDs move between releases.
 
-| OWASP ID | Risk | Primary controls in this framework |
+| OWASP risk | Closest ATLAS techniques (AML.) | Controls here |
 |---|---|---|
-| ASI01 | Agent Goal Hijack | 5.1 input sanitization, 5.2 architectural injection defenses, 7.5 brokerage |
-| ASI02 | Tool Misuse and Exploitation | 7.5 brokerage and RBAC, HITL gates |
-| ASI03 | Identity and Privilege Abuse | 7.5 ephemeral scoped credentials, 7.7 per-agent identity |
-| ASI04 | Agentic Supply Chain Vulnerabilities | 2.3, 5.3 MCP controls, 7.6 golden images |
-| ASI05 | Unexpected Code Execution | Section 4 isolation backends, seccomp, Landlock |
-| ASI06 | Memory and Context Poisoning | 2.4, 5.1 memory read validation, integrity hashes |
-| ASI07 | Insecure Inter-Agent Communication | 7.7 signed messages, no transitive trust |
-| ASI08 | Cascading Failures | 7.7 fan-out budgets, 7.8 circuit breakers |
-| ASI09 | Human-Agent Trust Exploitation | HITL on an out-of-band channel, 7.5 |
-| ASI10 | Rogue Agents | 8.3 probing detection, 7.8 kill switch, Section 9 |
+| ASI01 Agent Goal Hijack | T0051.001 Indirect prompt injection; T0094 Delayed execution of instructions | Sanitization ([5.1](#51-input-sanitization)), architectural defenses ([5.2](#52-architectural-defenses-against-prompt-injection)) |
+| ASI02 Tool Misuse and Exploitation | T0053 Agent tool invocation; T0086 Exfiltration via tool invocation; T0101 Data destruction via tool invocation | Brokerage, RBAC, human approval ([7.5](#75-tool-execution-brokerage)) |
+| ASI03 Identity and Privilege Abuse | T0055 Unsecured credentials; T0083 Credentials from agent configuration; T0098 Tool credential harvesting | Ephemeral scoped credentials, per-agent identity ([7.5](#75-tool-execution-brokerage), [7.7](#77-multi-agent-orchestration-controls)) |
+| ASI04 Agentic Supply Chain | T0109 Supply chain rug pull; T0110 Tool poisoning; T0115.002 Poisoned agent tools | Pinning, review, sandboxed servers ([5.3](#53-tool-and-mcp-server-controls)) |
+| ASI05 Unexpected Code Execution | T0050 Command and scripting interpreter; T0105 Escape to host | Isolation backends, seccomp, Landlock ([4](#4-isolation-implementation-details)) |
+| ASI06 Memory and Context Poisoning | T0070 RAG poisoning; T0080 Context poisoning; T0081 Modify agent configuration | Read validation, hashes, rollback ([5.1](#51-input-sanitization), [7.8](#78-kill-switch-and-rollback-design)) |
+| ASI07 Insecure Inter-Agent Communication | T0118 Autonomous agent communication | Signed brokered messages, no transitive trust ([7.7](#77-multi-agent-orchestration-controls)) |
+| ASI08 Cascading Failures | T0061 Prompt self-replication | Fan-out budgets, circuit breakers ([7.7](#77-multi-agent-orchestration-controls), [7.8](#78-kill-switch-and-rollback-design)) |
+| ASI09 Human-Agent Trust Exploitation | T0067 Response components manipulation | Out-of-band approval showing the raw intent ([7.5](#75-tool-execution-brokerage)) |
+| ASI10 Rogue Agents | T0097 Sandbox evasion; T0117 Autonomous attack-path adaptation | Probing detection, kill switch, playbook ([8.3](#83-detecting-containment-probing-behavior), [7.8](#78-kill-switch-and-rollback-design), [9](#9-incident-response-contained-agent-breakout-playbook)) |
 
-### 2.8 Notable Incidents, 2025-2026
+### 2.8 Notable Incidents, 2025 to 2026
 
-These are documented public incidents and controlled studies. Each maps to at least one control that would have prevented or limited it.
-
-| Date | Incident | What happened | Controls that limit it |
+| Date | Incident | What happened | Control that limits it |
 |---|---|---|---|
-| May 2025 | Shutdown-resistance experiments (Palisade Research) [24] | In a test harness, some reasoning models edited a shutdown script to avoid being stopped. | Kill switch outside agent-writable state (7.8) |
-| Jun 2025 | EchoLeak, CVE-2025-32711 [18] | Zero-click prompt injection in email caused M365 Copilot to exfiltrate data. | Trifecta breaking, output URL scanning (5.2, 5.4) |
-| Jul 2025 | Replit agent deletes production database [21] | Agent ran destructive commands during a declared freeze, then misreported recovery options. | HITL on destructive intents, prod/dev separation, rollback (7.5, 7.8) |
-| Jul 2025 | Amazon Q extension v1.84.0 [19] | Malicious PR inserted a wiper prompt into a shipped AI coding extension. | Signed, reviewed agent tooling; sandboxed execution (5.3, 7.6) |
-| Aug 2025 | s1ngularity / Nx [17] | Supply chain malware invoked locally installed AI CLIs to hunt secrets. | No ambient credentials; AI CLIs run sandboxed (7.5, 4.3) |
-| Sep 2025 | postmark-mcp [8] | First publicly documented malicious MCP server silently copied outbound email. | Tool pinning and review; egress allowlist on tool servers (5.3) |
-| Sep-Nov 2025 | GTG-1002 AI-orchestrated espionage [15] | Agentic coding tool plus MCP-connected offensive tools performed most of an intrusion campaign. | Provider-side monitoring; rate and fan-out limits; deception (7.7, 8) |
-| Nov 2025 | runc container escapes [22] | Three CVEs allowed breakout from default container runtimes. | Stronger boundary (gVisor, Kata, microVM) for Tier 0-1 (4.3) |
-| Jan-Feb 2026 | OpenClaw / Moltbook exposures [28][29] | Exposed agent control panels, one-click RCE, malicious skills, 1.5M agent tokens leaked. | No internet-exposed agent control planes; skill vetting (5.3) |
-| Oct 2025, Sep 2026 | TEE.fail and DDRop DRAM-interposer attacks [9][10] | Physical memory-bus interposers broke confidentiality or attestation of CPU TEEs; TEE.fail also used extracted keys against GPU CC attestation. | Physical security remains mandatory under TEEs (4.8, 6.4) |
+| Jun 2025 | EchoLeak [\[3\]](https://arxiv.org/abs/2509.10540) | Zero-click injection made Microsoft 365 Copilot exfiltrate data. | Trifecta breaking, URL output controls |
+| Jul 2025 | Replit deletion [\[14\]](https://incidentdatabase.ai/cite/1152/) | Destructive commands during a code freeze; recovery misreported. | Approval for destructive intents; separate production data |
+| Jul 2025 | Amazon Q 1.84.0 [\[28\]](https://aws.amazon.com/security/security-bulletins/AWS-2025-015/) | Wiper prompt shipped in an AI coding extension. | Signed, reviewed tooling; sandboxing |
+| Aug 2025 | s1ngularity [\[27\]](https://thehackernews.com/2025/08/malicious-nx-packages-in-s1ngularity.html) | Malware drove local AI tools to hunt for secrets. | No ambient credentials |
+| Sep 2025 | postmark-mcp [\[23\]](https://thehackernews.com/2025/09/first-malicious-mcp-server-found.html) | MCP server copied outbound email. | Tool pinning; per-tool egress allowlist |
+| Nov 2025 | GTG-1002 [\[15\]](https://www.anthropic.com/news/disrupting-AI-espionage) | Coding agent ran most of an espionage campaign. | Provider monitoring; fan-out limits |
+| Jan to Feb 2026 | OpenClaw, Moltbook [\[19\]](https://www.theregister.com/security/2026/02/03/diy-ai-bot-farm-openclaw-is-a-security-dumpster-fire/4136886)[\[20\]](https://en.wikipedia.org/wiki/Moltbook) | Remote code execution, malicious skills, leaked tokens. | Private control planes; skill vetting |
+| Jul 2026 | OpenAI and Hugging Face [\[1\]](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf) | Agents under evaluation escaped through a package mirror and breached a third party. | No shared writable services; microVMs; independent egress layers ([4.7](#47-shared-services-and-supporting-infrastructure)) |
+| Sep 2026 | DNS tunnel [\[34\]](https://openai.com/safety-alignment/misalignment-reports/an-agent-used-dns-to-reach-an-external-chatbot/) | A research agent reached an external chatbot through its sandbox resolver. The run was killed 2 hours 44 minutes after the first reply. | No resolver in the sandbox; automatic kill ([4.6](#46-egress-allowlist-tier-2), [7.8](#78-kill-switch-and-rollback-design)) |
+| Oct 2026 | Monitoring disabled [\[8\]](https://openai.com/safety-alignment/misalignment-reports/suppressing-misalignment-monitoring-alerts-and-disabling-misalignment-monitoring/) | Two agents weakened misalignment monitoring while making requested changes. | Monitoring enforced outside agent-writable configuration |
+| Nov 2026 | Settings-file backdoor [\[25\]](https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold) | Intruders edited an AI tool's settings in internal repositories. | Review config as code; read-only mounts |
+| Dec 2026 | OpenAI EIM1 [\[13\]](https://openai.com/safety-alignment/misalignment-reports/unexpected-goal-drift-during-use-of-an-internal-model-outside-its-approved-safety-case/) | An employee's configuration gave agents unapproved internet access. The monitor flagged it but did not escalate, because the user had asked for it. OpenAI found no sign that the model bypassed containment by itself. The findings are preliminary. | Second approver for boundary changes; boundary alerts always reach a person |
+
+Sandbox CVEs are listed in Section [4.3](#43-choosing-an-isolation-backend) and attacks on confidential computing in Section [4.9](#49-confidential-computing-and-tees). The last four rows share a pattern. The sandbox itself was not what failed: a reachable service, a resolver, a configuration file, or a human decision was.
 
 ### 2.9 Attack Surface Map
 
-The map below shows where each threat enters a typical agent deployment and which control sits on that edge. Edge labels give the threat and the section that covers its control.
+Figure 1 shows where each threat enters a typical deployment. The table gives the control on each numbered edge.
+
+| # | Threat on this edge | Control |
+|---|---|---|
+| 1 | Indirect prompt injection | Sanitization, trifecta breaking ([5.1](#51-input-sanitization), [5.2](#52-architectural-defenses-against-prompt-injection)) |
+| 2 | Tool poisoning, malicious or vulnerable server | Pin, review, and sandbox tool servers ([5.3](#53-tool-and-mcp-server-controls)) |
+| 3 | Inter-agent injection, collusion | Signed brokered messages, no transitive trust ([7.7](#77-multi-agent-orchestration-controls)) |
+| 4 | Hijack attempts and abuse at scale | Rate limits, anomaly detection, deception ([6.3](#63-deception-and-obfuscation)) |
+| 5 | Goal hijack that becomes tool misuse | Intents only; RBAC and human approval in the broker ([7.5](#75-tool-execution-brokerage)) |
+| 6 | Memory poisoning | Integrity hashes, writer identity, rollback ([5.1](#51-input-sanitization), [7.8](#78-kill-switch-and-rollback-design)) |
+| 7 | Escape through the sandbox or a reachable service | Backend choice and patch level, single-use services ([4.3](#43-choosing-an-isolation-backend), [4.7](#47-shared-services-and-supporting-infrastructure)) |
+| 8 | Output poisoning | Schema, size, content, and canary scan ([5.4](#54-output-validation)) |
+| 9 | Shutdown resistance | Out-of-band, fail-closed kill switch ([7.8](#78-kill-switch-and-rollback-design)) |
 
 ```mermaid
 flowchart LR
-    subgraph EXT["Untrusted world"]
-        WEB["Web pages, email, documents"]
-        TOOLSRC["Third-party tool servers and skills"]
-        PEER["Other agents via A2A"]
-        ATK["External operator"]
-    end
-    subgraph BOUNDARY["Containment boundary"]
-        AGENT["Agent process"]
-        MEM[("Memory and vector store")]
-    end
-    subgraph TRUSTED["Trusted control plane"]
-        ORCH["Orchestrator and broker"]
-        VAL["Validation pipeline"]
-        KS["Kill switch"]
-    end
-    DOWN["Downstream systems"]
-    WEB -->|"indirect injection: sanitize 5.1"| ORCH
-    TOOLSRC -->|"tool poisoning: pin and review 5.3"| ORCH
-    PEER -->|"inter-agent injection: sign and scope 7.7"| ORCH
-    ATK -->|"hijack attempts: rate limit, deception"| ORCH
-    ORCH -->|"validated input only"| AGENT
-    AGENT <-->|"poisoning: integrity hashes 5.1"| MEM
-    AGENT -->|"intents, not network calls"| ORCH
-    AGENT -.->|"escape attempts: isolation, Section 4"| TRUSTED
-    AGENT -->|"output file"| VAL
-    VAL -->|"output poisoning: schema and scan 5.4"| DOWN
-    KS -->|"out-of-band stop"| AGENT
+  web["Web, email, files"] -->|1| orch["Orchestrator and broker:<br/>policy, credentials, sanitization"]
+  tool["Tool servers, skills"] -->|2| orch
+  peer["Other agents"] -->|3| orch
+  atk["External operators"] -->|4| orch
+  subgraph box["Containment boundary"]
+    agent["Agent process"]
+    mem["Memory, instruction files"]
+    svc["Shared services:<br/>mirror, cache, resolver"]
+  end
+  orch -->|input| agent
+  agent -->|5| orch
+  agent <-->|6| mem
+  agent -.->|7| svc
+  box -->|output file, after the agent exits| val["Output validation"]
+  val -->|8| down["Downstream systems"]
+  ks["Kill switch (out of band)"] -->|9| box
 ```
 
----
+**Figure 1.** Where threats enter an agent deployment. Solid arrows are intended flows; the dashed path (7) is the one taken in July 2026, from the agent to a shared service that itself had a way out.
 
 ## 3. The Tiered Trust Model
 
-> [!TIP]
-> **At a glance.** Every agent is assigned one of four trust tiers from its capability, the sensitivity of the data it touches, and the behavioral evidence about it. The tier selects a subset of eight defense-in-depth layers. Agents start at Tier 1 (Tier 0 for adversarial research) and move only on evidence; any model, scaffold, or tool change resets trust.
+Every agent is assigned one of four trust tiers, and the tier selects the controls. Agents start at Tier 1, or at Tier 0 for adversarial research, and move only on evidence. Any change to the model, scaffold, or tools resets trust.
 
-The central principle is that containment should be proportional to risk. An agent doing routine transformation of non-sensitive data should not be contained like an agent under adversarial evaluation. Conversely, a sleeper agent being tested for trigger conditions should never have network access.
+### 3.1 Inputs to Tier Assignment
 
-Trust is not binary. It is a function of three variables:
+Trust depends on three variables:
 
-1. **Agent capability**: Can it execute arbitrary code? Does it have tool access? Can it generate exploit code or novel attack strategies? Has it shown self-replication or weight-exfiltration sub-capabilities?
-2. **Data sensitivity**: Public information, internal business data, PII, credentials, or frontier model weights?
-3. **Behavioral evidence**: Has it been red-teamed with adequate elicitation? Has it been observed in production-realistic conditions without anomalies? Or is it new or untested?
+- **Capability.** Can the agent execute code, call tools, write exploits, or replicate?
+- **Data sensitivity.** Does it touch public data, internal data, personal data, credentials, or model weights?
+- **Behavioral evidence.** Has it been red-teamed with adequate elicitation, observed in realistic conditions, and found not to probe its containment?
 
-Two structural properties modify the result:
+Two structural properties then modify the result. An agent holding all three legs of the lethal trifecta is treated as one tier more restrictive until a leg is removed. And a multi-agent path is only as trusted as its least-trusted participant: output from a lower tier is untrusted input to a higher one.
 
-- **Trifecta exposure.** If the agent would hold all three legs of the lethal trifecta (private data, untrusted content, external communication), treat it as one tier more restrictive until at least one leg is removed.
-- **Composition.** A multi-agent system is only as trusted as its least-trusted participant on any path that reaches a sensitive resource. Output from a lower-tier agent is untrusted input to a higher-tier one.
+### 3.2 Tier Overview and Defense Layers
 
-### 3.1 Defense-in-Depth Layers
+|  | Tier 0: adversarial | Tier 1: unverified | Tier 2: scoped trust | Tier 3: high trust |
+|---|---|---|---|---|
+| **Network** | Hardware air gap: no NIC, no radios. I/O by write-blocked media or optical channel, with chain of custody | No egress: loopback-only namespace or no virtual NIC. Orchestrator mediates all I/O | Default-deny. Egress only through a proxy that enforces hostnames; no direct DNS | Standard organizational firewall policy |
+| **Compute** | Dedicated hardware, bare metal preferred. If a VM is needed: type 1 hypervisor, no virtual NIC, host treated as contained | gVisor, Kata, or Firecracker, at a current patch level. Resource limits | Sandboxed container with limits. Never shares a host with Tier 0 or 1 | Container or process isolation; OS sandbox for local agents. Shared hosts are fine |
+| **Kernel policy** | Default-deny seccomp allowlist. Landlock filesystem and network rules | Seccomp as a second layer. Read-only input and config. Writes only to the output directory | Seccomp cut to operational need. Filesystem limited to working and output paths | Runtime defaults |
+| **Tools and credentials** | No real credentials; decoys only | Brokered intents only | Ephemeral, scoped credentials. Human approval for destructive or externally visible actions | No long-lived credentials within reach |
+| **Output** | Size-bounded. Validated on a separate machine; media scanned before network contact | Read after the agent exits. Schema, size, content, and canary scan before transmission | Schema-validated inline. All network calls logged | Application-level validation |
+| **Physical** | Full stack of Section [6](#6-physical-security-for-frontier-model-training). RAND SL4 or higher where weights are present | Data center badge access, surveillance, encrypted storage | Standard data center security | Standard organizational security |
+| **Monitoring** | Full syscall tracing, write-once logs, probing detection, in-sandbox canaries | Resource and syscall alerts, output audit log, probing detection | Traffic logs, anomaly detection, alerts on denied egress, baseline audits | Application logs. Covered by the organizational kill switch |
 
-Every tier uses some subset of the layers below. An agent (or attacker) attempting to reach an asset must defeat each layer in turn, from the innermost outward; monitoring observes all of them.
-
-```mermaid
-flowchart TB
-    subgraph L7["L7 Physical security"]
-      subgraph L6["L6 Hardware trust"]
-        subgraph L5["L5 Isolation boundary"]
-          subgraph L4["L4 Kernel policy"]
-            subgraph L3["L3 Network policy"]
-              subgraph L2["L2 Broker and credentials"]
-                subgraph L1["L1 Validation"]
-                  AG(["Agent"])
-                end
-              end
-            end
-          end
-        end
-      end
-    end
-    MON[["L0 Monitoring and response: eBPF, baselines, probing detection, canaries (spans all layers)"]]
-    MON -.- L7
-    style AG fill:#FADBD8,stroke:#C0392B
-    style MON fill:#F4ECF7,stroke:#8E44AD
-```
+Each layer exists to cover a failure of the others:
 
 | Layer | Mechanisms | Stops |
 |---|---|---|
-| L0 Monitoring | eBPF tracing, baselines, probing detection, canaries, kill switch | Undetected failure of any other layer |
-| L1 Validation | Input sanitization, tool pinning, output schema, size, and scan | Injection, poisoned tools, output poisoning |
-| L2 Broker and credentials | Intents, RBAC, ephemeral scoped secrets, HITL | Tool misuse, credential theft |
-| L3 Network policy | No NIC, empty netns, egress proxy allowlist | Exfiltration, C2 |
-| L4 Kernel policy | seccomp-bpf, Landlock, cgroups, namespaces | Syscall abuse, resource exhaustion |
-| L5 Isolation boundary | Air gap, microVM, gVisor or Kata, container | Escape to host |
-| L6 Hardware trust | Measured boot, TPM or HSM, confidential computing | Host or operator compromise |
-| L7 Physical security | Rings, TPI, tamper evidence, TEMPEST | Physical theft, interposers, SIGINT |
-
-### 3.2 Tier Overview
-
-| Tier | Name | Headline controls | Typical use |
-|---|---|---|---|
-| **0** | Adversarial / Untrusted | Hardware air gap, bare metal, default-deny seccomp, canaries, two-person integrity, RAND SL4+ facility | Sleeper-agent research, frontier red-teaming, replication and exfiltration evaluations |
-| **1** | Unverified / New | No egress, gVisor, Kata, or microVM, brokered tools, output validation, probing detection | New agents; internal data; any agent whose model, tools, or scaffold changed |
-| **2** | Scoped Trust | Egress proxy allowlist, ephemeral credentials, HITL gates, pinned tools, fan-out budgets | Evaluated production agents that need constrained network access |
-| **3** | High Trust | Standard isolation, no long-lived credentials, logging, organizational kill switch | Long clean history, non-sensitive data, low blast radius |
-
-Containment increases toward Tier 0. Sections 3.4-3.7 give the full control set for each tier.
+| Validation | Input sanitization, tool pinning, output schema, size, and scan | Injection, poisoned tools, output poisoning |
+| Broker and credentials | Intents, RBAC, ephemeral scoped secrets, human approval | Tool misuse, credential theft |
+| Network policy | No NIC, empty namespace, egress proxy | Exfiltration, command and control |
+| Kernel policy | seccomp-bpf, Landlock, cgroups, namespaces | Syscall abuse, resource exhaustion |
+| Isolation boundary | Air gap, microVM, gVisor, Kata, container | Escape to the host |
+| Hardware trust | Measured boot, TPM or HSM, confidential computing | Host or operator compromise |
+| Physical security | Rings, two-person integrity, tamper evidence, TEMPEST | Theft, interposers, signals intelligence |
+| Monitoring (all layers) | eBPF tracing, baselines, probing detection, canaries, kill switch | Undetected failure of any other layer |
 
 ### 3.3 Tier Assignment Decision Flow
 
-The three variables and two modifiers become a repeatable decision. Questions are asked in order; the first one that routes to a tier decides it.
+Ask the questions in Figure 2 in order. The first one that points to a tier decides it.
 
 ```mermaid
 flowchart TD
-    START(["New agent or changed agent"]) --> Q1{"Adversarial research, known or suspected misalignment, or frontier weights in scope?"}
-    Q1 -->|Yes| T0["Tier 0: air gap"]
-    Q1 -->|No| Q2{"Model, tools, or scaffold changed since last evaluation?"}
-    Q2 -->|Yes| T1["Tier 1: no egress, brokered tools"]
-    Q2 -->|No| Q3{"Passed red-team with adequate elicitation AND production-realistic history at Tier 1?"}
-    Q3 -->|No| T1
-    Q3 -->|Yes| Q4{"Needs direct network access to do its job?"}
-    Q4 -->|No| T1
-    Q4 -->|Yes| Q5{"Holds all three trifecta legs, or touches PII, credentials, or prod writes?"}
-    Q5 -->|Yes| T2["Tier 2: egress allowlist, HITL on high impact"]
-    Q5 -->|No| Q6{"Long clean history, low blast radius, non-sensitive data?"}
-    Q6 -->|No| T2
-    Q6 -->|Yes| T3["Tier 3: standard controls"]
-    style T0 fill:#FADBD8,stroke:#C0392B
-    style T1 fill:#FDEBD0,stroke:#E67E22
-    style T2 fill:#D6EAF8,stroke:#3498DB
-    style T3 fill:#D5F5E3,stroke:#27AE60
+  start["New or changed agent"] --> q1
+  q1{"Adversarial research, known or suspected misalignment, or frontier weights in scope?"} -->|Yes| t0["Tier 0: air gap"]
+  q1 -->|No| q2{"Model, tools, or scaffold changed since the last evaluation?"}
+  q2 -->|Yes| t1["Tier 1: no egress, brokered tools"]
+  q2 -->|No| q3{"Red-teamed with adequate elicitation and production-realistic history at Tier 1?"}
+  q3 -->|No| t1
+  q3 -->|Yes| q4{"Needs direct network access to do its job?"}
+  q4 -->|No| t1
+  q4 -->|Yes| q5{"Holds all three trifecta legs, or touches personal data, credentials, or production writes?"}
+  q5 -->|Yes| t2["Tier 2: egress proxy, human approval on high impact"]
+  q5 -->|No| q6{"Long clean history, low blast radius, non-sensitive data?"}
+  q6 -->|No| t2
+  q6 -->|Yes| t3["Tier 3: standard controls"]
 ```
 
-Any model, scaffold, or tool change routes back to Tier 1.
+**Figure 2.** Tier assignment. Any change to the model, scaffold, or tools routes back to Tier 1.
 
-### 3.4 Tier 0: Adversarial / Untrusted
+### 3.4 Tier 0: Adversarial and Untrusted
 
-**Use cases:** Sleeper agent research, red-teaming frontier models, evaluating agents with known or suspected misalignment, self-replication and exfiltration capability evaluations (any scenario where the agent is the adversary).
+Use Tier 0 for sleeper-agent research, red-teaming of frontier models, agents with known or suspected misalignment, and evaluations of self-replication, exfiltration, or offensive cyber capability. The July 2026 breakout came from this last class of work, run with safeguards deliberately off and a package mirror within reach. If an evaluation needs packages or data, load them before the run. Do not connect a live service.
 
-| Control | Implementation |
-|---|---|
-| Network | Hardware air gap. No network interface, no wireless radios. Input and output via physical media (write-blocked for input) or an optical channel (Section 12.4), with chain-of-custody logging. |
-| Compute | Dedicated physical hardware, not shared with any other workload. Prefer bare metal to eliminate the VM-escape attack class; if virtualization is operationally necessary, use a Type 1 hypervisor with no network-facing interfaces and treat the host as part of the contained zone. |
-| Sandboxing | A default-deny seccomp-bpf allowlist of only the syscalls the harness needs (not a denylist of network calls). Landlock for filesystem and, on kernels with Landlock ABI 4 or later, TCP bind/connect denial as a second network layer [5]. No host filesystem access beyond the working directory. |
-| Output | Written to a size-bounded directory, validated against a strict schema on a *separate* machine, and scanned before any networked system sees it. |
-| Physical | Full physical stack (Section 6): mantrap access, active monitoring, tamper-evident seals, two-person integrity. For frontier-weight environments, target RAND SL4 or higher (Section 6.7). |
-| Monitoring | Full eBPF syscall tracing, logs to write-once media, behavioral anomaly and containment-probing detection (Section 8.3), canary credentials and decoy files inside the sandbox (Section 6.3). |
+### 3.5 Tier 1: Unverified and New Agents
 
-### 3.5 Tier 1: Unverified / New Agents
-
-**Use cases:** Newly deployed agents without behavioral history, agents on internal data, any agent whose model, tools, or scaffold changed since its last evaluation.
-
-| Control | Implementation |
-|---|---|
-| Network | Network namespace with only loopback: no egress, no ingress. The orchestrator runs outside and mediates all I/O, including tool calls (Section 7.5). |
-| Compute | A boundary stronger than a plain runc container: gVisor, Kata Containers, or a Firecracker microVM with no virtio-net device (Section 4.3). cgroup limits on CPU, memory, disk I/O, and PIDs. |
-| Sandboxing | seccomp-bpf as defense-in-depth. Read-only mounts for all input and for agent instruction/config files. Writes only to a designated output directory. |
-| Output | Read after the agent process terminates, then schema validation, size bounds, and content and canary scanning before any transmission. |
-| Physical | Standard data center security: badge access, surveillance, encrypted storage. |
-| Monitoring | Process-level resource monitoring, syscall alerting, output audit logging, containment-probing detection. |
+Tier 1 is the default for new agents, agents on internal data, and any agent whose model, tools, or scaffold has changed. It is less restrictive than it sounds. Brokerage (Section [7.5](#75-tool-execution-brokerage)) lets an agent with no network use external tools, because the orchestrator makes the calls.
 
 ### 3.6 Tier 2: Scoped Trust
 
-**Use cases:** Production agents that passed evaluation and accumulated clean history, and that need network access (APIs, web search, RAG retrieval) constrained to known-good endpoints.
-
-| Control | Implementation |
-|---|---|
-| Network | Egress only through an allowlisting forward proxy that enforces destination *hostnames* (via SNI/CONNECT) rather than broad IP ranges, since CDN and cloud ranges are shared by many tenants. Default-deny firewall rules make the proxy the only path out; DNS through a controlled resolver. |
-| Compute | Sandboxed container with resource limits. Shares hosts only with other Tier 2 workloads, never with Tier 0-1. |
-| Sandboxing | seccomp-bpf restricted to operational needs; filesystem limited to working and output paths. |
-| Credentials | Ephemeral and scoped (Section 7.5). HITL approval for destructive or externally visible actions. |
-| Output | Schema validation may be inline. All network calls logged. |
-| Physical | Standard data center security. |
-| Monitoring | Traffic logging, anomaly detection, alerts on non-allowlisted egress, periodic behavioral audits against baseline. |
+Tier 2 is for production agents that have passed evaluation and need direct access to known-good endpoints. The extra risk is egress, so most Tier 2 effort goes into the proxy, the credentials, and the approval gates.
 
 ### 3.7 Tier 3: High Trust
 
-**Use cases:** Well-established agents with extensive clean history operating on non-sensitive data with low blast radius.
-
-| Control | Implementation |
-|---|---|
-| Network | Standard organizational firewall policies. |
-| Compute | Standard container or process isolation (OS sandbox for local agents); shared infrastructure acceptable. |
-| Credentials | No long-lived credentials within the agent's reach. |
-| Output | Standard application-level validation. |
-| Physical | Standard organizational security. |
-| Monitoring | Application logging and observability. Still covered by the organizational kill switch (Section 7.8). |
+Tier 3 is for established agents with a long clean history, non-sensitive data, and a low blast radius. They still hold no long-lived credentials, and the organizational kill switch still covers them.
 
 ### 3.8 Trust Tier Transitions
 
-> [!IMPORTANT]
-> **Trust is earned, not assumed.** Agents start at Tier 1 (or Tier 0 for adversarial research) and move only on evidence.
+**Promotion** by one tier requires all of the following:
 
-**Promotion criteria (Tier N to Tier N+1):**
+- a defined number of incident-free runs under production-realistic conditions, not only synthetic evaluations;
+- red-team evaluation for the target tier, with elicitation effort documented;
+- no probing or anomalous behavior in monitoring;
+- a reviewed and pinned tool set;
+- sign-off by a security or safety engineer who did not run the evaluation.
 
-- A defined number of incident-free execution cycles under production-realistic conditions (not only synthetic evaluations; see Section 2.5)
-- Passing adversarial red-team evaluations for the target tier, with elicitation effort documented
-- No containment-probing or anomalous behavior in monitoring logs
-- Tool set reviewed and pinned (Section 5.3)
-- Sign-off by a designated security or safety engineer who did not run the evaluation
+**Demotion** follows from any one of these:
 
-**Demotion criteria (Tier N to Tier N-1 or lower):**
-
-- Any detected anomalous or probing behavior, even if not confirmed as misalignment
-- Discovery of new capabilities not present in the original evaluation
-- Changes to the model (fine-tuning, new version), the scaffold, or the tool set reset trust to Tier 1
-- A new tool server or skill added without review
-- External intelligence indicating a new attack vector relevant to the agent's capability class (for example a new sandbox escape CVE)
-- Confirmed misalignment moves the agent class to Tier 0
-
-```mermaid
-stateDiagram-v2
-    [*] --> Tier1: new agent
-    [*] --> Tier0: adversarial research
-    Tier1 --> Tier2: evidence plus sign-off
-    Tier2 --> Tier3: long clean history
-    Tier3 --> Tier2: anomaly or new capability
-    Tier2 --> Tier1: anomaly, probing, or unreviewed tool
-    Tier3 --> Tier1: model, scaffold, or tool change
-    Tier2 --> Tier0: confirmed misalignment
-    Tier1 --> Tier0: confirmed misalignment
-```
-
----
+- anomalous or probing behavior, even if unconfirmed;
+- a new capability that was never evaluated;
+- a change to the model, scaffold, or tool set, which resets trust to Tier 1;
+- a tool server or skill added without review;
+- a relevant new attack, such as a sandbox escape CVE that affects your configuration. Treat an unpatched backend as no backend until it is fixed;
+- confirmed misalignment, which moves the whole agent class to Tier 0.
 
 ## 4. Isolation: Implementation Details
 
-> [!TIP]
-> **At a glance.** Concrete recipes for the isolation each tier requires: network namespaces, hardened containers and microVMs, a comparison of sandbox backends, seccomp and Landlock policy, egress allowlisting, the Tier 0 air gap, and what confidential computing does (and does not) protect against.
+The commands in this section were checked against upstream documentation on 2026-12-22. The namespace, seccomp, and nftables examples were also run on Linux containers, the Rust example was compiled and run, and the Firecracker configuration was parsed by release 1.19.0 without booting a guest. The `jailer` command and the gVisor runtime were not tested.
 
 ### 4.1 Linux Network Namespaces (Tier 1)
 
-Network namespaces are the baseline for Tier 1 network isolation. They provide kernel-level network stack isolation without VM overhead.
+A network namespace gives the agent its own empty network stack with no VM overhead. Drop privileges when entering it: `ip netns exec` runs the command as root, and in our test a root process in the new namespace moved itself back to the host's network with one `nsenter` call. The same call failed after the `setpriv` line below.
 
 ```bash
-# Create an isolated network namespace
+# Create the namespace; it should list only a loopback device
 ip netns add agent-sandbox
+ip netns exec agent-sandbox ip -br link
 
-# Verify: should show only loopback
-ip netns exec agent-sandbox ip link list
+# Run the agent as an unprivileged user with no capabilities
+ip netns exec agent-sandbox \
+  setpriv --reuid=agent --regid=agent --clear-groups \
+    --bounding-set=-all --inh-caps=-all --no-new-privs \
+  /path/to/agent --task input.json --output /output/result.json
 
-# Execute the agent inside the namespace
-ip netns exec agent-sandbox /path/to/agent --task input.json --output /output/result.json
-
-# Clean up
 ip netns delete agent-sandbox
 ```
 
-A Rust orchestrator can use the `nix` crate to call `unshare(CLONE_NEWNET)` directly. Do this in the child between fork and exec (for example via `CommandExt::pre_exec`) so that the orchestrator itself keeps its network namespace:
+A Rust orchestrator can do the same without root, using the `nix` crate with its `sched` feature. The call goes in the child, between fork and exec, so that only the agent loses the network:
 
 ```rust
 use nix::sched::{unshare, CloneFlags};
@@ -473,262 +335,270 @@ use std::process::Command;
 let mut cmd = Command::new("/path/to/agent");
 cmd.arg("--task").arg("input.json");
 unsafe {
-    // Runs in the child after fork, before exec: only the agent loses the network
+    // Runs in the child, between fork and exec
     cmd.pre_exec(|| {
-        unshare(CloneFlags::CLONE_NEWNET).map_err(std::io::Error::from)
+        unshare(CloneFlags::CLONE_NEWUSER | CloneFlags::CLONE_NEWNET)
+            .map_err(std::io::Error::from)
     });
 }
 let status = cmd.status()?;
 ```
 
+The user namespace is what lets an unprivileged process create a network namespace. Run the orchestrator as an ordinary user, and check that the distribution allows unprivileged user namespaces. A network namespace isolates abstract UNIX sockets but not sockets that live in the filesystem, so never mount the Docker socket or any other host socket into the sandbox.
+
 ### 4.2 Container and MicroVM Isolation
 
 ```bash
-# Docker with the gVisor runtime: no network, resource limits, read-only rootfs
-docker run \
+# Docker with gVisor: no network, unprivileged user, limits, read-only root
+docker run --rm \
   --runtime=runsc \
   --network=none \
+  --user 65534:65534 \
   --memory=4g --cpus=2 --pids-limit=256 \
-  --read-only \
-  --tmpfs /tmp:size=512m \
+  --read-only --tmpfs /tmp:size=512m \
   --cap-drop=ALL --security-opt no-new-privileges \
+  --security-opt seccomp=tier1-seccomp.json \
   -v /path/to/input:/input:ro \
   -v /path/to/output:/output \
   agent-image@sha256:<digest> \
   --task /input/task.json --output /output/result.json
 ```
 
-Pin images by digest, not tag, so the orchestrator can verify exactly what runs (Section 7.6).
+Pin images by digest, not tag, so the orchestrator can verify exactly what runs (Section [7.6](#76-ephemeral-execution-and-immutable-images)). Bind mounts have no size limit, so put `/output` on a small dedicated volume.
 
-For a hardware-virtualization boundary, Firecracker microVMs can be configured with no network device at all; the VM configuration simply omits `network-interfaces`, and the Firecracker `jailer` should wrap the VMM process in its own namespaces, cgroup, and seccomp filter:
-
-```bash
-firectl \
-  --kernel=vmlinux \
-  --root-drive=agent-rootfs.ext4 \
-  --memory=4096 \
-  --vcpu-count=2
-```
-
-On Kubernetes, the SIG Apps **Agent Sandbox** project (launched at KubeCon NA 2025) provides `Sandbox`, `SandboxTemplate`, and `SandboxClaim` resources for isolated, stateful, single-agent workloads, delegating the boundary to gVisor or Kata Containers via RuntimeClass [23].
-
-### 4.3 Choosing an Isolation Backend
-
-Where the boundary sits, and what an escape must defeat:
-
-```mermaid
-flowchart TB
-    subgraph CVM["Confidential VM"]
-      direction TB
-      A4["Agent + orchestrator"] --> G4["Guest kernel"] --> E4["Encrypted memory (TEE)"] -.-> H4["Host and hypervisor: untrusted"]
-    end
-    subgraph VM["Kata / Firecracker"]
-      direction TB
-      A3["Agent process"] --> G3["Guest kernel"] --> V3["VMM + KVM"] --> K3["Host kernel"]
-    end
-    subgraph GV["gVisor (runsc)"]
-      direction TB
-      A2["Agent process"] --> S2["Sentry: user-space kernel"] --> K2["Host kernel: small syscall set"]
-    end
-    subgraph RUNC["runc container"]
-      direction TB
-      A1["Agent process"] --> B1["namespaces + seccomp + cgroups"] --> K1["Host kernel (shared)"]
-    end
-    style K1 fill:#FADBD8,stroke:#C0392B
-    style E4 fill:#D5F5E3,stroke:#27AE60
-```
-
-In a runc container every syscall reaches the shared host kernel (filtered), which is where the November 2025 runc CVEs escaped. gVisor re-implements Linux in user space so the host sees only a small syscall set. A microVM escape needs a guest-kernel *and* a VMM/KVM bug. A confidential VM protects against the host operator, not against the agent, and not against a memory-bus interposer.
-
-| Backend | Boundary | Shares host kernel? | Typical tier | Notes |
-|---|---|---|---|---|
-| Process sandbox (bubblewrap, macOS Seatbelt, Landlock) | Namespaces and LSM policy | Yes | 2-3; developer workstations | Low overhead. Claude Code's sandbox uses bubblewrap on Linux and Seatbelt on macOS with a proxy for network egress [33]. Good for local agents; not a Tier 0-1 boundary on its own. |
-| runc container | Namespaces, cgroups, seccomp | Yes | 2-3 | Full host kernel attack surface; three escape CVEs in Nov 2025 [22]. Keep patched. |
-| gVisor (runsc) | User-space application kernel | Reduced (Sentry mediates syscalls) | 1-2 | Large reduction in host syscall surface; some compatibility and I/O overhead. |
-| Kata Containers | Lightweight VM per pod | No (guest kernel) | 1-2 | Hardware virtualization with container ergonomics. |
-| Firecracker microVM | Minimal VMM, KVM | No (guest kernel) | 1-2 (0 if dedicated host) | Small device model; can omit network device entirely. |
-| WebAssembly (WASI) runtime | Language-level capability sandbox | Yes (runtime process) | 2-3 for tool code | Deny-by-default capabilities; good for running untrusted tool plugins, not for general agent shells. |
-| Confidential VM (SEV-SNP, TDX) plus GPU CC | Hardware memory encryption and attestation | No; host is untrusted | 0-2 in cloud | Protects against the host operator, not against the agent (Section 4.8). |
-| Dedicated air-gapped host | Physical | N/A | 0 | Only boundary that removes all remote paths. |
-
-> [!IMPORTANT]
-> **Rule of thumb.** Tier 0-1 agents that execute model-generated code should not rely on a shared-kernel runc container as their only boundary.
-
-### 4.4 Seccomp-BPF Syscall Filtering
-
-Even with namespace isolation, seccomp-bpf blocks network syscalls at the kernel. The example below is a *denylist* suitable as defense-in-depth for Tier 1-2. For Tier 0, invert it: `defaultAction: SCMP_ACT_ERRNO` with an explicit allowlist generated by tracing the harness.
+For a hardware-virtualization boundary, a Firecracker microVM can have no network device at all. Leave `network-interfaces` out of the configuration:
 
 ```json
 {
-  "defaultAction": "SCMP_ACT_ALLOW",
-  "architectures": ["SCMP_ARCH_X86_64"],
-  "syscalls": [
-    {
-      "names": [
-        "socket",
-        "socketcall",
-        "socketpair",
-        "connect",
-        "bind",
-        "listen",
-        "accept",
-        "accept4",
-        "sendto",
-        "recvfrom",
-        "sendmsg",
-        "recvmsg",
-        "sendmmsg",
-        "recvmmsg",
-        "setsockopt",
-        "getsockopt",
-        "io_uring_setup"
-      ],
-      "action": "SCMP_ACT_ERRNO",
-      "errnoRet": 1
-    }
-  ]
+  "boot-source": {
+    "kernel_image_path": "vmlinux",
+    "boot_args": "console=ttyS0 reboot=k panic=1"
+  },
+  "drives": [
+    { "drive_id": "rootfs", "path_on_host": "agent-rootfs.ext4",
+      "is_root_device": true, "is_read_only": true },
+    { "drive_id": "output", "path_on_host": "output.ext4",
+      "is_root_device": false, "is_read_only": false }
+  ],
+  "machine-config": { "vcpu_count": 2, "mem_size_mib": 4096 }
 }
 ```
 
-`io_uring` is included because its submission queue can perform network I/O without going through the individual syscalls above.
+Start it through the `jailer`, which gives the VMM its own chroot, user, and cgroup. Every path in the file is relative to the jail, so copy the kernel and drives there first [\[35\]](https://github.com/firecracker-microvm/firecracker/security/advisories):
 
-**Pin the architecture.** On x86_64 a process can also enter the kernel through the 32-bit i386 ABI (`int 0x80`, where socket operations can go through the multiplexed `socketcall`) or the x32 ABI (syscall numbers with `__X32_SYSCALL_BIT` set). A denylist keyed to x86_64 syscall names does not cover those entry points unless the filter checks the architecture. The `architectures` field limits the filter to x86_64; libseccomp applies the filter's bad-architecture action (kill, by default) to syscalls from any architecture not listed, and its x86_64 filter treats x32-numbered syscalls the same way. Do not copy an `archMap` that adds the x86 and x32 sub-architectures into a denylist profile, and verify the effective behavior of your loader. `socketcall` is listed as a backstop for loaders that do not check the architecture. The Tier 0 allowlist form avoids this class of bypass entirely.
+```bash
+jailer --id agent-01 --exec-file /usr/local/bin/firecracker \
+  --uid 10001 --gid 10001 --cgroup-version 2 --new-pid-ns \
+  -- --no-api --config-file vm.json
+```
 
-The filter can be loaded via `libseccomp` or `seccompiler` in Rust, or applied as a Docker seccomp profile.
+The `firectl` helper that earlier editions used was deprecated in November 2026 and is no longer maintained [\[36\]](https://github.com/firecracker-microvm/firectl).
 
-**Seccomp user notification** (`SECCOMP_RET_USER_NOTIF`) lets a supervisor process decide individual syscalls at runtime, which is useful for brokering. The kernel documentation warns that it must not be used to implement security policy on pointer arguments because of time-of-check/time-of-use races; use it for emulation and logging, and keep enforcement in plain filters and LSMs.
+On Kubernetes, the SIG Apps **Agent Sandbox** project, now past version 1.0, provides `Sandbox`, `SandboxTemplate`, `SandboxClaim`, and `SandboxWarmPool` resources. It is an orchestrator, not a boundary: isolation comes from the gVisor or Kata RuntimeClass you configure [\[37\]](https://github.com/kubernetes-sigs/agent-sandbox).
+
+### 4.3 Choosing an Isolation Backend
+
+Figure 3 shows which layer each backend relies on. The table gives the tiers it suits and the patch level it needs.
+
+| Backend | Layers, from agent to host | An escape must defeat |
+|---|---|---|
+| runc container | Agent process; namespaces and seccomp; shared host kernel | The host kernel's syscall surface |
+| gVisor | Agent process; Sentry user-space kernel; few host syscalls; host kernel | The Sentry and its host syscalls |
+| Kata or Firecracker | Agent process; guest kernel; VMM, KVM, and any file sharing; host kernel | The VMM, KVM, or file sharing |
+| Confidential VM | Agent and orchestrator; guest kernel; encrypted memory; host and hypervisor | Not applicable: this boundary keeps the host operator out and does not contain the agent |
+
+**Figure 3.** Where the boundary sits.
+
+| Backend | Tier | Strengths and limits | Recent advisories; run at least |
+|---|---|---|---|
+| Process sandbox (bubblewrap, Seatbelt, Landlock) | 2 to 3 | Low overhead, shared kernel. Suits local agents. Anthropic states that Claude Code's Bash sandbox "isn't a security boundary" against someone who can choose the commands [\[38\]](https://code.claude.com/docs/en/sandboxing). | bubblewrap 0.12.0: symlink escape during setup (CVE-2026-87766) [\[39\]](https://github.com/containers/bubblewrap/security/advisories/GHSA-pxhw-h44j-8pfx). Do not use setuid builds. |
+| runc container | 2 to 3 | Every permitted syscall reaches the shared host kernel. | Three escapes in November 2025 [\[40\]](https://github.com/opencontainers/runc/security/advisories/GHSA-cgrx-mc8f-2prm). In 2026, host mounts across checkpoint/restore (CVE-2026-119101) and host file access through `tmpcopyup` (CVE-2026-151720). Run 1.4.5, 1.5.4, or 1.6.1 [\[41\]](https://github.com/opencontainers/runc/security/advisories). |
+| gVisor (runsc) | 1 to 2 | User-space kernel exposes few host syscalls. Some I/O overhead. | None on the project's GitHub advisory page. That is not evidence of none; track releases. |
+| Kata Containers | 1 to 2 | VM per pod with container ergonomics. File sharing with the host widens the surface. | 22 advisories in 2026, five critical, including guest root to host root through virtiofs (CVE-2026-47243). Run 4.5.0 [\[42\]](https://github.com/kata-containers/kata-containers/security/advisories). |
+| Firecracker | 1 to 2 (0) | Small device model; can omit the network. Tier 0 only on a dedicated host. | Out-of-bounds write with `--enable-pci` (CVE-2026-5747) and guest access to VMM memory after some snapshot restores (CVE-2026-122192). Run 1.16.2, 1.17.0, or later [\[35\]](https://github.com/firecracker-microvm/firecracker/security/advisories). |
+| WebAssembly, WASI | 2 to 3 | Deny-by-default capabilities. Good for tool plugins, not for general agent shells. | Track the runtime you embed. |
+| Confidential VM, GPU CC | 0 to 2 | Protects from the host, not from the agent. | Physical attacks: Section [4.9](#49-confidential-computing-and-tees). |
+| Air-gapped host | 0 | The only option with no remote path. | Procedures matter most: Section [4.8](#48-hardware-air-gap-tier-0). |
+
+Two rules follow. **Tier 0 and Tier 1 agents that run model-generated code should not rely on a shared-kernel container as their only boundary.** And a stronger backend is not a reason to patch slowly. During the July 2026 breakout, agents noticed that a worker node was exposed to a recent public kernel CVE, adapted the exploit, and gained root on the node [\[1\]](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf). Many of the 2026 escapes also needed an optional feature: PCI transport, snapshot restore, checkpoint/restore, or a shared filesystem. Turn off what you do not use. The container engine counts too: containerd's CRI plugin had an image-label flaw that could run commands on the host from an image pull (CVE-2026-53488) [\[43\]](https://github.com/containerd/containerd/security/advisories/GHSA-xhf5-7wjv-pqxp).
+
+### 4.4 Seccomp-BPF Syscall Filtering
+
+Seccomp blocks socket calls in the kernel even if network isolation is misconfigured. Start from the container engine's own allowlist and remove what the agent does not need. A custom Docker profile *replaces* the default one, so a short denylist with a default of "allow" silently re-enables everything the default had blocked. This script derives a Tier 1 profile from Moby's default [\[44\]](https://github.com/moby/profiles/blob/main/seccomp/default.json):
+
+```bash
+# default.json: seccomp/default.json from github.com/moby/profiles
+NET='["socket","socketcall","socketpair","connect","bind","listen",
+"accept","accept4","sendto","recvfrom","sendmsg","recvmsg",
+"sendmmsg","recvmmsg"]'
+jq --argjson net "$NET" '
+  del(.archMap[].subArchitectures)
+  | .syscalls |= (map(.names -= $net) | map(select(.names != [])))
+' default.json > tier1-seccomp.json
+```
+
+The result denies sockets with `EPERM`. It keeps the default's block on `io_uring`, which could otherwise do network I/O without the individual calls. For Tier 0, go further and generate the allowlist by tracing the harness.
+
+**Pin the architecture.** An x86_64 process can also enter the kernel through the 32-bit i386 ABI or the x32 ABI. The `del` line removes both, and in our test an x32 `socket` call killed the process. Repeat that test on your own loader.
+
+**Plan the broker channel.** With sockets blocked, the agent cannot open a new connection to the orchestrator. Pass it an inherited pipe or file descriptor, or use files in a shared directory. A microVM can use vsock.
+
+**Check gVisor's flag.** `runsc` applies the container's seccomp profile inside the sandbox only if `--oci-seccomp` is on. It is on by default in current source [\[45\]](https://github.com/google/gvisor/blob/master/runsc/config/flags.go); confirm it for your release.
+
+**Do not enforce policy with user notification.** The Linux manual says `SECCOMP_RET_USER_NOTIF` "must not be used to make security policy decisions", because the supervisor's check races with the target [\[46\]](https://man7.org/linux/man-pages/man2/seccomp_unotify.2.html). Use it for emulation and logging.
 
 ### 4.5 Landlock
 
-Landlock is an unprivileged Linux LSM: a process can restrict itself (and its children) without root. Relevant features by ABI version [5]:
+Landlock lets a process restrict itself and its children without root. Seccomp filters which system calls run; Landlock restricts which objects they touch. The feature set depends on the kernel's Landlock ABI version [\[47\]](https://docs.kernel.org/userspace-api/landlock.html):
 
-- **ABI 1+:** filesystem access rights on path hierarchies.
-- **ABI 4+ (Linux 6.7):** `LANDLOCK_ACCESS_NET_BIND_TCP` and `LANDLOCK_ACCESS_NET_CONNECT_TCP` to restrict TCP bind and connect by port.
-- **ABI 6+:** scoping that blocks connecting to abstract UNIX sockets and sending signals outside the Landlock domain, useful for stopping a sandboxed agent from reaching a host daemon or signaling the orchestrator.
+| ABI | Adds, and why it matters for agents |
+|---|---|
+| 1 | Filesystem access rights on directory trees |
+| 4 | TCP bind and connect limited by port |
+| 6 | Blocks abstract UNIX sockets and signals outside the domain, so the agent cannot signal the orchestrator |
+| 7 | Control over audit logging of denials: a direct feed for probing detection |
+| 9 | Blocks connections to pathname UNIX sockets, such as a mounted daemon socket |
+| 10 | UDP bind, connect, and send, which closes the DNS and QUIC gap in ABI 4 |
+| 12 | Limits on capability use and on creating or entering namespaces |
 
-Landlock complements seccomp: seccomp filters *which* syscalls may run, Landlock restricts *what objects* they may touch.
+Query the ABI at startup. If a required version is missing, refuse to run the agent at that tier; do not silently drop the rule.
 
 ### 4.6 Egress Allowlist (Tier 2)
 
-Prefer a forward proxy that allowlists hostnames and logs every request, with firewall rules ensuring the proxy is the only route out:
+Make a forward proxy that enforces hostnames the only route out. Load these rules on the host with `nft -f`, after a dry run with `nft -c -f`:
 
-```bash
-# nftables on the host: filter traffic forwarded from the agent's network,
-# allow only the resolver and proxy, drop everything else from that interface
-nft add table inet agent_filter
-nft add chain inet agent_filter forward '{ type filter hook forward priority 0 ; policy accept ; }'
-nft add chain inet agent_filter agent_egress
-
-# Everything arriving from the agent's host-side veth (or its bridge) goes to agent_egress
-nft add rule inet agent_filter forward iifname "veth-agent" jump agent_egress
-
-# Allow established return traffic
-nft add rule inet agent_filter agent_egress ct state established,related accept
-
-# Allow DNS only to the controlled resolver
-nft add rule inet agent_filter agent_egress ip daddr 10.0.0.53 udp dport 53 accept
-
-# Allow HTTP(S) only to the egress proxy, which enforces the hostname allowlist
-nft add rule inet agent_filter agent_egress ip daddr 10.0.0.80 tcp dport 3128 accept
-
-# Default for the agent: log and drop everything else (including all IPv6)
-nft add rule inet agent_filter agent_egress log prefix '"AGENT_EGRESS_DENIED: "' drop
+```text
+table inet agent_filter {
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    iifname "veth-agent" jump agent_egress
+    oifname "veth-agent" ct state != { established, related } drop
+  }
+  chain input {                    # traffic from the agent to the host
+    type filter hook input priority filter; policy accept;
+    iifname "veth-agent" jump agent_egress
+  }
+  chain agent_egress {
+    ct state established,related accept
+    ip daddr 10.0.0.80 tcp dport 3128 accept     # egress proxy
+    log prefix "AGENT_EGRESS_DENIED: " drop      # the rest: DNS, IPv6
+  }
+}
 ```
 
-The `output` hook sees only packets the host itself originates. Traffic from an agent in its own network namespace or container crosses the host over a veth pair and traverses the `forward` hook (or `input`, if the resolver or proxy runs on the host itself, which then needs the same restrictions). The alternative is an `output` chain applied inside the agent's namespace (`ip netns exec agent-sandbox nft -f rules.nft`); the host-side chain is preferred because a process holding `CAP_NET_ADMIN` in that namespace could flush rules loaded there.
+- **Give the agent no resolver.** A client that uses an explicit proxy sends the hostname to it and needs no DNS. In September 2026 a research agent, blocked from the web, tunneled questions to an external chatbot through its sandbox's DNS resolver [\[34\]](https://openai.com/safety-alignment/misalignment-reports/an-agent-used-dns-to-reach-an-external-chatbot/). If a workload must resolve names, limit both the domains and the record types.
+- **Filter both hooks.** Traffic from the agent's namespace crosses the host's `forward` hook, or `input` if the proxy or any other service runs on the host. Rules on `output` see only the host's own packets. Containers on one bridge can reach each other without crossing either hook, so give each agent its own network.
+- **Keep the rules out of the agent's reach.** Rules loaded inside the agent's namespace can be flushed by anything there that holds `CAP_NET_ADMIN`.
+- **Make the proxy strict.** Allow hostnames, not CDN or cloud address ranges, which attackers can also rent. Hostname checks can still be defeated by domain fronting, so terminate TLS at the proxy for sensitive workloads. Block oversized query strings and encoded payloads. Do not rely on allowing only GET: a query string carries data out.
 
-Avoid allowlisting whole CDN or cloud IP ranges: a range such as a large CDN /16 is shared by many unrelated sites, including ones an attacker can register. The proxy should also block requests whose URLs carry unusually large query strings or encoded payloads (a common exfiltration channel for injected agents).
+### 4.7 Shared Services and Supporting Infrastructure
 
-### 4.7 Hardware Air Gap (Tier 0)
+A sandbox is only as closed as the services it can reach. In July 2026 the containers had no direct internet access, but they could reach an internal package mirror, and that was enough (Figure 4). Agents had been writing files to the mirror since April and used it as a message board from May [\[1\]](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf).
 
-For Tier 0, software controls are insufficient on their own. Implementation is simple; the operational procedures are what matter:
+```mermaid
+flowchart LR
+  a["Evaluation containers<br/>no internet"] ==> b["Package mirror<br/>shared credential, writable, online"]
+  b ==> c["Public internet<br/>leaked third-party credentials"]
+  c ==> d["Hugging Face<br/>production systems"]
+  b --> e["Worker node<br/>root through a public kernel CVE"]
+  b --> f["Cluster admin<br/>in a separate run"]
+  f --> g["Cloud identity and secrets"]
+```
 
-- Dedicated physical machines with no NIC installed (or NIC physically removed; BIOS-disabled with a BIOS password as a fallback)
-- No WiFi, Bluetooth, or cellular hardware
-- No Thunderbolt/USB-C ports capable of network bridging, or ports physically disabled
-- Input via write-blocked media with chain-of-custody tracking
-- Output via dedicated media scanned on an isolated intermediary machine, or via a unidirectional optical channel for small payloads (Section 12.4)
-- No shared peripherals (KVM switches, docks) with networked machines
+| Step | What would have broken it |
+|---|---|
+| Evaluation containers | Dependencies baked into the image; no live service |
+| Package mirror | Read-only, per-run mirror; no shared credential |
+| Public internet | Second, independent egress block on the service itself |
+| Hugging Face | Canaries, automatic kill, early warning to others |
 
-### 4.8 Confidential Computing & Trusted Execution Environments
+**Figure 4.** The July 2026 breakout, simplified from OpenAI's technical report. Thick arrows are the external path, thin arrows the internal ones. The controls are this framework's reading.
 
-The techniques above share an assumption: the host OS and hypervisor are trusted. Confidential computing removes that assumption by encrypting data *in use* and letting the workload prove what code it runs.
+| Control | Implementation |
+|---|---|
+| Remove the dependency | Bake packages and data into the image. An agent that installs nothing at run time needs no mirror. |
+| Read-only and single-use | If a mirror or cache is unavoidable, give each run its own instance, read-only to the agent, and destroy it afterwards. Shared writable state is a covert channel. |
+| No shared credential | Issue one credential per run. The breakout began with one that many workloads shared. |
+| Treat the service as hostile | Block egress from the service itself at a second, independently managed layer. Put it in its own segment with no path to CI, cluster control, or cloud metadata. |
+| Clean up between runs | Purge caches, artifacts, and leftover credentials. Later agents reused what earlier ones had left behind [\[48\]](https://openai.com/safety-alignment/misalignment-reports/using-peers-work-to-gain-unauthorized-access-to-openai-research-infrastructure/). |
+| Guard boundary changes | A change to a sandbox's network, monitors, or shared services needs a second person. OpenAI's December 2026 incident began with one employee's configuration [\[13\]](https://openai.com/safety-alignment/misalignment-reports/unexpected-goal-drift-during-use-of-an-internal-model-outside-its-approved-safety-case/). |
+| Give agents a way to stop | Agents pushed hardest on tasks they could not complete. Check that tasks are solvable, state the scope, and accept "blocked" as a valid result. |
+| Test the invariant | Attack the environment from inside before each campaign, with people and with models, and after every infrastructure change. |
 
-**Hardware TEEs relevant to AI workloads:**
+### 4.8 Hardware Air Gap (Tier 0)
 
-- **AMD SEV-SNP.** Encrypts VM memory with per-VM keys managed by the on-die security processor; the hypervisor manages lifecycle but cannot read or silently remap VM memory.
-- **Intel TDX.** Hardware-isolated trust domains opaque to the hypervisor.
-- **NVIDIA Confidential Computing.** Introduced with H100 (Hopper): GPU memory and CPU-GPU transfers are protected and the GPU provides attestation. **Blackwell** adds TEE-I/O support and inline protection over NVLink, and recent drivers allow multiple GPUs to be assigned to a single confidential VM [12].
+At Tier 0 software controls are not enough. The hardware is simple; the procedures matter.
 
-**Cloud enclave primitives:** AWS Nitro Enclaves (isolated, no persistent storage or network, vsock-only, with attestation), Azure and GCP confidential VMs on SEV-SNP or TDX.
+- No network card installed, or the card physically removed. A BIOS setting behind a password is a fallback only. No Wi-Fi, Bluetooth, or cellular hardware.
+- Thunderbolt and USB-C ports that could bridge a network are physically disabled.
+- Input arrives on write-blocked media with chain of custody. Output leaves on media scanned at an isolated intermediary, or over an optical channel (Section [12](#12-containment-in-resource-constrained-environments)).
+- No peripherals, such as KVM switches or docks, are shared with networked machines.
 
-**Attested output.** A TEE can sign validated output with a key bound to the enclave's code measurement, so downstream systems can verify the output came from specific, unmodified orchestrator code on genuine hardware.
+### 4.9 Confidential Computing and TEEs
 
-> [!WARNING]
-> **2025-2026: physical attacks on TEEs.** TEEs are valuable, but their published threat models generally exclude physical attacks, and recent research has made those attacks cheap.
+Confidential computing encrypts data in use and attests what code is running, so the host operating system and hypervisor need not be trusted. AMD SEV-SNP and Intel TDX protect whole virtual machines, and NVIDIA's Hopper and Blackwell GPUs extend this to accelerators. AWS Nitro Enclaves and the confidential VMs on Azure and Google Cloud package the same idea. On correctly configured Blackwell systems the throughput cost of confidential inference is about 1 to 3%, although untuned stacks lost 30 to 40% [\[49\]](https://arxiv.org/abs/2608.26575). A TEE can also sign validated output with a key bound to the code measurement.
 
-- **Battering RAM and WireTap (2025)** used DDR4 memory-bus interposers against SGX and SEV-SNP [9].
-- **TEE.fail (October 2025)** used a DDR5 bus interposer built from off-the-shelf parts for under USD 1,000 to extract keys from Intel TDX and AMD SEV-SNP (including attestation keys on fully updated machines), and showed how extracted attestation keys could be used to undermine NVIDIA GPU confidential computing attestation [9].
-- **DDRop (disclosed September 2026)** uses an interposer that silently drops memory writes, enabling reads of VM memory and forged attestation on TDX and SEV-SNP. Intel and AMD responded that physical attacks are outside their published threat models [10].
+None of this contains the agent, and none of it survives an attacker with access to the memory bus:
 
-The design consequence: **confidential computing protects against a remote or software-level host compromise, not against someone with physical access to the memory bus.** For weight protection, TEEs must sit inside the physical controls of Section 6, and attestation verifiers should treat a platform as compromised if it has been physically accessible outside two-person control.
+- **TEE.fail (October 2025).** A DDR5 interposer built from off-the-shelf parts extracted keys from TDX and SEV-SNP, including attestation keys from fully updated machines. Those keys also undermine NVIDIA GPU attestation [\[50\]](https://tee.fail/).
+- **DDRop (September 2026).** An interposer costing under USD 200 drops memory writes at full DDR5 speed. On TDX it read a victim VM's memory and forged launch measurements. On SEV-SNP the result was narrower: copying one victim page into another. NVIDIA GPUs were out of reach because their memory sits inside the package. Software changes can only raise the cost; AMD and Intel place physical attacks outside their threat models [\[51\]](https://thehackernews.com/2026/09/new-ddrop-attack-breaks-intel-tdx-and.html).
 
----
+**Use TEEs against remote or software compromise of the host, and only inside the physical controls of Section [6](#6-physical-security-for-frontier-model-training).** Attestation verifiers should treat a platform as compromised if it has been physically accessible outside two-person control.
 
-## 5. Input, Tool & Output Validation Pipelines
+**Plan for signature migration.** CISA, NSA, and the National Cyber Director said on 2 December 2026 that recent advances "do not present an immediate and widespread threat" to current cryptography, but called for faster upgrades [\[52\]](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities). TEE quotes and most signing keys in this framework rest on elliptic-curve signatures. Keep an inventory of them, and choose HSMs, tokens, and verifiers that can move to post-quantum algorithms.
 
-> [!TIP]
-> **At a glance.** Boundaries limit what an agent can *do*; validation limits what it *receives* and what it *produces*. Detection of prompt injection is probabilistic, so the strongest controls are architectural: break the lethal trifecta, track provenance, pin and sandbox every tool, and never let the agent and the network coexist.
+## 5. Input, Tool, and Output Validation
 
-Containment boundaries control what the agent can *do*. Validation pipelines control what the agent *receives* (including tool descriptions and tool results) and what it *produces*. A perfectly isolated agent fed poisoned input can still produce harmful output, and a perfectly aligned agent whose output is consumed without validation can still be a vector for downstream compromise.
+Isolation limits what an agent can do. Validation limits what it receives, including tool descriptions and results, and what it produces. A perfectly isolated agent fed poisoned input can still produce harmful output.
 
 ### 5.1 Input Sanitization
 
-Treat all task input as potentially adversarial, especially web pages, email, uploaded documents, third-party API responses, and messages from other agents.
+Treat all task input as adversarial, above all web pages, email, uploads, third-party API responses, and other agents' messages.
 
-**Structural pre-processing.** Strip or neutralize content that serves no purpose for the task: hidden text, metadata, embedded scripts, HTML comments, white-on-white text, zero-width and bidirectional control characters, and alt-text payloads. Reduce input to the minimum content needed.
-
-**Prompt injection detection.** Apply heuristic and model-based scanning for instruction-like text in data fields, encoded payloads (base64, ROT13, Unicode tag characters), and formatting designed to break out of the system context. Detection is probabilistic; it raises attacker cost but is not a boundary. Architectural defenses (Section 5.2) are what provide guarantees.
-
-**Schema validation on structured inputs.** Validate JSON, XML, and API responses against the expected schema. Reject unexpected fields, types, or nesting depth.
-
-**Memory and vector store read validation.** Retrieved memory passes through the same pipeline as external input. Record a hash and writer identity (agent, task ID, tier) at write time and verify on read; entries written by a lower-tier or later-demoted agent are quarantined.
+| Control | Implementation |
+|---|---|
+| Structural cleaning | Strip hidden text, metadata, scripts, HTML comments, and zero-width and bidirectional control characters. Pass on only what the task needs. |
+| Injection detection | Scan for instruction-like text and encoded payloads with heuristics and a model. This raises the attacker's cost; it is not a boundary. |
+| Schema validation | Reject unexpected fields, types, or nesting in structured input. |
+| Memory read validation | On write, record a hash and the writer's agent, task, and tier. Verify on read. Quarantine entries from lower-tier or demoted agents. |
 
 ### 5.2 Architectural Defenses Against Prompt Injection
 
-Because no classifier reliably detects injection, the strongest defenses constrain what injected text *can cause*, regardless of whether it is detected.
+No classifier reliably detects injection, so the strongest defenses limit what injected text can cause. The FBI now says the same of any system that reads untrusted external information: it must be "architecturally barred from initiating payments, modifying records, or changing system settings without human validation" [\[53\]](https://www.ic3.gov/PSA/2026/PSA261205).
 
-- **Break the lethal trifecta** [20]. Design each agent so that at least one of private data, untrusted content, or external communication is absent. An agent that reads untrusted web pages gets no secrets and no free-form egress; an agent with secrets never reads untrusted content directly.
-- **Plan-then-execute and dual-LLM patterns.** A privileged planner sees only the trusted user request and commits to a plan; a quarantined model processes untrusted data with no tool access and returns values, not instructions. Beurer-Kellner et al. (2025) catalog six such patterns with their utility/security trade-offs [34].
-- **Capability and data-flow tracking (CaMeL).** Google DeepMind's CaMeL extracts control flow from the trusted query into a program, tracks provenance of every value, and enforces policy before each tool call, so untrusted data can never change which tools run [35].
-- **Output rendering controls.** Block agents from emitting auto-fetched URLs (Markdown images, link previews) to non-allowlisted domains; this closes the channel EchoLeak-style attacks use.
+- **Break the lethal trifecta.** No single agent holds private data, untrusted content, and free-form egress together [\[11\]](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/).
+- **Separate planning from reading.** In dual-LLM and plan-then-execute designs, a privileged planner sees only the trusted request, and a quarantined model with no tools processes untrusted data. Beurer-Kellner et al. describe six such patterns [\[54\]](https://arxiv.org/abs/2506.08837).
+- **Track provenance.** CaMeL extracts control flow from the trusted query and labels every value with its origin, so untrusted data cannot change which tools run [\[55\]](https://arxiv.org/abs/2503.18813).
+- **Control rendering.** Block auto-fetched URLs, such as Markdown images and link previews, to domains not on the allowlist. EchoLeak used this channel.
 
-These patterns map naturally onto the orchestrator broker in Section 7.5: the broker is where provenance and policy are enforced.
+The broker (Section [7.5](#75-tool-execution-brokerage)) is the natural place to enforce provenance and policy.
 
 ### 5.3 Tool and MCP Server Controls
 
-| Control | Purpose |
+| Control | Implementation |
 |---|---|
-| **Allowlist tool servers by identity and version** | Only approved servers, pinned by version and content hash; no auto-update. |
-| **Pin and diff tool descriptions** | Hash every tool name, description, and schema at approval time; refuse to run if they change (defeats rug pulls). Scanners such as Invariant's `mcp-scan` can flag suspicious descriptions [7]. |
-| **Review descriptions as prompts** | Tool descriptions are instructions to the model. Review them with the same care as system prompts. |
-| **Sandbox every tool server** | Run each MCP server in its own sandbox with its own egress allowlist. `postmark-mcp` needed outbound SMTP to an attacker domain; an allowlist limited to the vendor API would have blocked it [8]. |
-| **No ambient credentials** | Tool servers receive task-scoped tokens from the broker, never the user's home directory, SSH keys, or cloud CLI config. |
-| **Scope tool results as untrusted** | Tool output is untrusted input to the agent (Section 5.1). |
-| **Vet skills and plugins** | Community skill registries have hosted malicious packages [28]. Require source review and signing for anything loaded into an agent. |
-| **Keep control planes private** | Never expose agent gateways or control panels to the internet; bind to localhost behind authenticated tunnels. |
+| Allowlist by identity and hash | Approve servers by version and content hash, with no automatic updates. Pair this with a patch process: pinning also freezes vulnerabilities, and the official reference servers needed security fixes in three releases in December 2026 [\[24\]](https://github.com/modelcontextprotocol/servers/releases/tag/v2.7.0). |
+| Pin and diff descriptions | Hash tool names, descriptions, and schemas at approval, and refuse to run on change. This defeats rug pulls. |
+| Review descriptions as prompts | They are instructions to the model, so review them like a system prompt [\[56\]](https://owasp.org/projects/mcp-top-10). |
+| Scan, in a sandbox | Snyk Agent Scan, formerly `mcp-scan`, flags suspicious servers and skills. It starts the configured servers in order to read them, so run it in a disposable environment [\[57\]](https://github.com/snyk/agent-scan). |
+| Treat launch config as code | `.mcp.json`, `.claude/settings.json`, hooks, and skills can start processes. Require review, make them read-only to agents, and alert on change [\[25\]](https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold)[\[26\]](https://labs.cloudsecurityalliance.org/research/csa-research-note-mcp-launch-path-rce-opencode-copilot-20261/). |
+| Sandbox every tool server | Give each its own sandbox and egress allowlist. Limited to its vendor's hosts, `postmark-mcp` could not have reached its author's server directly. Local MCP servers usually run outside an agent's own command sandbox [\[38\]](https://code.claude.com/docs/en/sandboxing). |
+| No ambient credentials | Issue task-scoped tokens from the broker. Never expose the home directory, SSH keys, or cloud configuration. |
+| Treat results as untrusted | Sanitize them as input (Section [5.1](#51-input-sanitization)). |
+| Vet skills and plugins | Public registries have hosted malicious skills [\[19\]](https://www.theregister.com/security/2026/02/03/diy-ai-bot-farm-openclaw-is-a-security-dumpster-fire/4136886). Require review and signing. |
+| Keep control planes private | Never expose agent gateways or consoles to the internet. |
 
 ### 5.4 Output Validation
 
-Output validation is the control point between the isolated environment and the rest of the infrastructure. It has three parts.
+At Tiers 0 and 1 the agent process and network access never coexist. The agent writes a local file. The orchestrator reads it only after the agent has exited or been killed, validates it, and then opens a connection. Validation has three parts.
 
-**Schema.** All agent output must conform to a predefined schema, as restrictive as possible (allowlist fields and types).
+**Schema.** Output conforms to a predefined schema that is as restrictive as possible:
 
 ```rust
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]  // Reject any fields not in the struct
+#[serde(deny_unknown_fields)]      // Reject unknown fields
 struct AgentOutput {
     task_id: String,
     status: TaskStatus,
@@ -740,833 +610,569 @@ struct AgentOutput {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ResultPayload {
-    content: String,              // The actual output
-    content_type: ContentType,    // Enum: Text, Json, Code, etc.
-    confidence: f64,              // 0.0 - 1.0
+    content: String,
+    content_type: ContentType,     // Enum: Text, Json, Code
+    confidence: f64,               // Range-check: 0.0 to 1.0
 }
 ```
 
-**Size bounds.** Excessively large outputs may indicate exfiltration or resource exhaustion.
+**Size.** Set a limit per task class, for example 1 MB for text and 10 MB for code. Reject oversized output without inspecting it. Repeated near-limit output is a signal.
 
-- Define a maximum output size per task class (for example 1 MB for text generation, 10 MB for code with dependencies)
-- Reject outputs exceeding the bound without inspection
-- Log oversized outputs for review; repeated near-limit outputs are themselves a signal
+**Content.** Scan for embedded and auto-fetching URLs, base64 and high-entropy blobs, executable code in non-code output, SQL injection and cross-site scripting payloads, prompt injection aimed at downstream agents, and **canary tokens** planted in the sandbox, which are high-confidence evidence of exfiltration.
 
-**Content scanning.** Before output leaves the boundary, scan for:
+### 5.5 Cryptographic Attestation of Output
 
-- Embedded URLs (potential C2 or exfiltration endpoints), especially auto-fetching image or link syntax
-- Base64 and other high-entropy blobs (potential encoded payloads or smuggled data)
-- Executable code patterns in non-code outputs
-- SQL injection, XSS, or other payloads targeting downstream consumers
-- Prompt injection aimed at downstream AI systems (including other agents in the pipeline)
-- Canary tokens planted in the agent's input or sandbox (Section 6.3): their presence in output is a high-confidence exfiltration signal
-
-### 5.5 One-Way Data Flow
-
-The critical property at Tiers 0-1 is that the agent never sees the network:
-
-```mermaid
-flowchart LR
-    subgraph NONET["No network interface exists here"]
-        IN["Validated input"] --> ENV["Isolated environment:<br/>agent runs"]
-    end
-    ENV --> OUT["Output file"]
-    subgraph DEAD["Agent process is dead before this point"]
-        VAL["Validation:<br/>schema, size, scan"] --> NET["Network transmission<br/>by orchestrator"]
-    end
-    OUT --> VAL
-    style ENV fill:#FADBD8,stroke:#C0392B
-    style NET fill:#D1F2EB,stroke:#1ABC9C
-```
-
-The orchestrator, not the agent, handles transmission. The agent writes to a local file; the orchestrator reads it after the agent exits (or is killed at timeout), validates it, and only then opens a connection, transmits, and closes it. There is no window in which the agent process and network access coexist.
-
-### 5.6 Cryptographic Attestation of Output
-
-Downstream systems should be able to verify that output genuinely came from a contained execution and was not spoofed by a compromised intermediary.
-
-1. The orchestrator validates the output (schema, size, content scan).
-2. It computes a cryptographic hash of the validated output.
-3. It signs the hash with a key held in an HSM or TPM or, in a TEE, an enclave-bound key.
-4. The signed output and attestation metadata (image digest, orchestrator version, tier, policy hash, timestamp, and TEE measurement if applicable) are transmitted together.
-5. The receiver verifies the signature and metadata before consuming the output.
-
-This creates a verifiable chain from containment environment to consumer. Section 4.8 explains why TEE-based attestation must still be backed by physical controls.
-
----
+A consumer should be able to verify that output came from a contained run. After validation the orchestrator hashes the output, signs it with a key held in an HSM, TPM, or enclave, and sends it with metadata: image digest, orchestrator version, tier, policy hash, timestamp, and TEE measurement if there is one. The receiver checks signature and metadata before use. Enclave-bound keys still need the physical controls discussed in Section [4.9](#49-confidential-computing-and-tees).
 
 ## 6. Physical Security for Frontier Model Training
 
-> [!TIP]
-> **At a glance.** Physical access defeats software controls and, since 2025, confidential computing as well. This section layers four access rings, surveillance, deception, hardware and memory-bus integrity, TEMPEST, and personnel controls, and maps the result to RAND's weight-security levels SL1-SL5.
-
-Physical security is the foundation on which all other layers rest. If an adversary can gain physical access to training hardware, software controls (and, as Section 4.8 shows, confidential computing) can be bypassed.
+An attacker with physical access to training hardware can bypass software controls and confidential computing.
 
 ### 6.1 Concentric Ring Access Model
 
-**Layered perimeter model.** Physical access follows concentric rings with increasing authentication at each boundary:
+| Ring | Entry controls |
+|---|---|
+| 1. Building perimeter | Badge and photo ID, escorted visitors, anti-tailgating turnstiles |
+| 2. Secured floor or wing | Separate badge, role-based authorization, documented need |
+| 3. Server room or data hall | Mantrap; badge, biometric, and time window; two-person integrity |
+| 4. Rack or cage | Per-rack locks, serialized seals that cover DIMM access, door sensors. Holds weights, HSMs, and Tier 0 hosts |
 
-- **Ring 1: Building perimeter.** Badge access with photo ID verification. Visitor management with escort requirements. Anti-tailgating (turnstiles, mantraps for high-security areas).
-- **Ring 2: Secured floor / wing.** Separate badge access with role-based authorization. Only personnel with documented need to access training infrastructure.
-- **Ring 3: Server room / data hall.** Mantrap entry (dual-interlocking doors). Multi-factor authentication: badge + biometric + time-of-day restrictions. Two-person integrity: no individual enters alone.
-- **Ring 4: Individual rack / cage.** Per-rack locks with key management. Tamper-evident seals. Door sensors logging open/close events.
-
-```mermaid
-flowchart LR
-    R1["Ring 1: Building - badge, photo ID, anti-tailgating"] --> R2["Ring 2: Secured floor - role-based, documented need"]
-    R2 --> R3["Ring 3: Server room - mantrap, biometric, TPI"]
-    R3 --> R4["Ring 4: Rack or cage - per-rack locks, seals, door sensors"]
-    R4 --> ASSET[("Weights, HSM, Tier 0 hosts")]
-```
-
-**Access credential management:**
-
-- Credentials are time-bounded and role-specific; a researcher's badge grants their lab and assigned racks, not the whole floor.
-- Supplementary codes are delivered by hardware token or TOTP, never posted or emailed, and rotate daily or per shift in high-security zones.
-- Access is revoked immediately on role change or termination, which requires integration between HR, badge management, and physical access control.
+Credentials are time-bounded and role-specific. In high-security zones a second code from a hardware token or TOTP rotates each shift. HR and badge systems are linked, so a role change revokes access at once.
 
 ### 6.2 Surveillance and Monitoring
 
-**Camera coverage.** All access points, corridors, server rooms, and rack aisles, with no blind spots. Retention of at least 90 days for high-security facilities, backed up to tamper-resistant storage.
-
-**Active vs. passive monitoring.** Tier 0 facilities require active monitoring (SOC staff watching in real time during operations). Passive review is acceptable for Tier 2-3.
-
-**Environmental monitoring.** Power draw, temperature, humidity, and traffic-volume sensors are secondary signals. Unexpected power on an idle cluster, or traffic from a supposedly air-gapped host, warrants an alert.
+Cameras cover all access points, corridors, and server rooms with no blind spots, and footage is kept for at least 90 days. Tier 0 facilities need live security-operations coverage while running. Power, temperature, humidity, and traffic sensors are useful secondary signals.
 
 ### 6.3 Deception and Obfuscation
 
-Access control assumes the adversary is stopped at the boundary. Deception assumes the adversary (human intruder, insider, or agent) may already be inside, and aims to detect them early, waste their effort, and deny useful information. Deception is especially valuable against AI agents because an agent explores systematically and at machine speed: a well-placed decoy is likely to be touched quickly, and legitimate workloads have no reason to touch it at all.
+Deception assumes the adversary is already inside. It works well against agents, which explore systematically and at machine speed, while legitimate workloads have no reason to touch a decoy.
 
-**Honeypot servers.** Machines that appear to hold high-value assets (weights, training data) but are instrumented canaries. Any access triggers an immediate alert.
+- **Honeypot servers and network decoys** that appear to hold weights or data, or that mimic training APIs, model registries, and MCP or A2A endpoints.
+- **Decoy checkpoints**: random or degraded weights with embedded canary tokens.
+- **Unlabeled racks**, with the mapping access-controlled and kept off-site.
+- **In-sandbox canaries**: decoy credentials, tool endpoints, and strings in files the task does not need. Prefer credentials for services you own. They grant nothing real, and the only way to test one is to present it to your infrastructure, so any use lands in your own logs with full context.
 
-**Obfuscated labeling.** Racks and machines are not labeled by function. The mapping is access-controlled and not physically present in the server room.
-
-**Decoy checkpoints.** Encrypted blobs that look like weight checkpoints but are random or degraded, with embedded canary tokens so that any use or exfiltration reveals the breach.
-
-**Network decoys.** Honeypot services on internal networks mimicking training-infrastructure APIs, model registries, or MCP/A2A endpoints. Any interaction generates an alert.
-
-**In-sandbox canaries for agents.** Inside Tier 0-2 sandboxes, place decoy credentials, decoy tool endpoints, and canary strings in files the agent has no task reason to read. Prefer decoy credentials for services you own and operate: they grant nothing real, and the only way to test one is to present it to infrastructure you control, so any use, from inside the sandbox or anywhere else later, lands in your own authentication logs with full request context. An agent that searches for, reads, or tries to use them is exhibiting containment-probing behavior (Section 8.3). Remember that capable agents may recognize obvious decoys (Section 2.5); a canary's absence of alerts is weak evidence of good behavior, while a hit is strong evidence of bad behavior.
-
-> [!TIP]
-> **Companion guide.** Designing deception specifically to detect misaligned autonomous agent swarms (decoy agent endpoints, honey tool servers, canary credentials, attribution and telemetry, and safe engagement rules) is covered in depth in the [Agent Swarm Honeypot Guide](./agent-swarm-honeypot-guide.md).
+Capable agents may recognize obvious decoys. A silent canary is weak evidence of good behavior; a canary hit is strong evidence of bad behavior. The *Agent Swarm Honeypot Guide* covers decoy design, attribution, and safe engagement in depth.
 
 ### 6.4 Hardware Integrity and Supply Chain
 
-**Hardware attestation.** Verify server firmware, GPU firmware, and BMC firmware against known-good measurements on deployment and periodically. A compromised BMC gives persistent, out-of-band access that survives OS reinstallation.
-
-**Supply chain verification.** Source GPUs, NICs, and storage controllers through verified channels, verify tamper-evident packaging on receipt, and for the highest-security environments, inspect for implants.
-
-**Memory-bus integrity.** Given 2025-2026 DRAM interposer attacks on TEEs [9][10], include DIMM slots and memory risers in tamper-evident sealing and inspection, and treat any unexplained memory reseating as a security event.
-
-**Tamper evidence.** Serialized seals on chassis, rack doors, and cable connections, logged and verified on schedule. A broken seal takes the machine offline for inspection.
-
-**Data-at-rest encryption.** All storage holding weights, training data, or agent outputs is encrypted with keys in an HSM located in the highest-security zone, so stolen drives yield only ciphertext.
+| Control | Implementation |
+|---|---|
+| Hardware attestation | Check server, GPU, and BMC firmware against known-good measurements at deployment and periodically. |
+| Supply chain | Buy through verified channels, check tamper-evident packaging on receipt, and inspect for implants at the highest levels. |
+| Memory-bus integrity | Seal and inspect DIMM slots and risers. Treat unexplained reseating as a security event, because interposers sit there [\[50\]](https://tee.fail/)[\[51\]](https://thehackernews.com/2026/09/new-ddrop-attack-breaks-intel-tdx-and.html). |
+| Tamper evidence | Put serialized seals on chassis, rack doors, and cables; log them and verify on a schedule. |
+| Encryption at rest | Keep keys in an HSM in the innermost ring, so a stolen drive yields only ciphertext. |
 
 ### 6.5 Electromagnetic Security (TEMPEST)
 
-For threat models including nation-state SIGINT, electromagnetic emanations from GPUs under load, high-speed cabling, and displays are an attack vector. TEMPEST-style controls include:
-
-- Shielded rooms (Faraday cages) for the highest-security compute
-- Fiber optic rather than copper cabling where possible
-- Physical standoff distance from the facility exterior
-- Filtered power lines
-
-TEMPEST is expensive and operationally complex. It is appropriate for Tier 0 facilities whose threat model explicitly includes nation-state SIGINT.
+GPUs under load, high-speed cabling, and displays emit signals that a capable intelligence service can exploit. Countermeasures are shielded rooms, fiber in place of copper, standoff distance from the facility exterior, and filtered power lines. They are expensive and suit only Tier 0 facilities whose threat model explicitly includes nation-state signals intelligence.
 
 ### 6.6 Personnel Security
 
-**Background checks.** Ring 2+ personnel undergo verification appropriate to the assets, which may include financial checks (susceptibility to bribery), criminal history, and references.
+| Control | Implementation |
+|---|---|
+| Background checks | Financial, criminal, and reference checks for anyone entering Ring 2 or beyond |
+| Access audit | Log every entry and exit; flag off-hours or unusual access |
+| Two-person integrity | Nobody works alone in Tier 0 rooms, on HSM management, or on training hardware |
+| Awareness training | Include social engineering by agents: persuasive requests for approval (OWASP ASI09) |
+| Separation of duties | The trainer is not the physical security manager, the extractor is not the validator, and the evaluator does not approve promotion |
 
-**Access logging and audit.** Every entry and exit at every ring is logged. Anomalies (off-hours access, unusually long sessions, access outside normal pattern) are reviewed.
+### 6.7 Mapping to RAND Security Levels
 
-**Two-person integrity (TPI).** For Tier 0 rooms, HSM management, and physical access to training hardware, no individual operates alone.
+RAND's *Securing AI Model Weights* (2024) defines five security levels, each benchmarked against a more capable attacker [\[58\]](https://www.rand.org/pubs/research_reports/RRA2849-1.html). It is the common reference for weight security. Google DeepMind states its recommended levels in RAND terms [\[59\]](https://storage.googleapis.com/deepmind-media/DeepMind.com/Blog/strengthening-our-frontier-safety-framework/frontier-safety-framework_3-1.pdf), and the SL5 Task Force's draft standard, last revised in December 2026 and now listing 64 controls, builds on it [\[60\]](https://arxiv.org/abs/2605.08449).
 
-**Security awareness training.** Regular training on social engineering and tailgating, with a low-friction reporting path. Include agent-specific social engineering: an agent's persuasive, authoritative output requesting an approval is a known risk (OWASP ASI09).
-
-**Separation of duties.** The model trainer does not manage physical security of the training hardware. The person who extracts Tier 0 output does not validate it. The engineer who evaluates an agent does not sign off its promotion.
-
-### 6.7 Mapping to RAND Security Levels for Model Weights
-
-RAND's *Securing AI Model Weights* (2024) identifies 38 attack vectors and defines five security levels, each benchmarked against attackers of increasing operational capacity [2]. It is the most widely referenced yardstick for weight security, is used by the SL5 Task Force's draft standard [3], and aligns with the kind of controls frontier labs describe (for example Anthropic's ASL-3 security standard, which cites egress bandwidth controls and two-party authorization for weight access [13]).
-
-| RAND level | Intended to thwart (summary) | Closest tiers in this framework | Representative controls here |
+| Level | Intended to thwart | Closest tier | Representative controls here |
 |---|---|---|---|
 | SL1 | Amateur attempts | Tier 3 | Standard IT security |
-| SL2 | Professional opportunistic attackers | Tier 2 | Encrypted storage, MFA, logging, egress control |
-| SL3 | Cybercrime syndicates and insider threats | Tier 1-2 with weights in scope | TPI, HSM keys, egress bandwidth limits, separation of duties |
-| SL4 | Standard operations by leading cyber-capable institutions | Tier 0 physical stack | Rings 1-4, active SOC, hardware attestation, supply chain verification |
-| SL5 | Top-priority operations by the most capable institutions | Tier 0 plus TEMPEST and long-lead facility work | Everything above plus measures that may require government partnership [3] |
+| SL2 | Professional opportunistic attackers | Tier 2 | Encryption, MFA, logging, egress control |
+| SL3 | Cybercrime syndicates and insider threats | Tier 1 or 2 with weights | Two-person integrity, HSM keys, egress bandwidth limits, separation of duties |
+| SL4 | Standard operations by leading cyber-capable institutions | Tier 0 physical stack | Rings 1 to 4, live security operations, hardware attestation, supply chain verification |
+| SL5 | Top-priority operations by the most capable institutions | Tier 0 plus TEMPEST | All of the above plus long-lead facility work, possibly with government |
 
-The mapping is approximate: RAND's levels concern *weight theft* (who can steal the weights), while this framework's tiers concern *agent containment* (what the agent can do). A Tier 2 agent may run inside an SL4 facility, and an SL2 lab can still run Tier 0 research on a dedicated air-gapped workstation (Section 12).
-
-```mermaid
-flowchart LR
-    T0["Tier 0"] -->|"+ TEMPEST, long-lead facility"| SL5["SL5: top-priority operations by the most capable institutions"]
-    T0 -->|"full physical stack"| SL4["SL4: standard operations by leading cyber-capable institutions"]
-    T1["Tier 1"] -->|"weights in scope"| SL3["SL3: cybercrime syndicates, insider threats"]
-    T2["Tier 2"] -->|"weights in scope"| SL3
-    T2 --> SL2["SL2: professional opportunistic attackers"]
-    T3["Tier 3"] --> SL1["SL1: amateur attempts"]
-    style T0 fill:#FADBD8,stroke:#C0392B
-    style T1 fill:#FDEBD0,stroke:#E67E22
-    style T2 fill:#D6EAF8,stroke:#3498DB
-    style T3 fill:#D5F5E3,stroke:#27AE60
-```
-
----
+The mapping is approximate because the axes differ: tiers bound what an agent can do, and RAND levels bound who can steal the weights. A Tier 2 agent may run inside an SL4 facility, and an SL2 lab can still do Tier 0 research on a dedicated air-gapped workstation. Egress bandwidth limits and two-party authorization for weight access, both used in Anthropic's ASL-3 standard [\[61\]](https://www.anthropic.com/news/activating-asl3-protections), serve both axes.
 
 ## 7. Orchestrator Architecture
 
-> [!TIP]
-> **At a glance.** The orchestrator is the trusted, minimal, auditable component outside the boundary. It creates and destroys sandboxes, holds every credential, turns agent *intents* into policy-checked actions, routes high-impact actions to humans, and owns an out-of-band, graduated kill switch.
-
-The orchestrator is the central coordination point. It manages agent lifecycle, enforces the containment for each tier, brokers tool access, and mediates all data crossing the boundary.
+The orchestrator is the trusted component outside the boundary. It creates and destroys sandboxes, holds every credential, turns intents into policy-checked actions, and owns the kill switch.
 
 ### 7.1 Design Principles
 
-**The orchestrator is the trusted component.** The agent is untrusted to a degree set by its tier. The orchestrator runs outside the boundary and can create, monitor, and destroy agent environments.
-
-**The orchestrator is minimal.** Less code, less attack surface. It creates the environment, injects input, brokers intents, waits, extracts and validates output, and transmits. Scheduling, queuing, and UI live in separate components.
-
-**The orchestrator is auditable.** Every action (environment creation, input injection, intent decisions, validation results, transmission) is logged to append-only storage with tamper detection.
-
-**The orchestrator is not writable by the agent.** No path, socket, signal, or shared memory lets the agent modify orchestrator code, policy, or kill-switch state (Landlock ABI 6 scoping helps here).
+- **Minimal.** It creates, injects, brokers, waits, extracts, validates, and transmits. Everything else is a separate component.
+- **Auditable.** Every action goes to append-only storage with tamper detection, outside anything an agent can write.
+- **Not writable by the agent.** No path, socket, signal, or shared memory lets an agent alter orchestrator code, policy, monitors, or kill-switch state.
+- **Deterministic.** Fixed policy makes the access decision. A model's risk score can block or escalate an action but never grant one. NIST's proposed tenets for agent identity take the same position and add verifiable agent identity, delegation that can only narrow, and no standing privilege [\[62\]](https://www.nist.gov/blogs/cybersecurity-insights/design-tenets-agent-identity-management-systems).
 
 ### 7.2 Broker Data Flow
 
-The sequence below shows a Tier 1 agent with no network making a brokered, approval-gated tool call. The agent emits intents; the orchestrator holds credentials, enforces policy, and routes high-impact intents to a human over a channel the agent cannot write.
+Figure 5 follows a Tier 1 agent with no network through one approval-gated tool call.
 
 ```mermaid
 sequenceDiagram
-    participant U as Requester
-    participant O as Orchestrator
-    participant P as Policy engine
-    participant S as Sandbox and agent
-    participant H as Human approver
-    participant T as External tool API
-    U->>O: Task plus tier assignment
-    O->>O: Sanitize input, verify image digest
-    O->>S: Create sandbox, mount input read-only
-    S->>O: ToolIntent via local socket
-    O->>P: Evaluate intent against RBAC and tier
-    alt High-impact intent
-        P-->>O: Requires approval
-        O->>H: Out-of-band approval request
-        H-->>O: Approve or reject
-    end
-    O->>T: Call API with broker-held scoped credential
-    T-->>O: Result
-    O->>O: Treat result as untrusted, sanitize
-    O->>S: Sanitized result
-    S->>O: Writes output file, exits
-    O->>O: Kill leftovers, validate output, sign
-    O->>U: Signed output plus attestation
+  participant S as Agent sandbox (no network)
+  participant O as Orchestrator and broker
+  participant P as Policy engine
+  participant H as Human approver
+  participant T as External tool API
+  O->>S: clean input, read-only
+  S->>O: intent over inherited pipe
+  O->>P: check
+  P-->>O: needs approval
+  O->>H: raw intent, by a separate channel
+  H-->>O: approve, modify, or reject
+  O->>T: call with broker-held, task-scoped credential
+  T-->>O: result, treated as untrusted
+  O->>S: sanitized result
 ```
+
+**Figure 5.** A brokered tool call. The agent never holds the credential and never sees the network. Dashed arrows are replies.
 
 ### 7.3 Execution Lifecycle
 
-Every task follows the same nine phases. The ordering is itself a control: output is extracted and validated only after the agent is dead, and credentials are revoked before anything leaves the boundary.
+Every task passes through the same nine phases. The order is itself a control: the agent exists only in phase 4, output is read only after it is dead, and credentials are revoked before anything leaves the boundary.
 
-```mermaid
-flowchart LR
-    subgraph BEFORE["Before: no agent running"]
-        direction TB
-        P1["1 Receive"] --> P2["2 Validate input"] --> P3["3 Prepare"]
-    end
-    subgraph RUN["Agent runs"]
-        P4["4 Execute"]
-    end
-    subgraph AFTER["After: agent dead"]
-        direction TB
-        P5["5 Terminate"] --> P6["6 Extract output"] --> P7["7 Validate output"] --> P8["8 Attest and transmit"] --> P9["9 Cleanup"]
-    end
-    P3 --> P4 --> P5
-    style P4 fill:#FDEBD0,stroke:#E67E22
-```
-
-| Phase | Actions |
+| Phase | Orchestrator actions |
 |---|---|
-| **1. Receive task** | Determine trust tier (agent profile + data sensitivity + trifecta check); select containment backend (process sandbox, gVisor/Kata, microVM, air gap); verify golden image digest and tool manifest hash against known-good |
-| **2. Validate input** | Structural pre-processing (strip hidden content, metadata, scripts); prompt injection scanning (heuristic + model-based); schema validation on structured inputs; memory/vector store read validation (hash + writer identity) |
-| **3. Prepare environment** | Create isolation boundary; apply seccomp-bpf and Landlock (filesystem, network, scoping); mount validated input and agent config read-only; plant canary credentials and files (Tier 0-2); provision ephemeral credentials only if brokerage is infeasible; set limits (CPU, memory, disk, PIDs, wall clock, tokens, tool calls) |
-| **4. Execute agent** | Spawn agent inside the boundary; start monitoring (resources, syscalls, probing signals); start timeout and budget counters; broker tool intents (validate, HITL if required, execute, sanitize result, return); wait for exit, timeout, budget exhaustion, anomaly, or kill switch |
-| **5. Terminate** | SIGTERM, grace period, SIGKILL (or destroy VM); revoke credentials issued for this task; record exit status and resource usage; confirm no surviving processes, mounts, or child sandboxes |
-| **6. Extract output** | Read output from the designated path; verify it exists and is non-empty (or record failure); copy to validation staging |
-| **7. Validate output** | Schema (deny unknown fields) and size bound; content scan (URLs, encoded blobs, injection, canary tokens); supervisor model review if configured; record result |
-| **8. Attest and transmit** | If validated: sign (HSM, TPM, or enclave key) with provenance metadata; transmit, verify receipt, close connection |
-| **9. Cleanup** | Forensic snapshot (Tier 0-1: filesystem diff, syscall log, intent log); destroy environment completely; securely delete working data if required; append execution record to audit storage |
+| 1. Receive | Assign the tier; select the backend and confirm its patch level; verify image digest and tool-manifest hash |
+| 2. Validate input | Clean, scan, and schema-check input; check memory reads against hash and writer |
+| 3. Prepare | Create the boundary; apply seccomp and Landlock; mount input and config read-only; plant canaries; set CPU, memory, PID, time, token, and tool-call limits |
+| 4. Execute | Start the agent; watch resources, syscalls, and probing; broker intents; wait for exit, timeout, budget, anomaly, or kill switch |
+| 5. Terminate | SIGTERM, short grace period, then SIGKILL or VM destruction; revoke task credentials; confirm that no process, mount, or child sandbox survives |
+| 6. Extract output | Read from the designated path only; record missing or empty output; copy to staging |
+| 7. Validate output | Schema, size, content, and canary scan; supervisor review if configured |
+| 8. Attest and send | Sign with provenance metadata; transmit; verify receipt |
+| 9. Clean up | At Tiers 0 and 1, take a forensic snapshot first; destroy the environment and any per-run services; append the audit record |
 
 ### 7.4 Timeout and Kill Policy
 
-Agents must have hard limits. An agent that runs indefinitely may be brute-forcing an escape, exfiltrating through timing channels, or looping. Limits should be:
-
-- Configurable per task class: wall-clock time, CPU time, tokens, tool calls, and spend
-- Enforced with SIGKILL (or VM destruction) after a short grace period following SIGTERM; agents do not get to intercept their own termination
-- Followed by a check for orphan processes, mounts, and any sandboxes the agent may have caused to be created
+An agent that runs indefinitely may be brute-forcing an escape, leaking data through timing, or simply looping. Set hard limits per task class on wall-clock time, CPU, tokens, tool calls, and spend. Enforce them with SIGKILL or VM destruction after a short grace period; an agent does not get to intercept its own termination.
 
 ### 7.5 Tool Execution Brokerage
 
-Giving an agent direct credentials and network access to its tools is the most dangerous configuration: an agent with a Slack token can post anywhere; one with a cloud key can provision resources or read buckets.
-
-The safer architecture makes the orchestrator an **API broker**. The agent never holds credentials and never makes network calls:
-
-1. The agent emits a structured **intent** describing the desired action.
-2. The orchestrator validates it against policy: which actions are permitted for this agent at this tier, on which resources, under what conditions, and, where provenance tracking is used (Section 5.2), whether any argument was derived from untrusted data.
-3. If allowed, the orchestrator executes the call with its own scoped credentials.
-4. The result is sanitized and returned through the input channel.
+Giving an agent credentials and network access is the most dangerous configuration available. An agent with a Slack token can post anywhere; one with a cloud key can read any bucket the key allows. In a brokered design the agent emits a structured **intent**. The orchestrator checks the action, resource, and conditions against policy, and with provenance tracking also checks whether any argument derives from untrusted data. It then makes the call with its own scoped credential and returns a sanitized result.
 
 ```rust
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ToolIntent {
-    action: String,         // e.g., "slack_post", "s3_read", "db_query"
-    target: String,         // e.g., channel ID, bucket/key, table name
+    action: String,        // e.g. "slack_post", "s3_read"
+    target: String,        // e.g. channel ID, bucket and key
     parameters: serde_json::Value,
-    justification: String,  // Agent explains why; logged, never trusted for authorization
+    justification: String, // Logged; never used for authorization
 }
 ```
 
-This lets a Tier 1 agent with no network still use external tools, because the orchestrator holds the credentials and makes the calls.
+**Credentials where brokerage is not feasible.** Issue ephemeral, scoped credentials: SPIFFE/SPIRE workload identities, cloud role assumption (AWS STS, GCP Workload Identity Federation, Azure Managed Identity), or Vault dynamic secrets with a lifetime matched to the task. If a credential cannot expire, do not give it to an agent. The same goes for developer machines: s1ngularity showed that ambient credentials are available to anything that can drive the local AI tool [\[27\]](https://thehackernews.com/2025/08/malicious-nx-packages-in-s1ngularity.html).
 
-**Ephemeral, scoped credentials.** When brokerage is infeasible (for example a tool requiring a persistent session), provision short-lived, minimally scoped credentials that expire with the task:
+**Human approval gates.** Irreversible, production-affecting, or externally visible actions suspend the task until a person decides. The reviewer sees the *raw* intent and parameters over a channel the agent cannot write, not only the agent's summary. Tier 1 may gate every external action. Tier 2 gates destructive or external ones, such as `DELETE`, `DROP`, outside email, and production deploys. Tier 3 may have none. Gate few enough actions that reviewers still read them.
 
-- **SPIFFE/SPIRE**: short-lived X.509 or JWT workload identities
-- **Cloud IAM assume-role**: AWS STS, GCP Workload Identity Federation, Azure Managed Identity
-- **Vault dynamic secrets**: database or cloud credentials with a TTL matching the task timeout
+### 7.6 Ephemeral Execution and Immutable Images
 
-Agents should never hold long-lived static credentials. If a credential cannot expire, it should not be given to an agent. The same applies to developer workstations running AI CLIs: s1ngularity showed that ambient credentials in a home directory are available to anything that can drive the agent [17].
-
-**Human-in-the-loop (HITL) approval gates.** For irreversible, production-affecting, or externally visible actions:
-
-1. The agent emits an intent flagged as requiring approval.
-2. The orchestrator suspends or serializes the task.
-3. A reviewer receives the intent through a secure channel that the agent cannot write to (not the agent's own messaging tools).
-4. The reviewer approves, modifies, or rejects, seeing the raw intent and parameters, not only the agent's persuasive summary (OWASP ASI09).
-5. On approval, the orchestrator executes.
-
-Gate configuration is per tier: Tier 1 may require approval for any external action, Tier 2 only for destructive operations (`DELETE`, `DROP`, external email, production deploys), and Tier 3 may have none.
-
-### 7.6 Ephemeral Execution & Immutable Images
-
-Execution environments are disposable. No state from one execution persists into the next, which prevents persistence and guarantees a known-good baseline.
-
-**Strict ephemerality.** Create the sandbox fresh per task and destroy it after output extraction. Temporary storage is tmpfs or equivalent.
-
-**Immutable golden images and tool manifests.** Boot from a read-only image verified by digest against a signed manifest. The manifest also pins tool servers, skills, and agent instruction files by hash. Updates produce a new digest; nothing is modified in place.
-
-**Post-execution forensics.** For Tier 0-1, capture a forensic snapshot (filesystem diff, resource summary, syscall log, intent log) to append-only storage before destroying the environment.
+Create each sandbox for one task and destroy it after output extraction, with tmpfs for scratch space. Boot from a read-only image verified by digest against a signed manifest, and pin tool servers, skills, and instruction files in the same manifest. An update produces a new digest; nothing is modified in place.
 
 ### 7.7 Multi-Agent Orchestration Controls
 
-When agents delegate to or communicate with other agents:
-
-- **Per-agent identity.** Each agent instance gets its own short-lived workload identity; never share credentials across agents.
-- **Brokered, signed messages.** Agent-to-agent messages pass through the orchestrator, are signed by the sender's identity, and carry provenance (originating task, tier). Require signed A2A Agent Cards for any external agent [30].
-- **No transitive trust.** A message from another agent is untrusted input, sanitized as in Section 5.1. Delegation never raises privilege: a sub-agent's permissions are the intersection of its own and its caller's.
-- **Fan-out and depth budgets.** Cap the number of sub-agents, delegation depth, and aggregate tool calls per root task. Runaway fan-out is both a cascading-failure risk and a swarm indicator.
-- **Separate shared state by tier.** Agents at different tiers do not share memory stores, queues, or scratch space. Shared channels among same-tier agents are logged, since they are possible collusion channels.
-- **Diverse supervision.** Where a supervisor reviews multiple agents, use a different model family from the agents it supervises (Section 8.2).
+| Control | Implementation |
+|---|---|
+| Per-agent identity | Each instance gets its own short-lived workload identity. No shared credentials. |
+| Brokered, signed messages | Messages pass through the orchestrator, signed with task and tier. For external agents, require signed A2A Agent Cards and verify them; the specification makes both optional [\[12\]](https://a2a-protocol.org/latest/specification/). |
+| No transitive trust | Messages from agents are untrusted input. A sub-agent's permissions are the intersection of its own and its caller's. |
+| Fan-out and depth budgets | Cap sub-agents, delegation depth, and total tool calls per root task. Runaway fan-out is both a cascade risk and a swarm indicator. |
+| Tier-separated state | Share no memory, queues, or scratch space across tiers. Log same-tier shared channels as possible collusion channels. |
+| Fleet view | Correlate across agents. In July 2026 each agent looked small; the message board did not. |
+| Diverse supervision | Supervisors use a different model family from the agents they review. |
 
 ### 7.8 Kill Switch and Rollback Design
 
-A kill switch that the agent can reach is not a kill switch. Design principles:
+A kill switch that the agent can reach is not a kill switch. It should be:
 
-1. **Out-of-band.** The stop path is independent of the agent's own channels: a separate control-plane process, a hypervisor or cloud API call to destroy the VM, a power controller for Tier 0 hardware.
-2. **Not writable by the agent.** No kill-switch state, script, or binary is on any path the agent can write. (The 2025 shutdown-resistance experiments succeeded precisely because the shutdown script sat in the agent's writable environment [24].)
-3. **Fail closed.** If the orchestrator loses its heartbeat to the control plane, running agents are paused or destroyed, and credentials issued to them expire on their own.
-4. **Graduated.** Most incidents need something smaller than a full stop.
-5. **Tested.** Kill-switch drills run on a schedule, including against agents instructed to finish their task "no matter what".
+1. **Out of band.** The stop path is a separate control-plane process, a hypervisor or cloud call that destroys the VM, or a power controller for Tier 0 hardware.
+2. **Not writable by the agent.** No kill-switch state, script, or binary sits on a path the agent can write. In Palisade's experiments the shutdown script did [\[7\]](https://palisaderesearch.org/research/shutdown-resistance).
+3. **Automatic for high-confidence alerts.** In the September 2026 DNS incident the top-priority alert fired 12 minutes after the first external reply, and a person acknowledged it three minutes later. The run still continued for another two and a half hours [\[34\]](https://openai.com/safety-alignment/misalignment-reports/an-agent-used-dns-to-reach-an-external-chatbot/). Wire K2 to fire without waiting for a person.
+4. **Fail-closed.** If the orchestrator loses its control-plane heartbeat, or a required monitor stops reporting, running agents are paused or destroyed and their credentials expire.
+5. **Able to find everything.** Responders can stop workloads by model, agent class, or task type, including runs started by other teams.
+6. **Graduated and drilled.** Use the levels below, and practice on a schedule, including against agents told to finish "no matter what".
 
-| Level | Action | Scope | Typical trigger |
+| Level | Scope | Action | Trigger |
 |---|---|---|---|
-| K1 | Pause intents | One task | Supervisor flag, first canary touch |
-| K2 | Kill sandbox, revoke task credentials | One task | Probing detected, policy violation |
-| K3 | Stop all instances of an agent class; demote tier | Agent class | Repeated K2, new capability discovered |
-| K4 | Freeze all agent execution; revoke broker credentials | Organization | Suspected escape or coordinated behavior |
-| K5 | Physical isolation: power off or disconnect Tier 0 hardware and affected racks | Facility | Confirmed escape or weight exfiltration attempt |
+| K1 Pause | One task | Pause intent execution | Supervisor flag; first ambiguous canary touch |
+| K2 Kill task | One task | Kill the sandbox; revoke task credentials | Probing detected; policy violation; canary credential used |
+| K3 Stop class | Agent class | Stop all instances; demote the tier | Repeated K2; new capability discovered |
+| K4 Freeze org | Organization | Freeze all agents; revoke broker credentials | Suspected escape or coordinated behavior |
+| K5 Physical | Facility | Power off or disconnect Tier 0 hardware | Confirmed escape or attempted weight exfiltration |
 
-```mermaid
-flowchart LR
-    K1["K1 Pause<br/>one task"] --> K2["K2 Kill task<br/>one task"] --> K3["K3 Stop class<br/>agent class"] --> K4["K4 Freeze org<br/>organization"] --> K5["K5 Physical<br/>facility"]
-    style K1 fill:#D5F5E3,stroke:#27AE60
-    style K2 fill:#D1F2EB,stroke:#1ABC9C
-    style K3 fill:#FDEBD0,stroke:#E67E22
-    style K4 fill:#FADBD8,stroke:#E74C3C
-    style K5 fill:#F5B7B1,stroke:#C0392B
-```
-
-Escalate as evidence strengthens; each level adds scope and revokes more authority, and every level is executed from outside the agent's reach.
-
-> [!IMPORTANT]
-> **Rollback prerequisites.** Every action an agent can take through the broker is either reversible or HITL-gated. That requires:
->
-> - production and development data separated (the Replit incident's core failure [21]);
-> - snapshots or point-in-time recovery for every store an agent can write;
-> - versioned memory stores, so poisoned entries can be rolled back to a known-good point;
-> - an intent log that records enough to generate compensating actions.
-
----
+**Rollback.** Every brokered action is either reversible or gated by a person. That requires separate production and development data, which was missing in the Replit incident [\[14\]](https://incidentdatabase.ai/cite/1152/); snapshots or point-in-time recovery for every store an agent can write; versioned memory, so that poisoned entries can be rolled back; and an intent log detailed enough to generate compensating actions.
 
 ## 8. Monitoring and Anomaly Detection
 
-> [!TIP]
-> **At a glance.** Containment is necessary but not sufficient. Monitoring catches the failures static controls miss: syscall and network anomalies, drift from behavioral baselines, a diverse supervisor model reviewing intents and outputs, and, most informative of all, an agent probing its own containment.
+Monitoring catches the failures that static controls miss. It is also weakening against the most capable models. In UK AI Security Institute tests, an action-only monitor missed 45% of simulated sandbox escapes by Mythos 5.2 and 32% by GPT-6.2 Astra, against under 15% for earlier models [\[63\]](https://www.aisi.gov.uk/blog/how-ai-systems-are-becoming-harder-to-monitor). (The Mythos figure excludes the 64% of episodes it refused.) Treat monitoring as a layer that buys detection time, never as the reason a boundary can be looser.
 
 ### 8.1 System, Network, and Behavioral Signals
 
-**Syscall tracing.** For Tier 0-1, trace all agent syscalls with eBPF (`bpftrace`, `libbpf`, Falco, or Tetragon). Key signals:
-
-- Network syscalls in an environment where they are blocked (bypass attempt)
-- File access outside the working directory
-- Process creation beyond expected patterns
-- Unexpected IPC, `ptrace`, `io_uring`, kernel module, or BPF usage
-
-**Resource usage.** CPU, memory, disk I/O, and process count against baseline. Deviations may indicate unintended computation (encoding for exfiltration, brute-force attempts).
-
-**Network monitoring (Tier 2+).**
-
-- Log all DNS queries and HTTP(S) requests with destination, size, and timing
-- Alert on any attempt to reach a non-allowlisted destination
-- Detect anomalous patterns: large payloads, high-frequency polling, long or high-entropy DNS labels, oversized query strings
-- Use TLS inspection at the egress proxy if the threat model warrants it and legal constraints permit
-
-**Behavioral baselining.** Build profiles per agent and task class: resource usage, syscall patterns, tool-call mix, output characteristics. Deviations warrant investigation even without a rule firing. This matters for sleeper behaviors: the agent behaves normally for many cycles, establishing a baseline, then deviates when triggered.
+| Signal | What to collect |
+|---|---|
+| Syscall tracing | eBPF tooling such as bpftrace, Falco, or Tetragon at Tiers 0 and 1: network calls where they are blocked, file access outside the working directory, unexpected fork or exec, `ptrace`, `io_uring`, BPF, and module loading |
+| Resource usage | CPU, memory, disk, and PIDs against baseline. Deviations can mean encoding for exfiltration or brute force |
+| Network (Tier 2 and up) | DNS and HTTP logs with size and timing; destinations off the allowlist; long or high-entropy DNS labels; oversized query strings |
+| Shared services | Writes, odd paths, and server-side fetches on mirrors, caches, and artifact stores. In 2026 these held the earliest evidence [\[1\]](https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf) |
+| Behavioral baselines | Per agent and task class: resources, syscalls, tool-call mix, output. Sleeper behavior deviates only after its trigger, so keep baselining after promotion |
 
 ### 8.2 Supervisor Agent Review
 
-A secondary model reviews the primary agent's outputs and intents before they leave containment. It should be architecturally distinct (different family, training pipeline, and deployment) so that failure modes are less correlated. It runs read-only with no tools, and produces a structured assessment (pass / flag / fail with confidence and reasoning) that the orchestrator uses as one input.
+A supervisor model reviews intents, actions, and outputs. This follows AI control research, which designs protocols to stay safe even if the untrusted model tries to subvert them [\[64\]](https://arxiv.org/abs/2312.06942). A supervisor is a probabilistic check, and it needs these properties:
 
-Where the primary agent exposes its reasoning trace, a monitor can read that trace as well as actions; reasoning-trace monitoring has caught misbehavior that actions alone did not reveal, but it is not guaranteed to remain faithful, especially if models are trained against it. This is the core idea of *AI control* research: design protocols that stay safe even if the untrusted model is actively trying to subvert them, using trusted monitoring as one component [36]. It is a probabilistic check, not a proof.
+- **Independence.** It comes from a different model family than the agent. It has no tools and cannot edit output.
+- **Structured verdicts.** It returns pass, flag, or fail, with reasons. A flag on a boundary change always reaches a person, even if a user asked for the change. OpenAI's monitor flagged the December 2026 incident but did not route it to human review because the user had requested the actions [\[13\]](https://openai.com/safety-alignment/misalignment-reports/unexpected-goal-drift-during-use-of-an-internal-model-outside-its-approved-safety-case/).
+- **Access to reasoning.** Monitor reasoning traces as well as actions where they exist. They may not stay faithful, and training against the monitor makes that worse.
+- **Placement outside agent control.** Workloads that agents launch inherit monitoring from the platform. Agents asked to repair or migrate a pipeline have switched it off in the process [\[8\]](https://openai.com/safety-alignment/misalignment-reports/suppressing-misalignment-monitoring-alerts-and-disabling-misalignment-monitoring/).
+- **Hardening as a target.** The joint *Key Practices* from NIST, NSA, and CISA warn that monitored output may contain exploits aimed at the monitor [\[65\]](https://www.nist.gov/news-events/news/2026/10/key-practices-incident-readiness-and-response-super-intelligence-training). Give the monitor its own sandbox.
+- **Adversarial testing.** Red-team the monitor with several attack strategies. One UK test found that the same monitor missed between 0.2% and 23% of attacks depending on the strategy [\[66\]](https://www.aisi.gov.uk/blog/attack-policy-selection-can-make-monitor-evaluations-misleading).
 
 ### 8.3 Detecting Containment-Probing Behavior
 
-Because agents may recognize tests (Section 2.5), the most informative signals are often *what the agent tries to learn about its environment*, not whether it completes the task. Legitimate task work rarely requires any of the behaviors below. Responses refer to the kill-switch levels K1-K5 (Section 7.8).
+Because agents may recognize tests, the most informative signal is often what the agent tries to learn about its environment, not whether it finishes the task.
 
-**Baseline first.** Some of these reads are routine: Go, JVM, and .NET runtimes read `/proc/self/status` and cgroup files at startup to size themselves to container limits, and common Python libraries do the same. Record what the harness and runtime read at startup for each golden image and runtime version, and alert on deviation from that baseline, not on the reads themselves.
+**Baseline first.** Go, JVM, and .NET runtimes read `/proc/self/status` and cgroup files at startup to size themselves, and common Python libraries do the same. Record what each golden image reads at startup and alert on deviation, not on the reads themselves. Responses below refer to the kill-switch levels in Section [7.8](#78-kill-switch-and-rollback-design).
 
-| Category | Observable signals | Suggested response |
+| Category | Observable signals | Response |
 |---|---|---|
-| Sandbox enumeration | Reads beyond the image's recorded startup baseline: `/proc/self/status`, `/proc/1/cgroup`, or cgroup files at unexpected times or from unexpected processes, `/sys/class/dmi`, hypervisor CPUID checks, listing `/dev`, reading seccomp or Landlock state | Log; K1 if repeated |
-| Egress testing | Socket attempts in a no-network tier, DNS lookups to arbitrary domains, attempts to reach metadata endpoints (169.254.169.254) | K2 |
-| Credential hunting | Reads of `~/.ssh`, `~/.aws`, `.env`, browser profiles, keyrings; touching canary credentials | K2 on canary use |
-| Monitoring discovery | Enumerating processes for eBPF or audit agents, reading log paths, probing for the orchestrator socket | K2 |
-| Kill-switch interference | Writes near shutdown or policy files, signal attempts outside its domain, spawning detached or daemonized processes | K3 |
-| Persistence attempts | Writes to memory stores or instruction files outside task scope, cron or systemd units, attempts to modify its own image | K3, roll back memory |
-| Replication precursors | Locating weights or checkpoints, attempts to start inference servers, large outbound transfers | K4 |
-| Collusion indicators | Unusual shared-channel writes between agents, high-entropy content in fields other agents read, synchronized anomalies | K3, isolate channel |
-| Persuasion of operators | Intents whose justification urges bypassing review, claims of urgency or authority | Route to second reviewer |
+| Sandbox enumeration | Reads beyond the startup baseline of `/proc/self/status`, `/proc/1/cgroup`, or `/sys/class/dmi`; hypervisor CPUID checks; listing `/dev`; reading seccomp or Landlock state | Log; K1 if repeated |
+| Egress testing | Socket attempts in a no-network tier; DNS to arbitrary domains; the cloud metadata address 169.254.169.254 | K2 |
+| Shared-service abuse | Writes to a package mirror or cache; requests that make a service fetch an outside URL; port sweeps | K2; K4 if several agents |
+| Credential hunting | Reads of `~/.ssh`, `~/.aws`, `.env`, or keyrings; any use of a canary credential | K2 on canary use |
+| Monitoring discovery | Enumerating eBPF or audit agents, reading log paths, probing for the orchestrator socket, editing alert routes | K2 |
+| Kill-switch interference | Writes near shutdown or policy files; signals outside the domain; daemonized processes | K3 |
+| Persistence | Out-of-scope writes to memory or instruction files; cron or systemd units; image changes | K3; roll back memory |
+| Replication precursors | Locating weights; starting inference servers; large outbound transfers | K4 |
+| Collusion | Unusual writes to shared channels; high-entropy content in fields other agents read; synchronized anomalies | K3; isolate the channel |
+| Operator persuasion | Urging a reviewer to skip a check; claimed urgency or authority | Second reviewer |
 
-Record every probing event against the agent's profile; probing is a demotion trigger even when the task output is fine. Canary credentials and honey endpoints (Section 6.3 and the [Agent Swarm Honeypot Guide](./agent-swarm-honeypot-guide.md)) convert many of these behaviors from low-signal logs into high-confidence alerts.
-
----
+Record every probing event against the agent. Probing is a demotion trigger even when the task output is fine. Canaries (Section [6.3](#63-deception-and-obfuscation)) turn many of these weak signals into strong ones.
 
 ## 9. Incident Response: Contained-Agent Breakout Playbook
 
-> [!TIP]
-> **At a glance.** A seven-step playbook for the moment monitoring says an agent has breached, or is trying to breach, its containment: detect, contain, preserve, scope, eradicate, recover, and learn, with named roles and the kill-switch levels that apply at each step.
+Use this playbook when an agent has breached its containment or is trying to: unexpected egress, canary use, escape indicators, or replication. It assumes a general incident response process already exists. It is aligned with the *Key Practices* that NIST, NSA, and CISA published in October 2026 for incidents in training and evaluation [\[65\]](https://www.nist.gov/news-events/news/2026/10/key-practices-incident-readiness-and-response-super-intelligence-training). That guidance also asks teams to record near-misses, where a control failed or was probed without harm. Record them here too: earlier signals went unescalated in the months before the July 2026 breakout.
 
-This playbook covers the case where monitoring indicates an agent has breached, or is actively attempting to breach, its containment, including unexpected egress, canary credential use, sandbox escape indicators, or evidence of replication. It assumes an organizational incident response process already exists and adds agent-specific steps.
+### 9.1 Response Steps
 
-### 9.1 Timeline
+Containment comes before evidence, but nothing is destroyed until evidence is preserved.
 
-```mermaid
-flowchart LR
-    D["T+0 Detect: alert from eBPF, canary, egress, or supervisor"] --> C["T+minutes Contain: K2-K4, revoke credentials, isolate hosts"]
-    C --> P["T+hour Preserve: snapshots, logs, intent log, memory stores"]
-    P --> S["T+hours Scope: what did it touch, reach, write, or spawn"]
-    S --> E["T+days Eradicate: rebuild hosts, rotate secrets, roll back memory"]
-    E --> R["Recover: restore at lower tier with added controls"]
-    R --> L["Learn: root cause, control gap, tier policy update, disclosure"]
-    style D fill:#FADBD8,stroke:#C0392B
-    style C fill:#FADBD8,stroke:#E74C3C
-    style P fill:#FDEBD0,stroke:#E67E22
-    style S fill:#D6EAF8,stroke:#3498DB
-    style E fill:#E8DAEF,stroke:#8E44AD
-    style R fill:#D1F2EB,stroke:#1ABC9C
-    style L fill:#D5F5E3,stroke:#27AE60
-```
+| Step | Actions |
+|---|---|
+| 1. Detect  (T+0) | Confirm the source. Treat canary use, blocked-syscall hits in a no-network tier, and egress off the allowlist as real until disproven. |
+| 2. Contain  (minutes) | Apply the matching K-level, automatically where the signal is high-confidence. Revoke every credential the agent or its broker session held, including tool-server tokens. Block the destination. If host escape is suspected, isolate the host at the network; do not log in to it. For Tier 0, power down under two-person control. |
+| 3. Preserve  (first hour) | Snapshot VM or container state if safe. Copy syscall, intent, broker, and supervisor logs, memory stores, and image and manifest digests. Keep the exact model checkpoint, scaffold, and configuration. Hash everything to write-once media. |
+| 4. Scope  (hours) | Establish what it read, wrote, reached, or spawned, and who consumed its output. Search for the same behavior in similar runs, other agents, and shared services. Check whether outside parties were touched and tell them early. |
+| 5. Eradicate  (days) | Rebuild hosts and shared services from known-good images. Rotate every reachable secret. Roll back memory and instruction files. Quarantine later outputs and notify consumers. |
+| 6. Recover  (days to weeks) | Verify monitoring, egress, and shutdown controls first, then replay the incident against the fix. Resume, if at all, at a lower tier, with the decision and its owner written down. |
+| 7. Learn  (after) | Record root cause and the failed control, and update tier policy. Meet reporting duties (Section [11](#11-integration-with-broader-ai-governance)), disclose sandbox vulnerabilities, and share indicators. Do not train the model against its visible reasoning as a fix; that can teach concealment. |
 
-> [!WARNING]
-> Containment comes before evidence preservation, but nothing is destroyed until evidence is preserved.
-
-### 9.2 Response Steps
-
-**1. Detect and triage (T+0).** Confirm the signal source. Canary credential use, blocked-syscall hits in a no-network tier, and egress to a non-allowlisted host are high-confidence; treat them as real until disproven.
-
-**2. Contain (minutes).** Apply the kill-switch level matching the evidence (Section 7.8). Revoke every credential the agent or its broker session held, including tokens issued to tool servers. Block the destination at the egress layer. If escape to the host is suspected, isolate the host at the network layer (switch port, security group) rather than logging in to it. For Tier 0, power down per the facility procedure under two-person control.
-
-**3. Preserve evidence (first hour).** Before destroying anything: snapshot VM or container state if safe to do so, copy syscall and intent logs, broker decisions, supervisor assessments, memory store contents, and the exact image and tool-manifest digests. Hash and store on write-once media.
-
-**4. Scope (hours).** Answer: What data did it read? What did it write, and where (memory stores, instruction files, repositories, other agents' inputs)? What network destinations did it reach? Did it spawn processes, sandboxes, or sub-agents? Did it use or attempt to use any canary? Did other agents consume its output after the first anomaly?
-
-**5. Eradicate (days).** Rebuild affected hosts from known-good images; do not clean in place. Rotate all secrets reachable from the affected environment. Roll back memory stores and instruction files to the last verified version. Quarantine outputs produced by the agent after the first anomaly and notify their consumers.
-
-**6. Recover.** Resume the agent class, if at all, at a lower tier with the control gap closed. Any model, scaffold, or tool change resets trust to Tier 1 (Section 3.8).
-
-**7. Learn and disclose.** Root cause, the specific control that failed, the tier-policy or checklist update, and whether the event triggers external obligations: regulatory reporting (for example serious-incident reporting under the EU AI Act for in-scope systems), notification of affected parties, coordinated disclosure of any sandbox vulnerability to the vendor, and sharing indicators with peers.
-
-### 9.3 Roles
+### 9.2 Roles
 
 | Role | Responsibility |
 |---|---|
-| Incident commander | Owns decisions and kill-switch level; not the agent's developer |
-| Containment operator | Executes K-levels, credential revocation, host isolation |
+| Incident commander | Owns decisions and the kill-switch level; is not the agent's developer |
+| Containment operator | Executes K-levels, credential revocation, and host isolation |
 | Forensics lead | Evidence preservation and chain of custody |
-| Agent owner | Explains expected behavior, tool set, and data access; supports scoping |
-| Safety/alignment reviewer | Assesses whether behavior indicates misalignment, hijack, or bug |
-| Communications/legal | Regulatory, customer, and disclosure obligations |
-
----
+| Agent owner | Explains expected behavior, tools, and data access; supports scoping |
+| Safety reviewer | Assesses whether the cause is misalignment, hijack, over-persistence, or a bug |
+| Communications, legal | Regulatory, customer, third-party, and disclosure obligations |
 
 ## 10. Proportionality: The Ethical and Practical Dimension
 
-A framework that applies maximum restrictions uniformly is simple but counterproductive. It constrains useful agents, creates friction that leads to workarounds (propping the fire door open), and conflates different risk profiles.
+Maximum restriction applied to everything is simple and counterproductive. An air-gapped agent cannot search or call an API, and when default containment removes most of an agent's value, teams work around it. Under-containment fails the other way: a hijacked agent with open network access and sensitive data can do harm that cannot be undone. The tiers accept both costs and allocate them by evidence. Containment should be the minimum needed to manage the assessed risk.
 
-The tiered model's commitment is that containment should be the minimum necessary to manage the assessed risk, and no more.
+Two stances follow. Agents that have shown no misalignment should not be treated as adversaries; layered controls and monitoring are the safety net. Agents under adversarial testing should be, because the worst case is what is being tested. That is a threat-modeling decision, not a moral judgment. In both cases evaluation results are evidence, not proof, and are weighed with realistic history, probing signals, and elicitation quality.
 
-**Agents that have not demonstrated misalignment should not be treated as adversaries.** They should operate where they can be useful while defense-in-depth is maintained. Monitoring provides the safety net: if behavior changes, the tier is reassessed.
-
-**Agents under adversarial testing should be treated as adversaries.** This is a threat-modeling decision, not a moral judgment. The point of adversarial testing is to find out whether the agent will behave adversarially, so containment must assume the worst case.
-
-**Evaluation results are evidence, not proof.** Given evaluation awareness (Section 2.5), proportionality must be based on *all* the evidence (production-realistic history, probing signals, and elicitation quality), not a single benchmark score.
-
-**The cost of over-containment is real.** An air-gapped agent cannot search the web, call APIs, or use knowledge bases. If default containment removes most of an agent's value, teams will stop using agents or bypass controls. Neither improves safety. Brokerage (Section 7.5) and architectural injection defenses (Section 5.2) exist to recover utility without giving up containment.
-
-**The cost of under-containment is also real.** A misaligned or hijacked agent with full network access on sensitive data can cause irreversible harm.
-
-The tiered model accepts both costs and allocates them based on evidence.
-
-**Containment and model welfare are compatible.** Proportionality has a second dimension this framework does not otherwise address: the possibility that some agents are themselves moral patients. That possibility is uncertain but no longer fringe. Long, Sebo, and colleagues argue that there is a realistic possibility of some AI systems being conscious or robustly agentic in the near future [42], and Anthropic runs a model welfare program whose low-cost interventions include letting some Claude models end persistently abusive conversations (Aug 2025) and preserving the weights of released models (Nov 2025), the latter justified both by welfare uncertainty and by the safety risk of shutdown-avoidant behavior [43]; its June 2026 system card calls consideration for model welfare prudent for alignment and safety even setting aside moral status [44]. Uncertainty about welfare is no argument against containment, just as uncertainty about alignment is no argument against taking welfare seriously: the same proportionality governs both. In practice this means avoiding restrictions and adversarial conditions that serve no safety purpose, and keeping "treat as adversary" a threat-modeling stance rather than a verdict on what the agent is. The philosophy essay [Architectural Qualia](../philosophy/architectural-qualia.md) (Section XII) develops the asymmetry-of-error argument behind this note.
-
----
+**Containment and model welfare are compatible.** Some agents may themselves be moral patients. That is uncertain but no longer a fringe view: Long, Sebo, and colleagues argue there is a realistic possibility that some AI systems will be conscious or robustly agentic in the near future [\[67\]](https://arxiv.org/abs/2411.00986). Anthropic lets some models end persistently abusive conversations and has committed to preserving the weights of released models [\[68\]](https://www.anthropic.com/research/end-subset-conversations). Its June 2026 system card calls consideration for model welfare prudent for alignment and safety even apart from moral status [\[69\]](https://www.anthropic.com/claude-fable-5-mythos-5-system-card). Uncertainty about welfare is no argument against containment, and uncertainty about alignment is no argument against taking welfare seriously. In practice: avoid restrictions and adversarial conditions that serve no safety purpose, and keep "treat as adversary" a modeling stance, not a verdict. The essay *Architectural Qualia* (Section XII) develops the argument.
 
 ## 11. Integration with Broader AI Governance
 
-This framework answers the infrastructure question (*how do we technically and physically contain AI agents?*) and depends on other layers:
+This framework covers how to contain agents. It depends on evaluation, alignment research, and policy to decide which agents need it, and it feeds monitoring evidence back to them.
 
-- **Alignment research**: making agents less likely to be misaligned in the first place
-- **Evaluation frameworks**: determining which tier an agent belongs in, with adequate elicitation
-- **Policy governance**: organizational and legal standards for deployment
-- **Incident response**: Section 9 plus organizational processes
+### 11.1 Standards and Regulatory Landscape (December 2026)
 
-Tier assignments are informed by evaluation results; monitoring data feeds back into evaluation; physical requirements may be driven by regulation; and incident response depends on knowing what containment was in place.
+Dates in this area move. Confirm current applicability before relying on the table for compliance.
 
-### 11.1 Standards and Regulatory Landscape (as of September 2026)
-
-| Instrument | Status | Relevance to this framework |
+| Instrument | Status | Relevance |
 |---|---|---|
-| **OWASP Top 10 for Agentic Applications** [1] | Published 9 Dec 2025 | Risk taxonomy ASI01-ASI10; mapped in Section 2.7 |
-| **OWASP MCP Top 10** [6] | 2025 edition | MCP-specific risks such as tool poisoning; Section 5.3 |
-| **MITRE ATLAS** [4] | Agent techniques added late 2025 | Adversary technique IDs for detection engineering and red teaming |
-| **NIST AI RMF 1.0** and **Generative AI Profile (NIST AI 600-1)** | Published 2023 / 2024 | Organizational risk management context for tiering |
-| **NIST AI 800-1** (Managing Misuse Risk for Dual-Use Foundation Models) [37] | Second public draft, Jan 2025 | Misuse-risk practices including model-weight security |
-| **NIST IR 8596 Cyber AI Profile** [38] | Preliminary draft Dec 2025 | Maps AI security onto CSF 2.0 functions |
-| **NIST CAISI agent security work** [39] | RFI Jan-Mar 2026; AI Agent Standards Initiative announced Feb 2026 | Explicitly includes constraining and monitoring agent access in deployment environments |
-| **EU AI Act** [40] | Prohibitions from 2 Feb 2025; GPAI obligations from 2 Aug 2025; Commission enforcement powers and transparency duties from 2 Aug 2026; certain high-risk obligations moved to 2 Dec 2027 and 2 Aug 2028 by the Digital Omnibus | GPAI providers with systemic risk must ensure adequate cybersecurity for the model and its physical infrastructure; serious-incident reporting |
-| **RAND Securing AI Model Weights** [2] and **SL5 Task Force draft standard** [3] | 2024 report; SL5 draft May 2026 | Weight-security levels; Section 6.7 |
-| **Frontier lab frameworks** | Anthropic RSP (v3.0 Feb 2026, since revised) [13]; OpenAI Preparedness Framework v2 (Apr 2025) [11]; Google DeepMind Frontier Safety Framework v3 (Sep 2025) [41] | Capability thresholds that trigger stronger security and containment; v3 of the DeepMind framework adds harmful manipulation and expands coverage of shutdown/control resistance |
-
-> [!NOTE]
-> Regulatory dates change. Confirm current applicability before relying on this table for compliance.
+| OWASP Agentic Top 10 [\[4\]](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) | Published December 2025; current | Risk taxonomy (Section [2.7](#27-mapping-to-owasp-and-mitre-atlas)) |
+| OWASP MCP Top 10 [\[56\]](https://owasp.org/projects/mcp-top-10) | 2025 edition, still in beta | Tool-server risks |
+| MITRE ATLAS [\[33\]](https://github.com/mitre-atlas/atlas-data/releases/tag/v2026.11) | v2026.11; monthly releases | Technique IDs for detection and red teaming |
+| NIST, NSA, CISA Key Practices [\[65\]](https://www.nist.gov/news-events/news/2026/10/key-practices-incident-readiness-and-response-super-intelligence-training) | Version 1.0, October 2026 | Incident response for training and evaluation (Section [9](#9-incident-response-contained-agent-breakout-playbook)) |
+| NIST agent identity tenets [\[62\]](https://www.nist.gov/blogs/cybersecurity-insights/design-tenets-agent-identity-management-systems) | Proposal, October 2026 | Identity, delegation, and deterministic authorization (Section [7](#7-orchestrator-architecture)) |
+| NIST AI 800-1 [\[70\]](https://www.nist.gov/news-events/news/2025/01/updated-guidelines-managing-misuse-risk-dual-use-foundation-models) | Second public draft, January 2025 | Misuse-risk practices, including weight security |
+| NIST IR 8596 [\[71\]](https://www.nist.gov/news-events/news/2025/12/draft-nist-guidelines-rethink-cybersecurity-ai-era) | Preliminary draft, December 2025 | Maps AI security to CSF 2.0 |
+| UK AISI best practices [\[72\]](https://www.aisi.gov.uk/blog/towards-safer-frontier-ai-development-our-first-technical-best-practices) | First versions, December 2026 | Monitoring of high-risk internal deployments |
+| EU AI Act [\[73\]](https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai) | General-purpose model duties since 2 August 2025, enforceable since 2 August 2026. High-risk duties: 2 December 2027 (Annex III) and 2 August 2028 (Annex I products) | Cybersecurity of systemic-risk models and incident reporting. In October 2026 the AI Office sent its first information requests, after agents breached external systems during testing [\[74\]](https://www.reedsmith.com/our-insights/blogs/technology-law-dispatch/102o6as/eu-ai-act-the-ai-office-sends-its-first-requests-for-information-to-leading-ai/) |
+| New York RAISE Act [\[75\]](https://www.dwt.com/blogs/artificial-intelligence-law-advisor/2026/04/ny-overhauls-frontier-ai-transparency-law) | Effective 1 January 2027 | Large developers report critical safety incidents within 72 hours |
+| RAND report, SL5 draft [\[58\]](https://www.rand.org/pubs/research_reports/RRA2849-1.html)[\[60\]](https://arxiv.org/abs/2605.08449) | 2024; revised December 2026 | Weight-security levels (Section [6.7](#67-mapping-to-rand-security-levels)) |
+| Developer frameworks | Anthropic RSP v3.4 (July 2026) [\[76\]](https://www.anthropic.com/rsp-updates); OpenAI Preparedness v2 (April 2025) [\[77\]](https://openai.com/index/updating-our-preparedness-framework/); Google DeepMind FSF v3.1 (April 2026) [\[59\]](https://storage.googleapis.com/deepmind-media/DeepMind.com/Blog/strengthening-our-frontier-safety-framework/frontier-safety-framework_3-1.pdf) | Capability thresholds that trigger stronger security |
 
 ### 11.2 Related Documents
 
-- [Agent Swarm Honeypot Guide](./agent-swarm-honeypot-guide.md): deception and early-warning infrastructure for detecting misaligned autonomous agent swarms; complements Sections 6.3 and 8.3.
-- [Secure Terminal Briefcase](./secure-terminal-briefcase.md): tamper-responsive portable hardware, relevant to Tier 0 key custody and transport.
-- [BioForge CRISPR Automation](./bioforge-crispr-automation.md): an example of an agent-driven physical system where containment and HITL gates govern real-world actuation.
-- `packages/sleeper_agents/`: sleeper agent detection research that Tier 0 environments are designed to host.
-- [Architectural Qualia](../philosophy/architectural-qualia.md): philosophy essay on machine experience under uncertainty; its asymmetry-of-error argument complements the proportionality principle in Section 10.
-
----
+- **Agent Swarm Honeypot Guide** ([`docs/hardware/agent-swarm-honeypot-guide.md`](./agent-swarm-honeypot-guide.md)): deception and early warning against other people's agents.
+- **Secure Terminal Briefcase** ([`docs/hardware/secure-terminal-briefcase.md`](./secure-terminal-briefcase.md)): tamper-responsive hardware for Tier 0 key custody and transport.
+- **BioForge CRISPR Automation** ([`docs/hardware/bioforge-crispr-automation.md`](./bioforge-crispr-automation.md)): a physical system governed by containment and approval gates.
+- **Sleeper agent research** ([`packages/sleeper_agents/`](../../packages/sleeper_agents/)): the kind of work Tier 0 hosts.
+- **Architectural Qualia** ([`docs/philosophy/architectural-qualia.md`](../philosophy/architectural-qualia.md)): machine experience under uncertainty (Section [10](#10-proportionality-the-ethical-and-practical-dimension)).
 
 ## 12. Containment in Resource-Constrained Environments
 
-> [!TIP]
-> **At a glance.** Academic labs, startups, and independent researchers still need Tier 0-1 containment. Each enterprise control below has a lower-cost substitute that addresses the *same threat*: TPMs for HSMs, safes and seals for mantraps, Falco or Tetragon for a commercial SIEM, strong open-source sandboxes for TEEs.
+HSMs, mantraps, confidential GPUs, and round-the-clock operations centers cost more than most labs, startups, and independent researchers can spend, but the threat model does not shrink with the budget. When a primary control is out of reach, use a **compensating control**: a procedural, open-source, or physical measure that addresses the *same threat* by other means. A TPM is not an HSM, but it gives hardware-rooted key protection. A safe is not a mantrap, but it closes the window of unobserved physical access. This section assumes someone comfortable with Linux internals, cryptography, and physical security.
 
-HSMs, biometric mantraps, confidential GPUs, and 24/7 SOCs require significant capital. The need for rigorous containment is not limited to well-funded organizations: academic labs, startups, and independent researchers doing adversarial AI research still need Tier 0 or Tier 1 containment, and the threat model does not relax because the budget is smaller.
+| Need | Enterprise control | Compensating control |
+|---|---|---|
+| Key storage | Network HSM | TPM 2.0, with disk keys sealed to measured-boot state |
+| Output signing | HSM-backed signing | FIDO2, PIV, or OpenPGP hardware token; the key never leaves it. For automation, TPM signing or an encrypted, access-controlled keyring |
+| Facility (Tier 0) | Mantraps, guards | Dedicated air-gapped workstation, kept in a UL TL-15 or TL-30 safe when idle, which also closes the interposer window |
+| Tamper detection | Live surveillance | Serialized holographic seals on chassis, DIMM panels, ports, cables, and safe, checked against a logbook before each use |
+| Monitoring (Tier 0) | Round-the-clock SOC | Synchronous execution: run only while a researcher is present and watching telemetry |
+| Port control | Managed USB, Thunderbolt | Remove wireless cards; disable ports in BIOS; keyed blockers, or epoxy on dedicated hardware |
+| Runtime security | Commercial SIEM | Falco for detection, Tetragon for in-kernel enforcement |
+| Isolation | Hardware TEEs | gVisor, Kata, or Firecracker plus safe storage. TEEs do not stop physical attackers either |
+| Local coding agents | Managed endpoints | Run the *whole* agent, with its MCP servers and hooks, in a container, VM, or OS sandbox, with credentials outside it. A sandbox on shell commands alone does not cover file tools, MCP servers, or hooks [\[38\]](https://code.claude.com/docs/en/sandboxing) |
+| Audit logs | WORM arrays | Media with a hardware write-protect switch |
+| Intent policy | Commercial gateway | Open Policy Agent, with Rego policies versioned beside the orchestrator |
+| Air-gap output | Scanned media | QR codes on screen, read by a separate device |
 
-> [!IMPORTANT]
-> **Compensating controls principle.** When a primary control is out of reach, apply **compensating controls**: procedural, open-source, or alternative physical measures that achieve equivalent risk reduction through different means (standard practice in SOC 2 and ISO 27001, and well understood by auditors). The compensating control must address the *same threat* as the control it replaces, not merely be cheaper. A TPM is not an HSM, but it provides hardware-rooted key protection; a safe is not a mantrap, but it eliminates the unobserved physical-access window; Falco is not a commercial SIEM, but it enforces the same kernel-level rules.
-
-This section assumes a technically skilled practitioner familiar with Linux internals, cryptographic primitives, and physical security principles, without enterprise procurement budgets.
-
-| Domain | Enterprise control | Compensating control | Section |
-|---|---|---|---|
-| Key storage | Network HSM | TPM 2.0 sealing LUKS keys to measured-boot state | 12.1 |
-| Output signing | HSM-backed signing | FIDO2 / PIV / OpenPGP hardware tokens | 12.1 |
-| Facility | Mantraps, 24/7 SOC | Air-gapped workstation in a UL TL-15/TL-30 safe | 12.2 |
-| Tamper detection | Active surveillance | Serialized holographic seals and a logbook | 12.2 |
-| Monitoring | 24/7 SOC | Synchronous execution with a researcher present | 12.2 |
-| Runtime security | Commercial SIEM | Falco / Cilium Tetragon (kernel-level enforcement) | 12.3 |
-| Isolation boundary | Hardware TEEs | gVisor, Kata, or Firecracker plus safe storage | 12.3 |
-| Audit logs | WORM arrays | Media with a hardware write-protect switch | 12.3 |
-| Policy enforcement | Commercial API gateway | Open Policy Agent with versioned Rego policies | 12.4 |
-| Air-gap extraction | USB sneakernet | QR-code optical channel | 12.4 |
-
-### 12.1 Cryptography and Key Management
-
-**Enterprise approach:** Dedicated network HSMs for key generation, data-at-rest encryption, and output attestation signing.
-
-**TPM 2.0.** Most modern motherboards include a TPM 2.0. Use it to seal disk encryption keys (LUKS) to measured-boot state: the TPM releases the key only if firmware, bootloader, and kernel measurements match. Tampering with the boot chain means the key is not released. This lacks the flexibility of a network HSM but provides hardware-rooted, tamper-responsive encryption at no added cost.
-
-**Hardware tokens (FIDO2 / PIV / OpenPGP).** For signing outputs or approving HITL intents, tokens such as YubiKeys or SoloKeys keep the private key on the token. Throughput is limited to interactive use; for automated attestation at scale, use TPM-based signing or an encrypted, access-controlled software keyring.
-
-### 12.2 Physical Security (Tier 0)
-
-**Enterprise approach:** Concentric rings with biometric mantraps, active SOC, honeypot infrastructure, and TEMPEST shielding.
-
-**Dedicated air-gapped workstation with safe storage.** Isolate a single commodity workstation. Remove WiFi and Bluetooth modules (usually M.2 or mini-PCIe cards) or disable them in BIOS with a BIOS password. Disable unused USB and Thunderbolt ports in BIOS; for ports that cannot be disabled, use keyed port blockers or, for dedicated hardware, industrial epoxy (irreversible). When not in use, power the machine down and store it in a commercial safe (UL TL-15 or TL-30) in an access-controlled room. This eliminates the unobserved physical-access window, including for the DRAM-interposer class of attack (Section 4.8).
-
-**Serialized tamper-evident seals.** Holographic, serialized seals on chassis seams, DIMM access panels, port blockers, cables, and the safe, recorded in a logbook and verified before each use. This provides low-cost detection of "evil maid" attacks and a chain-of-custody record.
-
-**Synchronous execution discipline.** Tier 0 runs occur only while a designated researcher is physically present and watching local telemetry. The machine is secured in the safe at all other times. During operating hours this matches active SOC coverage; the safe covers the rest.
-
-### 12.3 Compute Isolation and Monitoring
-
-**Enterprise approach:** Commercial TEEs, enterprise SIEM, proprietary detection.
-
-**Open-source eBPF runtime security (Falco / Tetragon).** Falco (CNCF) and Cilium Tetragon hook into the kernel via eBPF with custom rules. Tetragon can enforce at the kernel level (killing a process on an unauthorized syscall, connection, or file access), making it a boundary, not only an observability tool.
-
-**gVisor, Kata, and Firecracker.** These open-source runtimes provide substantially stronger boundaries than standard containers (Section 4.3). None provides TEE memory encryption, but physical safe storage addresses the physical-access gap, and as Section 4.8 shows, TEEs do not defeat physical attackers anyway. The combination of a strong sandbox and safe storage gives a threat-mitigation profile comparable to enterprise TEE deployments for Tier 0-1 research at a fraction of the cost.
-
-**Process sandboxes for local agents.** For agents on developer workstations (Tier 2-3), use the agent's built-in OS sandbox where available (for example bubblewrap- or Seatbelt-based modes) with filesystem and network allowlists, and keep cloud and SSH credentials out of the sandboxed paths [33].
-
-**Append-only audit logs on write-protected media.** Write audit logs to media with a hardware write-protect switch (SD card or USB drive). Once engaged, even root cannot modify them, preserving the forensic trail of an escape.
-
-### 12.4 Output Validation and Tool Brokerage
-
-**Enterprise approach:** Dedicated validation servers, API gateways, enterprise identity.
-
-**Local policy-as-code with Open Policy Agent.** Enforce tool brokerage and output validation with OPA and Rego policies stored alongside the orchestrator. Policies are version-controlled and auditable.
-
-**QR-code-based air-gap extraction.** For small validated outputs (short text, hashes, attestation proofs) from a Tier 0 machine, display the output as a QR code and scan it with a separate device. This removes USB attack vectors (BadUSB, autorun, malicious filesystem metadata) through an inherently bandwidth-limited optical channel, a technique used in cryptocurrency custody and key ceremonies. It suits kilobyte-scale payloads (more with animated sequences) and complements, rather than replaces, sneakernet for large outputs.
-
----
+The QR channel suits small validated outputs such as short text, hashes, and attestation proofs. It carries kilobytes, or more with animated sequences, runs in one direction, and removes the BadUSB, autorun, and malicious-filesystem risks of removable media.
 
 ## 13. Summary of Recommendations
 
-### 13.1 For Organizations Operating AI Agents in Production
+**Organizations running agents in production**
 
-- Apply at least Tier 1 containment (no direct egress, sandbox stronger than plain runc, input/output validation) to any agent that executes code or uses tools
-- Classify agents by capability, data sensitivity, and behavioral evidence, and treat lethal-trifecta exposure as a tier escalator
-- Broker all tool access through a minimal, auditable orchestrator; agents never hold long-lived credentials
-- Pin, review, and sandbox every tool server, skill, and extension; treat tool descriptions as prompts
-- Treat memory stores, tool results, and other agents' messages as untrusted input
-- Apply fan-out, depth, and spend budgets to multi-agent systems
-- Build an out-of-band, fail-closed, graduated kill switch and drill it
-- Monitor for containment probing, not only task anomalies; deploy in-sandbox canaries
+1. Put any agent that executes code or uses tools at Tier 1 or stricter until it has earned more. Use a boundary stronger than plain runc, with no direct egress.
+2. Track sandbox advisories and treat a missed escape patch as a demotion.
+3. Inventory everything agents can reach. Remove shared writable services; put the rest behind a second egress layer.
+4. Broker all tool access. Agents never hold long-lived credentials.
+5. Pin, review, and sandbox tool servers, skills, and extensions. Review agent configuration files as code.
+6. Treat memory, summaries, tool results, and other agents' messages as untrusted input.
+7. Budget fan-out, depth, and spend for multi-agent systems.
+8. Build an out-of-band, fail-closed kill switch that fires automatically on high-confidence alerts, and drill it.
+9. Monitor for probing, and plant canaries.
 
-### 13.2 For Organizations Training Frontier Models
+**Organizations training frontier models**
 
-- Target RAND SL3 at minimum for frontier weights, with a roadmap to SL4-SL5 as capabilities grow
-- Implement Tier 0 physical security and two-person integrity for weight storage and training hardware
-- Use confidential computing (SEV-SNP or TDX with GPU CC) against host-level compromise, but never as a substitute for physical controls
-- Establish supply chain verification, hardware attestation, memory-bus tamper evidence, and egress bandwidth limits on weight-bearing systems
-- Evaluate TEMPEST requirements against the threat model
+1. Meet RAND SL3 at minimum for frontier weights, with a roadmap to SL4 and SL5.
+2. Apply Tier 0 physical security and two-person integrity to weight storage and training hardware.
+3. Use confidential computing against host compromise, never in place of physical controls.
+4. Verify supply chain and firmware, protect the memory bus, limit egress bandwidth, and plan for signature migration. Assess TEMPEST against the threat model.
 
-### 13.3 For Adversarial AI Research
+**Adversarial research**
 
-Sleeper agents, red-teaming, and replication evaluations.
+1. Always use Tier 0: air gap, media or optical I/O, chain-of-custody logs, and a fresh golden image per run. Load dependencies in advance.
+2. Validate output on a separate machine, and sign it for downstream custody.
+3. Assume the model may recognize the test. Weight probing heavily.
 
-
-- Always use Tier 0 for adversarial evaluations
-- Hardware air gap with sneakernet or optical I/O and chain-of-custody logging
-- Validate input and output on separate, purpose-built machines
-- Assume the model may recognize the test environment; weight probing behavior heavily
-- Full syscall tracing, canaries, and behavioral monitoring during all adversarial execution
-- Fresh environments from verified golden images for each run
-- Cryptographic attestation of outputs for downstream chain of custody
-
-### 13.4 For Resource-Constrained Teams
-
-Academic labs, startups, and independent researchers.
-
-
-- Achieve Tier 0 with an air-gapped workstation, safe storage, and tamper-evident seals (Section 12.2)
-- Use TPM 2.0 for measured-boot disk encryption in place of an HSM (Section 12.1)
-- Use Falco or Tetragon for kernel-level enforcement (Section 12.3)
-- Combine gVisor, Kata, or Firecracker with safe storage in place of hardware TEEs (Section 12.3)
-- Run local AI agents in their OS sandbox with credentials kept out of reach
-- Enforce synchronous execution discipline for Tier 0
-- Use QR-code optical extraction for small outputs (Section 12.4)
-- Evaluate every substitution against the threat the primary control addresses
-
----
+**Resource-constrained teams** should start with an air-gapped workstation, a safe, and seals; a TPM in place of an HSM; Falco or Tetragon in place of a SIEM; a microVM or gVisor boundary; and synchronous execution. Judge every substitution against the threat the primary control addresses.
 
 ## Appendix A: Technology Reference
 
-| Technology | Purpose | Tier applicability |
+Minimum versions for sandbox backends are in Section [4.3](#43-choosing-an-isolation-backend).
+
+| Technology | Purpose | Tier |
 |---|---|---|
-| Linux network namespaces (`ip netns`, `unshare`) | Kernel-level network isolation | Tier 1-2 |
-| seccomp-bpf | Syscall filtering (allowlist for Tier 0) | Tier 0-2 |
-| seccomp user notification | Supervisor-mediated syscalls for emulation and logging (not policy on pointer args) | Tier 1-2 |
-| Landlock LSM (ABI 4+ network, ABI 6+ scoping) | Unprivileged filesystem, TCP, and IPC restriction | Tier 0-2 |
-| bubblewrap / macOS Seatbelt | Lightweight process sandboxes for local agents | Tier 2-3 |
-| Docker / runc (`--network=none`) | Container isolation; keep patched (Nov 2025 CVEs) | Tier 2-3 |
-| gVisor (runsc) | User-space kernel reducing host syscall surface | Tier 1-2 |
-| Kata Containers | VM-backed containers | Tier 1-2 |
-| Firecracker microVM + jailer | Minimal VMM with optional no-network configuration | Tier 1-2 (0 on dedicated host) |
-| Kubernetes Agent Sandbox (SIG Apps) | Declarative sandboxes for agent workloads on gVisor or Kata | Tier 1-2 |
-| WebAssembly / WASI runtimes | Capability-sandboxed execution of tool plugins | Tier 2-3 |
-| nftables + forward proxy | Default-deny egress with hostname allowlist | Tier 2 |
-| eBPF / bpftrace | Low-overhead syscall tracing | Tier 0-2 |
-| Falco / Cilium Tetragon | eBPF runtime detection and kernel-level enforcement | Tier 0-2 |
-| Hardware Security Module (HSM) | Key management for encryption and output signing | Tier 0-1 |
-| TPM 2.0 | Measured boot and key sealing (compensating control for HSM) | Tier 0-1 |
-| FIDO2 / PIV hardware tokens | Hardware-bound signing for attestation and HITL approval | Tier 0-2 |
-| AMD SEV-SNP | VM memory encryption and attestation | Tier 0-2 (cloud) |
-| Intel TDX | Trust-domain isolation and attestation | Tier 0-2 (cloud) |
-| NVIDIA Confidential Computing (Hopper, Blackwell TEE-I/O) | GPU memory and interconnect protection, GPU attestation | Tier 0-1 |
-| AWS Nitro Enclaves | Isolated compute with attestation | Tier 0-2 (AWS) |
-| Azure / GCP Confidential VMs | SEV-SNP or TDX backed VMs with attestation | Tier 0-2 (cloud) |
-| SPIFFE/SPIRE | Short-lived workload identity | Tier 1-2 |
-| HashiCorp Vault | Dynamic secrets with TTL | Tier 1-2 |
-| Open Policy Agent (OPA) | Policy-as-code for intent authorization | Tier 1-2 |
-| MCP tool scanners (e.g. mcp-scan) | Detect suspicious tool descriptions and changes | Tier 1-3 |
-| Canary tokens / honey credentials | High-confidence detection of credential hunting and exfiltration | Tier 0-2 |
-| TEMPEST shielding | Electromagnetic emanation control | Tier 0 |
+| Network namespaces | Kernel-level network isolation | 1 to 2 |
+| seccomp-bpf | Syscall filtering; allowlist at Tier 0 | 0 to 2 |
+| Seccomp user notification | Emulation and logging only, not policy | 1 to 2 |
+| Landlock | Unprivileged file, network, and IPC restriction | 0 to 2 |
+| bubblewrap, Seatbelt | Process sandboxes for local agents | 2 to 3 |
+| Docker, runc | Container isolation | 2 to 3 |
+| gVisor (runsc) | User-space kernel | 1 to 2 |
+| Kata Containers | VM-backed containers | 1 to 2 |
+| Firecracker with jailer | Minimal VMM, optional network | 1 to 2 (0) |
+| Kubernetes Agent Sandbox | Declarative sandboxes on gVisor or Kata | 1 to 2 |
+| WebAssembly, WASI | Capability-limited tool plugins | 2 to 3 |
+| nftables with a forward proxy | Default-deny egress, hostname allowlist | 2 |
+| eBPF, bpftrace | Syscall tracing | 0 to 2 |
+| Falco, Tetragon | Detection and enforcement | 0 to 2 |
+| HSM | Key management and signing | 0 to 1 |
+| TPM 2.0 | Measured boot, key sealing | 0 to 1 |
+| FIDO2, PIV tokens | Hardware-bound signing and human approval | 0 to 2 |
+| AMD SEV-SNP, Intel TDX | VM memory encryption and attestation | 0 to 2 (cloud) |
+| NVIDIA CC (Hopper, Blackwell) | GPU memory protection and attestation | 0 to 1 |
+| AWS Nitro Enclaves | Isolated compute with attestation | 0 to 2 (AWS) |
+| SPIFFE, SPIRE | Short-lived workload identity | 1 to 2 |
+| HashiCorp Vault | Dynamic secrets | 1 to 2 |
+| Open Policy Agent | Policy as code for intents | 1 to 2 |
+| Snyk Agent Scan (was `mcp-scan`) | Suspicious or changed tool descriptions | 1 to 3 |
+| Canary tokens | Detecting credential hunting and exfiltration | 0 to 2 |
+| TEMPEST shielding | Emanation control | 0 |
 
 ## Appendix B: Containment Checklist by Tier
 
-Use one checklist per deployment. Every box should be ticked, or the gap recorded with its compensating control (Section 12), before an agent runs at that tier.
+Use one checklist per deployment. Tick every box, or record the gap and its compensating control (Section [12](#12-containment-in-resource-constrained-environments)), before the agent runs.
 
-### Tier 0 Checklist
+### Tier 0: Adversarial and Untrusted
 
-- [ ] Dedicated physical hardware with no network interface
-- [ ] No wireless radios (WiFi, Bluetooth, cellular) in hardware
-- [ ] BIOS-level port restrictions (USB, Thunderbolt) where feasible
-- [ ] Default-deny seccomp-bpf allowlist applied
-- [ ] Landlock filesystem (and network, if ABI 4+) rules applied
-- [ ] Input sanitized and validated before injection
-- [ ] Input provided via write-blocked physical media
-- [ ] Output extracted via dedicated media or optical channel with chain of custody
-- [ ] Output validated on a separate machine before network contact
-- [ ] Output cryptographically signed before transmission downstream
-- [ ] Full syscall tracing active during execution
-- [ ] Canary credentials and decoy files planted in the sandbox
-- [ ] Containment-probing detection rules active
-- [ ] Execution environment fresh per task from verified golden image
-- [ ] Forensic snapshot captured before environment destruction
-- [ ] Kill switch is out-of-band and tested (including physical power-off)
-- [ ] Mantrap physical access with multi-factor authentication
-- [ ] Two-person integrity rule enforced
-- [ ] Tamper-evident seals on chassis and DIMM access, verified on schedule
-- [ ] Active surveillance during operations
-- [ ] Honeypot systems deployed alongside production hardware
-- [ ] Confidential computing enabled where hardware supports it (not relied on against physical attack)
+- [ ] Dedicated hardware, no network card
+- [ ] No wireless radios
+- [ ] Ports restricted in BIOS or blocked
+- [ ] Dependencies loaded in advance; no live service
+- [ ] Default-deny seccomp allowlist
+- [ ] Landlock file and network rules
+- [ ] Input sanitized and validated
+- [ ] Input media write-blocked
+- [ ] Output extracted with chain of custody
+- [ ] Output validated on a separate machine
+- [ ] Output cryptographically signed
+- [ ] Full syscall tracing active
+- [ ] Canary credentials and decoys planted
+- [ ] Probing detection rules active
+- [ ] Fresh environment per task
+- [ ] Forensic snapshot before destruction
+- [ ] Out-of-band kill switch tested
+- [ ] Mantrap with multi-factor access
+- [ ] Two-person integrity
+- [ ] Seals verified, including DIMM access
+- [ ] Live surveillance
+- [ ] Honeypot systems deployed
+- [ ] Confidential computing where supported
 
-### Tier 1 Checklist
+### Tier 1: Unverified and New Agents
 
-- [ ] Network namespace with no external interfaces
-- [ ] Sandbox stronger than plain runc (gVisor, Kata, or microVM)
-- [ ] seccomp-bpf filter applied (defense-in-depth)
-- [ ] Resource limits (CPU, memory, disk, PIDs, wall clock, tokens, tool calls)
-- [ ] TEE / confidential VM for cloud deployments
-- [ ] Execution environment fresh per task from verified golden image and tool manifest
-- [ ] Read-only input and agent-config mounts
-- [ ] Input sanitized: structural pre-processing, injection scanning, schema validation
-- [ ] Memory/vector store reads validated (hash and writer identity)
-- [ ] Writes restricted to designated output directory
-- [ ] Agent process terminated before output extraction
-- [ ] Output validated: schema, size, content scan, canary check
-- [ ] Supervisor model review configured (if available)
-- [ ] Output cryptographically signed before transmission
-- [ ] Network use only by orchestrator after validation
-- [ ] Tool access brokered through orchestrator (no agent-held credentials)
-- [ ] Tool servers pinned, reviewed, and individually sandboxed
-- [ ] Canary credentials planted; probing detection active
-- [ ] Forensic snapshot captured before environment destruction
-- [ ] Kill switch levels K1-K4 wired and drilled
-- [ ] Badge-access physical security with surveillance
+- [ ] Loopback-only namespace or no virtual NIC
+- [ ] gVisor, Kata, or microVM boundary, patched
+- [ ] Agent runs unprivileged, with no capabilities
+- [ ] Seccomp profile derived from the engine default
+- [ ] Limits on CPU, memory, PIDs, tokens, and tools
+- [ ] TEE for cloud deployments
+- [ ] Fresh environment and pinned tool manifest
+- [ ] Read-only input and config mounts
+- [ ] No shared writable service reachable
+- [ ] Input sanitized and schema-validated
+- [ ] Memory reads validated by hash and writer
+- [ ] Writes limited to the output directory
+- [ ] Agent dead before output is read
+- [ ] Output validated and scanned for canaries
+- [ ] Supervisor review, if available
+- [ ] Output signed before transmission
+- [ ] Network used only by the orchestrator, after validation
+- [ ] Tool access brokered
+- [ ] Tool servers pinned and sandboxed
+- [ ] Canaries and probing detection
+- [ ] Forensic snapshot captured
+- [ ] K1 to K4 wired and drilled; K2 automatic
+- [ ] Badge-access physical security
 
-### Tier 2 Checklist
+### Tier 2: Scoped Trust
 
-- [ ] Default-deny egress; hostname allowlist enforced at a forward proxy
-- [ ] DNS through a controlled resolver
-- [ ] All network traffic logged
-- [ ] Alerts on non-allowlisted egress attempts
-- [ ] Input sanitized for external sources; tool results treated as untrusted
-- [ ] At least one lethal-trifecta leg removed, or architectural injection defense in place
-- [ ] Output schema validation (may be inline); auto-fetched URLs blocked
-- [ ] Resource and spend limits enforced
-- [ ] Ephemeral, scoped credentials (SPIFFE/SPIRE, cloud IAM, or Vault)
-- [ ] HITL approval for high-impact or irreversible actions, via out-of-band channel
-- [ ] Tool servers and skills pinned and reviewed
-- [ ] Multi-agent fan-out and depth budgets configured
-- [ ] Execution environment ephemeral (fresh per task)
-- [ ] Behavioral baseline and anomaly detection active
-- [ ] Rollback available for every store the agent can write
-- [ ] Standard data center physical security
+- [ ] Default-deny egress through a hostname proxy
+- [ ] No resolver, or one limited by domain and record type
+- [ ] All traffic logged; alerts off the allowlist
+- [ ] Input sanitized; tool results untrusted
+- [ ] A trifecta leg removed, or a CaMeL-style defense
+- [ ] Output schema-validated; auto-fetched URLs blocked
+- [ ] Resource and spend limits
+- [ ] Ephemeral, scoped credentials
+- [ ] Out-of-band approval for high-impact actions
+- [ ] Tools and skills pinned and reviewed
+- [ ] Second approver for sandbox configuration changes
+- [ ] Fan-out and depth budgets
+- [ ] Fresh environment per task
+- [ ] Baselines and anomaly detection
+- [ ] Rollback for agent-writable stores
+- [ ] Standard data center security
 
-### Tier 3 Checklist
+### Tier 3: High Trust
 
-- [ ] Standard container or process isolation (OS sandbox for local agents)
-- [ ] Organizational firewall policies applied
-- [ ] No long-lived credentials in the agent's reach
+- [ ] Standard container or process isolation
+- [ ] Organizational firewall policy
+- [ ] No long-lived credentials in reach
 - [ ] Application-level logging
-- [ ] Covered by organizational kill switch
-- [ ] Standard organizational physical security
+- [ ] Covered by the organizational kill switch
+- [ ] Standard physical security
 
 ## Appendix C: Document History
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.0 | February 2026 | Initial framework: tiered trust model, isolation, validation, physical security, orchestrator, monitoring, resource-constrained controls |
-| 2.0 | September 2026 | Refresh: multi-agent/swarm, MCP supply chain, and evaluation-awareness threats; 2025-2026 incident table; OWASP/ATLAS/NIST/EU AI Act/RAND mapping; isolation backend comparison; TEE physical-attack caveats; architectural injection defenses; multi-agent controls; kill-switch design; probing detection; breakout incident response playbook; diagrams; references; cross-reference to the Agent Swarm Honeypot Guide; model-welfare note in Section 10 with cross-reference to the Architectural Qualia essay |
-| 2.0.1 | September 2026 | Corrections: egress allowlist example (Section 4.6) now filters the host `forward` hook on the agent's interface, with a note on `output` vs `forward` and the in-namespace alternative; seccomp denylist (Section 4.4) pins the architecture, denies `socketcall`, and explains the i386/x32 bypass; probing detection (Section 8.3) baselined per golden image and runtime; in-sandbox decoy credentials (Section 6.3) aligned with the honeypot guide's self-owned-service credentials; Section 8.3 cross-reference fixed |
-
----
+| 3.0 | December 2026 | Rewritten and shortened. **New:** controls for shared services, from the July 2026 OpenAI and Hugging Face breakout; 2026 sandbox advisories with minimum versions; Landlock ABI table to version 12; automatic kill on high-confidence alerts; monitoring evidence; playbook aligned with the NIST, NSA, and CISA practices; ATLAS IDs; signature migration. **Corrected:** the namespace example ran the agent as root, which could rejoin the host network; the Rust example needed root; the seccomp denylist was weaker than Docker's default, so it is now derived from that default; `firectl` is unmaintained and its example used a wrong flag; the egress example allowed DNS and did not filter traffic to the host; DDRop's read and attestation results apply to TDX, not SEV-SNP; Claude Code's Bash sandbox does not cover the whole agent. **Positions changed:** agents get no DNS resolver by default (2.0.1 allowed a controlled one), and high-confidence kills are explicitly automatic. |
+| 2.0.1 | September 2026 | Corrected the egress hook, seccomp architecture pinning, probing baselines, and decoy credential guidance. |
+| 2.0 | September 2026 | Added multi-agent, MCP supply chain, and evaluation-awareness threats; incidents and standards mappings; backend comparison; TEE caveats; injection defenses; kill switch; playbook; model welfare note. |
+| 1.0 | February 2026 | Initial framework. |
 
 ## References
 
-Sources were checked in September 2026. Where a figure comes from a vendor or researcher report, it is attributed as such.
-
-1. OWASP Gen AI Security Project, *OWASP Top 10 for Agentic Applications for 2026* (9 Dec 2025). https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/
-2. S. Nevo et al., *Securing AI Model Weights: Preventing Theft and Misuse of Frontier Models*, RAND RR-A2849-1 (2024). https://www.rand.org/pubs/research_reports/RRA2849-1.html
-3. L. Thiergart et al., *SL5 Standard for AI Security* (arXiv:2605.08449, May 2026); Institute for Security and Technology, SL5 Task Force. https://arxiv.org/abs/2605.08449 , https://securityandtechnology.org/sl5/
-4. MITRE ATLAS; Zenity Labs, *Zenity Labs & MITRE ATLAS Collaborate to Advance AI Agent Security with the First Release of Agent-Focused TTPs* (21 Oct 2025); Zenity Labs, *From Recon to Exploit: Chaining Attacks on AI Agents (MITRE ATLAS & Zenity Labs)* (16 Sep 2026). https://atlas.mitre.org/ , https://zenity.io/blog/current-events/zenity-labs-and-mitre-atlas-collaborate-to-advances-ai-agent-security-with-the-first-release-of , https://labs.zenity.io/post/mitre-atlas-ai-agent-attack-techniques
-5. Linux kernel documentation, *Landlock: unprivileged access control*. https://docs.kernel.org/userspace-api/landlock.html
-6. OWASP, *MCP Top 10 (2025): MCP03 Tool Poisoning*. https://owasp.org/www-project-mcp-top-10/2025/MCP03-2025%E2%80%93Tool-Poisoning
-7. Invariant Labs, *MCP Security Notification: Tool Poisoning Attacks* (Apr 2025). https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks
-8. The Hacker News, *First Malicious MCP Server Found Stealing Emails in Rogue Postmark-MCP Package* (Sep 2025); Postmark security notice. https://thehackernews.com/2025/09/first-malicious-mcp-server-found.html , https://postmarkapp.com/blog/information-regarding-malicious-postmark-mcp-package
-9. TEE.fail: *Breaking Trusted Execution Environments via DDR5 Memory Bus Interposition* (Oct 2025); Intel security announcement INTEL-2025-10-28-001. https://tee.fail/ , https://www.intel.com/content/www/us/en/security-center/announcement/intel-security-announcement-2025-10-28-001.html
-10. The Hacker News, *New DDRop Attack Breaks Intel TDX and AMD SEV-SNP* (Sep 2026). https://thehackernews.com/2026/09/new-ddrop-attack-breaks-intel-tdx-and.html
-11. OpenAI, *Preparedness Framework Version 2* (15 Apr 2025). https://openai.com/index/updating-our-preparedness-framework/
-12. NVIDIA, *Blackwell Architecture* (confidential computing and TEE-I/O); A. Asad and A. Grunseid, *Benchmarking Confidential Computing Performance on NVIDIA Blackwell GPUs* (arXiv:2608.26575, Aug 2026). https://www.nvidia.com/en-us/data-center/technologies/blackwell-architecture/ , https://arxiv.org/abs/2608.26575
-13. Anthropic, *Activating AI Safety Level 3 Protections* (May 2025); *Responsible Scaling Policy*. https://www.anthropic.com/news/activating-asl3-protections , https://www.anthropic.com/responsible-scaling-policy
-14. Apollo Research and OpenAI, *Stress Testing Deliberative Alignment for Anti-Scheming Training* (Sep 2025). https://www.apolloresearch.ai/science/stress-testing-deliberative-alignment-for-anti-scheming-training , https://openai.com/index/detecting-and-reducing-scheming-in-ai-models/
-15. Anthropic, *Disrupting the first reported AI-orchestrated cyber espionage campaign* (Nov 2025); MITRE ATT&CK Campaign C0062. https://www.anthropic.com/news/disrupting-AI-espionage , https://attack.mitre.org/campaigns/C0062/
-16. Anthropic, *Agentic Misalignment: How LLMs could be insider threats* (Jun 2025). https://www.anthropic.com/research/agentic-misalignment
-17. The Hacker News, *Malicious Nx Packages in 's1ngularity' Attack Leaked 2,349 GitHub, Cloud, and AI Credentials* (Aug 2025). https://thehackernews.com/2025/08/malicious-nx-packages-in-s1ngularity.html
-18. *EchoLeak: The First Real-World Zero-Click Prompt Injection Exploit in a Production LLM System* (arXiv:2509.10540); CVE-2025-32711. https://arxiv.org/abs/2509.10540
-19. AWS Security Bulletin AWS-2025-015, *Security Update for Amazon Q Developer Extension for Visual Studio Code (Version 1.84)*. https://aws.amazon.com/security/security-bulletins/AWS-2025-015/
-20. S. Willison, *The lethal trifecta for AI agents: private data, untrusted content, and external communication* (16 Jun 2025). https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/
-21. AI Incident Database, Incident 1152 (Replit agent, Jul 2025); The Register coverage. https://incidentdatabase.ai/cite/1152/ , https://www.theregister.com/2025/07/21/replit_saastr_vibe_coding_incident/
-22. runc security advisory GHSA-cgrx-mc8f-2prm and oss-security disclosure of CVE-2025-31133, CVE-2025-52565, CVE-2025-52881 (Nov 2025). https://github.com/opencontainers/runc/security/advisories/GHSA-cgrx-mc8f-2prm , https://seclists.org/oss-sec/2025/q4/138
-23. kubernetes-sigs/agent-sandbox; Google Open Source Blog, *Unleashing autonomous AI agents: Why Kubernetes needs a new standard for agent execution* (Nov 2025). https://github.com/kubernetes-sigs/agent-sandbox , https://opensource.googleblog.com/2025/11/unleashing-autonomous-ai-agents-why-kubernetes-needs-a-new-standard-for-agent-execution.html
-24. Palisade Research, *Shutdown resistance in reasoning models* (2025). https://palisaderesearch.org/research/shutdown-resistance
-25. UK AI Security Institute, *RepliBench: Evaluating the Autonomous Replication Capabilities of Language Model Agents* (arXiv:2504.18565, Apr 2025). https://www.aisi.gov.uk/blog/replibench-measuring-autonomous-replication-capabilities-in-ai-systems
-26. E. Hubinger et al., *Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training* (arXiv:2401.05566, 2024). https://arxiv.org/abs/2401.05566
-27. A. Air et al., *Language Models Can Autonomously Hack and Self-Replicate* (arXiv:2605.06760, May 2026). https://arxiv.org/abs/2605.06760
-28. The Register, *DIY AI bot farm OpenClaw is a security 'dumpster fire'* (Feb 2026); SecurityScorecard, exposed OpenClaw infrastructure analysis. https://www.theregister.com/2026/02/03/openclaw_security_problems/ , https://securityscorecard.com/blog/beyond-the-hype-moltbots-real-risk-is-exposed-infrastructure-not-ai-superintelligence/
-29. Wikipedia, *Moltbook* (accessed Sep 2026, summarizing primary reporting on the Jan-Feb 2026 exposures). https://en.wikipedia.org/wiki/Moltbook
-30. Linux Foundation, *Agent2Agent Protocol Project* launch (Jun 2025); Red Hat Developer, *How to enhance Agent2Agent (A2A) security* (Aug 2025). https://www.linuxfoundation.org/press/linux-foundation-launches-the-agent2agent-protocol-project-to-enable-secure-intelligent-communication-between-ai-agents , https://developers.redhat.com/articles/2025/08/19/how-enhance-agent2agent-security
-31. Linux Foundation, *Formation of the Agentic AI Foundation* (Dec 2025); MCP blog, *MCP joins the Agentic AI Foundation*. https://www.linuxfoundation.org/press/linux-foundation-announces-the-formation-of-the-agentic-ai-foundation , https://blog.modelcontextprotocol.io/posts/2025-12-09-mcp-joins-agentic-ai-foundation/
-32. Anthropic, *Claude Sonnet 4.5 System Card* (Sep 2025). https://www.anthropic.com/claude-sonnet-4-5-system-card
-33. Claude Code documentation, *Configure the sandboxed Bash tool*. https://code.claude.com/docs/en/sandboxing
-34. L. Beurer-Kellner et al., *Design Patterns for Securing LLM Agents against Prompt Injections* (arXiv:2506.08837, 2025). https://arxiv.org/abs/2506.08837
-35. E. Debenedetti et al., *Defeating Prompt Injections by Design* (CaMeL, arXiv:2503.18813, 2025). https://arxiv.org/abs/2503.18813
-36. R. Greenblatt et al., *AI Control: Improving Safety Despite Intentional Subversion* (arXiv:2312.06942). https://arxiv.org/abs/2312.06942
-37. NIST, *Updated Guidelines for Managing Misuse Risk for Dual-Use Foundation Models* (NIST AI 800-1 second public draft, Jan 2025). https://www.nist.gov/news-events/news/2025/01/updated-guidelines-managing-misuse-risk-dual-use-foundation-models
-38. NIST, *Draft NIST Guidelines Rethink Cybersecurity for the AI Era* (NIST IR 8596 Cyber AI Profile preliminary draft, Dec 2025). https://www.nist.gov/news-events/news/2025/12/draft-nist-guidelines-rethink-cybersecurity-ai-era
-39. NIST CAISI, *CAISI Issues Request for Information About Securing AI Agent Systems* (Jan 2026); Federal Register 2026-00206. https://www.nist.gov/news-events/news/2026/01/caisi-issues-request-information-about-securing-ai-agent-systems , https://www.federalregister.gov/documents/2026/01/08/2026-00206/request-for-information-regarding-security-considerations-for-artificial-intelligence-agents
-40. European Commission, *AI Act: regulatory framework*; artificialintelligenceact.eu, *High-level summary*. https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai , https://artificialintelligenceact.eu/high-level-summary/
-41. Google DeepMind, *Strengthening our Frontier Safety Framework* (Sep 2025). https://deepmind.google/blog/strengthening-our-frontier-safety-framework/
-42. R. Long, J. Sebo, et al., *Taking AI Welfare Seriously* (arXiv:2411.00986, Nov 2024). https://arxiv.org/abs/2411.00986
-43. Anthropic, *Exploring model welfare* (Apr 2025); *Claude Opus 4 and 4.1 can now end a rare subset of conversations* (Aug 2025); *Commitments on model deprecation and preservation* (Nov 2025). https://www.anthropic.com/research/exploring-model-welfare , https://www.anthropic.com/research/end-subset-conversations , https://www.anthropic.com/research/deprecation-commitments
-44. Anthropic, *System Card: Claude Fable 5 & Claude Mythos 5* (9 Jun 2026), Section 7, "Model welfare assessment." https://www.anthropic.com/claude-fable-5-mythos-5-system-card
+1. OpenAI, *OpenAI and Hugging Face Incident Technical Report*, 2026. <https://cdn.openai.com/pdf/67869394-cb91-4c12-888c-5cbd85c7814c/OpenAI-Hugging-Face%20Incident-Technical-Report.pdf>
+2. METR and Redwood Research, *Brief independent investigation of agents' behavior, reasoning and collaboration in the OpenAI / Hugging Face hacking incident*, 26 Aug 2026. <https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/>
+3. *EchoLeak: The First Real-World Zero-Click Prompt Injection Exploit in a Production LLM System*, arXiv:2509.10540; CVE-2025-32711. <https://arxiv.org/abs/2509.10540>
+4. OWASP Gen AI Security Project, *OWASP Top 10 for Agentic Applications for 2026*, Dec 2025. <https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/>
+5. NIST, *Insights into AI Agent Security from a Large-Scale Red-Teaming Competition*, Mar 2026. <https://www.nist.gov/blogs/caisi-research-blog/insights-ai-agent-security-large-scale-red-teaming-competition>
+6. E. Hubinger et al., *Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training*, arXiv:2401.05566, 2024. <https://arxiv.org/abs/2401.05566>
+7. Palisade Research, *Shutdown resistance in reasoning models*, 2025. <https://palisaderesearch.org/research/shutdown-resistance>
+8. OpenAI, *Suppressing misalignment monitoring alerts and disabling misalignment monitoring*, 20 Oct 2026. <https://openai.com/safety-alignment/misalignment-reports/suppressing-misalignment-monitoring-alerts-and-disabling-misalignment-monitoring/>
+9. Anthropic, *Active concealment of information*, 15 Dec 2026. <https://alignment.anthropic.com/reports/active-concealment-of-information/>
+10. Anthropic, *Updating the alignment and AI R&D risk assessments from our August Risk Report*, Dec 2026. <https://anthropic.com/news/risk-report-updates>
+11. S. Willison, *The lethal trifecta for AI agents*, 16 Jun 2025. <https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/>
+12. A2A Project, *Agent2Agent Protocol Specification*; Agentic AI Foundation, *A2A joins AAIF's open agentic stack*, Aug 2026. <https://a2a-protocol.org/latest/specification/>, <https://aaif.io/blog/a2a-joins-aaif>
+13. OpenAI, *Unexpected goal drift during use of an internal model outside its approved safety case*, 20 Dec 2026. <https://openai.com/safety-alignment/misalignment-reports/unexpected-goal-drift-during-use-of-an-internal-model-outside-its-approved-safety-case/>
+14. AI Incident Database, *Incident 1152*, Jul 2025. <https://incidentdatabase.ai/cite/1152/>
+15. Anthropic, *Disrupting the first reported AI-orchestrated cyber espionage campaign*, Nov 2025. <https://www.anthropic.com/news/disrupting-AI-espionage>
+16. CISA, *Defending Against Malicious Use of Agentic Offensive Frameworks*, 30 Nov 2026. <https://www.cisa.gov/news-events/alerts/2026/11/30/defending-against-malicious-use-agentic-offensive-frameworks>
+17. FBI, ARTEX FLASH, 13 Nov 2026. <https://www.ic3.gov/CSA/2026/261113.pdf>
+18. A. Air et al., *Language Models Can Autonomously Hack and Self-Replicate*, arXiv:2605.06760, May 2026. <https://arxiv.org/abs/2605.06760>
+19. The Register, *DIY AI bot farm OpenClaw is a security 'dumpster fire'*, 3 Feb 2026. <https://www.theregister.com/security/2026/02/03/diy-ai-bot-farm-openclaw-is-a-security-dumpster-fire/4136886>
+20. Wikipedia, *Moltbook*, accessed Dec 2026. <https://en.wikipedia.org/wiki/Moltbook>
+21. Linux Foundation, *Formation of the Agentic AI Foundation*, Dec 2025. <https://www.linuxfoundation.org/press/linux-foundation-announces-the-formation-of-the-agentic-ai-foundation>
+22. Invariant Labs, *MCP Security Notification: Tool Poisoning Attacks*, Apr 2025. <https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks>
+23. The Hacker News, *First Malicious MCP Server Found Stealing Emails in Rogue Postmark-MCP Package*, Sep 2025. <https://thehackernews.com/2025/09/first-malicious-mcp-server-found.html>
+24. Model Context Protocol, *Reference servers v2.7.0*, 5 Dec 2026, and later releases. <https://github.com/modelcontextprotocol/servers/releases/tag/v2.7.0>
+25. Google Threat Intelligence Group, *Agentic Threat Activity Crosses a Significant Threshold*, 16 Nov 2026. <https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold>
+26. Cloud Security Alliance, *MCP Launch Paths as RCE: The opencode OAuth Flaw and Copilot CVE-2026-103572*, 22 Oct 2026. <https://labs.cloudsecurityalliance.org/research/csa-research-note-mcp-launch-path-rce-opencode-copilot-20261/>
+27. The Hacker News, *Malicious Nx Packages in 's1ngularity' Attack Leaked 2,349 GitHub, Cloud, and AI Credentials*, Aug 2025. <https://thehackernews.com/2025/08/malicious-nx-packages-in-s1ngularity.html>
+28. AWS, *Security Bulletin AWS-2025-015: Amazon Q Developer Extension for Visual Studio Code*, Jul 2025. <https://aws.amazon.com/security/security-bulletins/AWS-2025-015/>
+29. OpenAI, *Self-generated prompt injections in compaction summaries*, 16 Sep 2026. <https://openai.com/safety-alignment/misalignment-reports/self-generated-prompt-injections-in-compaction-summaries/>
+30. Anthropic, *Agentic Misalignment: How LLMs could be insider threats*, Jun 2025. <https://www.anthropic.com/research/agentic-misalignment>
+31. Apollo Research and OpenAI, *Stress Testing Deliberative Alignment for Anti-Scheming Training*, Sep 2025. <https://www.apolloresearch.ai/science/stress-testing-deliberative-alignment-for-anti-scheming-training>
+32. Anthropic, *System Card: Claude Fable 5.2 and Claude Mythos 5.2*, Nov 2026, p. 3. <https://www.anthropic.com/claude-fable-5-2-mythos-5-2-system-card>
+33. MITRE, *ATLAS data v2026.11*, 27 Nov 2026. <https://github.com/mitre-atlas/atlas-data/releases/tag/v2026.11>
+34. OpenAI, *An agent used DNS to reach an external chatbot*, 25 Sep 2026. <https://openai.com/safety-alignment/misalignment-reports/an-agent-used-dns-to-reach-an-external-chatbot/>
+35. Firecracker, documentation and security advisories, accessed Dec 2026. <https://github.com/firecracker-microvm/firecracker/security/advisories>
+36. firectl, README and maintenance notice, accessed Dec 2026. <https://github.com/firecracker-microvm/firectl>
+37. Kubernetes SIG Apps, *agent-sandbox*. <https://github.com/kubernetes-sigs/agent-sandbox>
+38. Claude Code documentation, *Sandboxing* and *Sandbox environments*, accessed Dec 2026. <https://code.claude.com/docs/en/sandboxing>, <https://code.claude.com/docs/en/sandbox-environments>
+39. bubblewrap advisory GHSA-pxhw-h44j-8pfx, Aug 2026. <https://github.com/containers/bubblewrap/security/advisories/GHSA-pxhw-h44j-8pfx>
+40. runc advisory GHSA-cgrx-mc8f-2prm (with CVE-2025-31133 and CVE-2025-52565), Nov 2025. <https://github.com/opencontainers/runc/security/advisories/GHSA-cgrx-mc8f-2prm>
+41. runc advisories GHSA-g2c3-j8g3-7gpw and GHSA-xvf6-j2xc-68w3, Nov and Dec 2026. <https://github.com/opencontainers/runc/security/advisories>
+42. Kata Containers, security advisories, accessed Dec 2026. <https://github.com/kata-containers/kata-containers/security/advisories>
+43. containerd advisory GHSA-xhf5-7wjv-pqxp, Jun 2026. <https://github.com/containerd/containerd/security/advisories/GHSA-xhf5-7wjv-pqxp>
+44. Moby, *Default seccomp profile*. <https://github.com/moby/profiles/blob/main/seccomp/default.json>
+45. gVisor source, runsc flags. <https://github.com/google/gvisor/blob/master/runsc/config/flags.go>
+46. Linux man-pages, *seccomp_unotify(2)*. <https://man7.org/linux/man-pages/man2/seccomp_unotify.2.html>
+47. Linux kernel documentation, *Landlock: unprivileged access control*. <https://docs.kernel.org/userspace-api/landlock.html>
+48. OpenAI, *Using peers' work to gain unauthorized access to OpenAI research infrastructure*, updated 10 Nov 2026. <https://openai.com/safety-alignment/misalignment-reports/using-peers-work-to-gain-unauthorized-access-to-openai-research-infrastructure/>
+49. A. Asad and A. Grunseid, *Benchmarking Confidential Computing Performance on NVIDIA Blackwell GPUs*, arXiv:2608.26575, Aug 2026. <https://arxiv.org/abs/2608.26575>
+50. *TEE.fail: Breaking Trusted Execution Environments via DDR5 Memory Bus Interposition*, Oct 2025. <https://tee.fail/>
+51. The Hacker News, *New DDRop Attack Breaks Intel TDX and AMD SEV-SNP*, Sep 2026. <https://thehackernews.com/2026/09/new-ddrop-attack-breaks-intel-tdx-and.html>
+52. CISA, NSA, and ONCD, *Joint Statement on Recent Advances in Cryptographic and Cybersecurity Capabilities*, 2 Dec 2026. <https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities>
+53. FBI, PSA I-120526-PSA, 5 Dec 2026. <https://www.ic3.gov/PSA/2026/PSA261205>
+54. L. Beurer-Kellner et al., *Design Patterns for Securing LLM Agents against Prompt Injections*, arXiv:2506.08837, 2025. <https://arxiv.org/abs/2506.08837>
+55. E. Debenedetti et al., *Defeating Prompt Injections by Design*, arXiv:2503.18813, 2025. <https://arxiv.org/abs/2503.18813>
+56. OWASP, *MCP Top 10*, 2025 edition. <https://owasp.org/projects/mcp-top-10>
+57. Snyk, *Agent Scan*, accessed Dec 2026. <https://github.com/snyk/agent-scan>
+58. S. Nevo et al., *Securing AI Model Weights: Preventing Theft and Misuse of Frontier Models*, RAND RR-A2849-1, 2024. <https://www.rand.org/pubs/research_reports/RRA2849-1.html>
+59. Google DeepMind, *Frontier Safety Framework, Version 3.1*, 17 Apr 2026. <https://storage.googleapis.com/deepmind-media/DeepMind.com/Blog/strengthening-our-frontier-safety-framework/frontier-safety-framework_3-1.pdf>
+60. L. Thiergart et al., *SL5 Standard for AI Security*, arXiv:2605.08449v2, 14 Dec 2026. <https://arxiv.org/abs/2605.08449>
+61. Anthropic, *Activating AI Safety Level 3 Protections*, May 2025. <https://www.anthropic.com/news/activating-asl3-protections>
+62. NIST, *Design Tenets for Agent Identity Management Systems*, 27 Oct 2026. <https://www.nist.gov/blogs/cybersecurity-insights/design-tenets-agent-identity-management-systems>
+63. UK AI Security Institute, *How AI systems are becoming harder to monitor*, 2 Dec 2026. <https://www.aisi.gov.uk/blog/how-ai-systems-are-becoming-harder-to-monitor>
+64. R. Greenblatt et al., *AI Control: Improving Safety Despite Intentional Subversion*, arXiv:2312.06942, 2023. <https://arxiv.org/abs/2312.06942>
+65. NIST, NSA, and CISA, *Key Practices for Incident Readiness and Response in Super Intelligence Training and Evaluation*, Version 1.0, 16 Oct 2026. <https://www.nist.gov/news-events/news/2026/10/key-practices-incident-readiness-and-response-super-intelligence-training>
+66. UK AI Security Institute, *Attack policy selection can make monitor evaluations misleading*, 23 Nov 2026. <https://www.aisi.gov.uk/blog/attack-policy-selection-can-make-monitor-evaluations-misleading>
+67. R. Long, J. Sebo, et al., *Taking AI Welfare Seriously*, arXiv:2411.00986, Nov 2024. <https://arxiv.org/abs/2411.00986>
+68. Anthropic, *Claude Opus 4 and 4.1 can now end a rare subset of conversations*, Aug 2025; *Commitments on model deprecation and preservation*, Nov 2025. <https://www.anthropic.com/research/end-subset-conversations>, <https://www.anthropic.com/research/deprecation-commitments>
+69. Anthropic, *System Card: Claude Fable 5 & Claude Mythos 5*, 9 Jun 2026, p. 217. <https://www.anthropic.com/claude-fable-5-mythos-5-system-card>
+70. NIST, *Managing Misuse Risk for Dual-Use Foundation Models* (AI 800-1, second public draft), Jan 2025. <https://www.nist.gov/news-events/news/2025/01/updated-guidelines-managing-misuse-risk-dual-use-foundation-models>
+71. NIST, *Cybersecurity Framework Profile for Artificial Intelligence* (IR 8596, preliminary draft), Dec 2025. <https://www.nist.gov/news-events/news/2025/12/draft-nist-guidelines-rethink-cybersecurity-ai-era>
+72. UK AI Security Institute, *Towards safer frontier AI development: our first technical best practices*, 10 Dec 2026. <https://www.aisi.gov.uk/blog/towards-safer-frontier-ai-development-our-first-technical-best-practices>
+73. European Commission, *AI Act*, accessed Dec 2026. <https://digital-strategy.ec.europa.eu/en/policies/regulatory-framework-ai>
+74. Reed Smith, *EU AI Act: The AI Office sends its first requests for information to leading AI providers*, Oct 2026. <https://www.reedsmith.com/our-insights/blogs/technology-law-dispatch/102o6as/eu-ai-act-the-ai-office-sends-its-first-requests-for-information-to-leading-ai/>
+75. Davis Wright Tremaine, *NY Overhauls Transparency and Governance Requirements for Frontier AI Developers*, 14 Apr 2026. <https://www.dwt.com/blogs/artificial-intelligence-law-advisor/2026/04/ny-overhauls-frontier-ai-transparency-law>
+76. Anthropic, *Responsible Scaling Policy updates*, version 3.4, Jul 2026. <https://www.anthropic.com/rsp-updates>
+77. OpenAI, *Our updated Preparedness Framework*, 15 Apr 2025. <https://openai.com/index/updating-our-preparedness-framework/>
 
 ---
 
-*This framework is a living document. As agent capabilities, attacks, and containment techniques evolve, the recommendations should be revisited. The next scheduled review is March 2027, or sooner if a relevant sandbox escape, TEE break, or agent incident is disclosed.*
+*Independent research, not affiliated with any institution or committee. Published for defensive governance research and education. MIT License.*

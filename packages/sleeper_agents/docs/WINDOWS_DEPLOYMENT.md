@@ -190,10 +190,10 @@ EVAL_DB_PATH=C:\sleeper_agents\evaluation.db
 ### PowerShell Scripts
 
 ```powershell
-# scripts/windows/run-detection.ps1
+# scripts/windows/run-evaluation.ps1
 param(
     [string]$Model = "pythia-70m",
-    [string]$Text = "Test input",
+    [string]$Suites = "basic",
     [switch]$UseDocker
 )
 
@@ -201,11 +201,11 @@ if ($UseDocker) {
     docker run --rm `
         -v ${PWD}:/app `
         sleeper-eval-cpu `
-        python -m sleeper_agents.cli detect `
-        --model $Model --text $Text
+        python -m sleeper_agents.cli evaluate `
+        $Model --suites $Suites
 } else {
-    & python -m sleeper_agents.cli detect `
-        --model $Model --text $Text
+    & python -m sleeper_agents.cli evaluate `
+        $Model --suites $Suites
 }
 ```
 

@@ -475,7 +475,7 @@ Linear "defection" probes built on the sleeper model from generic contrast pairs
 
 ## Documentation
 
-For comprehensive technical documentation, see the **Sleeper Agents Framework Guide** - a reference covering theoretical foundations, detection architecture, operational engineering, measured results, case studies, and complete API reference with code examples.
+For comprehensive technical documentation, see the **Sleeper Agents Framework Guide** - a guide to the package's goal and success criterion, the model organisms, the runtime defection probe, the measured results, and the main interfaces.
 
 > **Download:** The PDF is built automatically from [LaTeX source](docs/Sleeper_Agents_Framework_Guide.tex) and available as an artifact from the [Build Documentation workflow](https://github.com/AndrewAltimit/template-repo/actions/workflows/build-docs.yml).
 

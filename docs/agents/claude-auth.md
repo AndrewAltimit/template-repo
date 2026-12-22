@@ -2,7 +2,7 @@
 
 ## Why AI Agents Run on Host Machine
 
-The AI agents (issue monitor and PR review monitor) run directly on the host machine instead of in Docker containers. This is a deliberate design choice due to Claude CLI authentication limitations.
+The workflow agents (board worker, reviews, automatic fixes, and monitors) run directly on the host machine instead of in Docker containers. This is a deliberate design choice due to Claude CLI authentication limitations.
 
 ### The Authentication Problem
 
@@ -32,7 +32,6 @@ We've modified the GitHub Actions workflows to run the AI agents directly on the
 1. Access the host's Claude authentication files (automatically searched in multiple locations)
 2. Use the same environment where `claude login` was performed
 3. Maintain the security context that Claude CLI expects
-4. Fall back to `ANTHROPIC_API_KEY` if subscription auth is not available
 
 ### Implications of Host Execution
 
@@ -40,7 +39,7 @@ Running on the host machine means:
 
 1. **Python Dependencies**: Must be installed on the host with `pip3 install --user`
 2. **Claude CLI Required**: Must be installed on the host machine
-3. **Less Isolation**: The agents run with the same permissions as the runner user
+3. **No Isolation**: Claude runs with the same permissions as the runner user, with permission prompts off. See [Autonomous Mode](architecture/autonomous-mode.md)
 4. **Environment Consistency**: The host must maintain consistent Python and tool versions
 
 ### Setup Requirements
@@ -76,33 +75,17 @@ This script will:
 
 ## Potential Solutions
 
-### 1. Use API Keys Instead (Recommended for CI/CD)
+### 1. Use API Keys Instead
 
-The AI agents now automatically check for `ANTHROPIC_API_KEY` before attempting subscription authentication. If you have access to Anthropic API keys:
-- Set `ANTHROPIC_API_KEY` environment variable in your GitHub secrets or runner environment
-- This works across all environments including containers
-- More suitable for automated/CI environments
-- The agents will automatically prefer this over subscription auth when available
+Claude Code itself accepts `ANTHROPIC_API_KEY`, which also works in containers. The workflows here do not pass this variable, so using it means changing them or setting it in the runner's environment.
 
 ### 2. Run on Self-Hosted Runners
 
-If you're using self-hosted GitHub Actions runners on the same machine where you use Claude:
-- The agents could potentially run outside containers
-- Direct access to host's `~/.claude.json`
-- Requires modifying workflows to not use Docker
+This is the current setup: the workflows call `claude` on the runner, using the runner user's login.
 
 ### 3. Wait for CI/CD Authentication Support
 
 Claude CLI mentions a `setup-token` command that might support long-lived tokens for CI/CD, but this feature may not be fully available yet.
-
-## Current Implementation
-
-The AI agents now have enhanced authentication handling:
-
-1. **Automatic Detection**: The agents search multiple locations for Claude authentication files
-2. **API Key Priority**: If `ANTHROPIC_API_KEY` is set, it's used automatically (no subscription auth needed)
-3. **Better Error Messages**: Detailed troubleshooting information when authentication fails
-4. **PATH Enhancement**: Automatically adds common npm global directories to find Claude CLI
 
 ## Future Improvements
 

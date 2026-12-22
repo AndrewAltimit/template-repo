@@ -2,441 +2,87 @@
 
 ## Overview
 
-This document describes a two-stage automated pipeline for continuous codebase improvement:
+Two optional workflows use agents to find and discuss work:
 
-1. **Daily Codebase Analysis Pipeline** - Deep inspection of main branch with automated issue creation
-2. **Multi-Agent Backlog Refinement Pipeline** - Scheduled review of backlog items by multiple agents
+1. **Codebase analysis** (`.github/workflows/codebase-analysis.yml`): agents read the code and create issues
+2. **Backlog refinement** (`.github/workflows/backlog-refinement.yml`): agents comment on open issues
 
-Both pipelines are implemented in the Rust `github-agents` CLI (`tools/rust/github-agents-cli/`) and run via `.github/workflows/codebase-analysis.yml` and `.github/workflows/backlog-refinement.yml`. Scheduled runs are disabled by default (manual `workflow_dispatch` only). Gemini and Codex are [legacy / not allowed](agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed) and must not be selected as analysis or refinement agents.
+Both run the Rust `github-agents` CLI (`tools/rust/github-agents-cli/`). Both are **manual only** (their schedules are commented out), default to a dry run, and require the repository variable `ENABLE_AGENTS` to be `true`.
 
-The workflow follows the existing pattern: Issues are created with analysis data, admin reviews and approves via `[Approved]` comment, then the Issue Monitor Agent creates PRs.
+Neither starts any implementation. An issue they create needs an `[Approved][Agent]` comment from an approver, after which the [board worker](board-workflow.md) picks it up.
 
-```
-[Daily Analysis] → [Issues Created] → [Admin Review] → [Approved] → [PR Created]
-                         ↓
-              [Backlog Refinement]
-                         ↓
-           [Multi-Agent Comments]
-```
+Gemini and Codex are [legacy / not allowed](agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed); the CLI skips them.
 
 ---
 
-## Part 1: Daily Codebase Analysis Pipeline
+## Part 1: Codebase Analysis
 
-### Purpose
+### How It Works
 
-Automatically pull main branch, perform deep analysis, and create GitHub issues for:
-- Code quality improvements
-- Security vulnerabilities
-- Performance optimizations
-- Technical debt reduction
-- Documentation gaps
-- Test coverage improvements
-- Dependency updates
-- Architectural refactoring opportunities
+1. Files are selected by glob pattern
+2. Each selected agent gets the same prompt and returns findings
+3. Findings below the minimum priority are dropped
+4. Findings that match a recent issue are dropped (see below)
+5. The rest become issues, up to the limit, and are added to the project board if `board-manager` is available
 
-### Architecture
+### Workflow Inputs
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    Daily Codebase Analysis Pipeline                  │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐          │
-│  │   Pull Main  │───▶│Deep Analysis │───▶│ Deduplicate  │          │
-│  │    Branch    │    │   Agents     │    │  & Filter    │          │
-│  └──────────────┘    └──────────────┘    └──────────────┘          │
-│                             │                   │                    │
-│                             ▼                   ▼                    │
-│                      ┌──────────────┐    ┌──────────────┐          │
-│                      │   Claude     │    │Create Issues │          │
-│                      │   OpenCode   │    │  On Board    │          │
-│                      │   Crush      │    └──────────────┘          │
-│                      │              │           │                   │
-│                      └──────────────┘           ▼                   │
-│                                          ┌──────────────┐          │
-│                                          │Admin Review  │          │
-│                                          │  Required    │          │
-│                                          └──────────────┘          │
-│                                                                      │
-└─────────────────────────────────────────────────────────────────────┘
-```
+| Input | Default |
+|-------|---------|
+| `agents` | `claude` |
+| `max-issues` | `3` |
+| `min-priority` | `P2` (P0 is highest, P3 lowest) |
+| `dry-run` | `true` |
+| `include-paths` | `packages/**/*.py,tools/**/*.py` |
 
-### Analysis Categories
+### Issue Format
 
-Each agent specializes in different analysis types:
+Each issue has a category, priority, effort estimate, summary, details, affected files, and a suggested fix. It is labelled `automated`, `needs-review`, and `agentic-analysis`, plus its category and priority.
 
-| Agent | Primary Focus | Analysis Types |
-|-------|---------------|----------------|
-| Claude | Architecture & Design | Patterns, refactoring, complexity |
-| OpenCode | Tech Debt & Maintenance | Dependencies, deprecations |
+The issue footer says to reply with `[Approved]`. The board worker needs the agent's name as well: `[Approved][Claude]`.
 
-### Issue Creation Format
+### Deduplication
 
-Generated issues follow a standardized format for easy review:
-
-```markdown
-## [Analysis Type]: Brief Description
-
-**Category**: Security / Performance / Quality / Tech Debt / Documentation
-**Priority**: P0 (Critical) / P1 (High) / P2 (Medium) / P3 (Low)
-**Effort Estimate**: XS / S / M / L / XL
-**Discovered By**: claude / opencode / crush
-**Analysis Run**: 2025-01-09
-
-### Summary
-[1-2 sentence description of the issue]
-
-### Details
-[Detailed explanation with code references]
-
-### Affected Files
-- `path/to/file1.py:L42-L58`
-- `path/to/file2.py:L100`
-
-### Suggested Fix
-[Agent's recommended approach]
-
-### Evidence
-[Code snippets, metrics, or analysis output supporting the issue]
-
----
-*Generated by Codebase Analysis Pipeline*
-*Awaiting admin review - reply with `[Approved]` to create PR*
-```
-
-### Deduplication Strategy
-
-Before creating new issues:
-
-1. **Search existing issues** - Query open issues for similar titles/content
-2. **Memory lookup** - Check if similar issue was recently created
-3. **Semantic similarity** - Use embeddings to find conceptually similar issues
-4. **Hash-based tracking** - Store hash of (file, line range, issue type) to prevent exact duplicates
-
-### Pipeline Configuration
-
-```yaml
-# codebase-analysis-config.yml
-
-analysis:
-  # Schedule: Run daily at 3 AM UTC (off-peak hours)
-  schedule: "0 3 * * *"
-
-  # Analysis scope
-  include_paths:
-    - "packages/**/*.py"
-    - "tools/**/*.py"
-    - "automation/**/*.py"
-  exclude_paths:
-    - "**/tests/**"
-    - "**/__pycache__/**"
-    - "**/node_modules/**"
-
-  # Issue limits (to prevent flooding)
-  max_issues_per_run: 5
-  max_issues_per_category: 2
-
-  # Priority thresholds (only create issues above threshold)
-  min_priority: P2  # Skip P3 (low priority) issues
-
-  # Agent selection
-  agents:
-    - claude    # Architecture analysis
-    - opencode  # Maintenance analysis
-
-issue_creation:
-  # Auto-add to project board
-  add_to_board: true
-  board_status: "Todo"
-
-  # Labels to apply
-  labels:
-    - "automated"
-    - "needs-review"
-    - "agentic-analysis"
-
-  # Assign to admin for review
-  assignee: null  # null = unassigned, let admin self-assign
-
-deduplication:
-  # Check window for duplicates
-  lookback_days: 30
-
-  # Similarity threshold (0.0-1.0)
-  similarity_threshold: 0.8
-
-  # Store dedup hashes in memory service
-  use_memory: true
-```
+Each issue carries a hidden fingerprint: a hash of its category, priority, first affected file and line, and the first words of its title. A finding is skipped if an issue from the last 30 days has the same fingerprint. The same problem described in different words is not recognized.
 
 ---
 
-## Part 2: Multi-Agent Backlog Refinement Pipeline
+## Part 2: Backlog Refinement
 
-### Purpose
+### How It Works
 
-Periodically review backlog items with multiple agents to:
-- Add unique insights as comments
-- Identify blockers or dependencies
-- Suggest implementation approaches
-- Flag issues that may be obsolete
-- Prioritize or reprioritize based on new context
+1. The workflow selects open issues between the minimum age and 365 days, without the labels `blocked`, `wontfix`, or `in-progress`
+2. Each agent reads the issue and its comments from its own perspective: Claude (architecture), OpenCode (maintainability), Crush (implementation)
+3. An agent is told to answer only if it has something new to add. Answers under 50 characters are dropped
+4. The rest are posted as comments
 
-### Architecture
+A hidden marker in each comment keeps the same agent from commenting on that issue again for 14 days. Whether a comment repeats an earlier one is left to the model; the tool does not compare them.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                 Multi-Agent Backlog Refinement Pipeline             │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  ┌──────────────┐    ┌──────────────────────────────────┐          │
-│  │Query Backlog │───▶│      Agent Review Round          │          │
-│  │    Items     │    │                                   │          │
-│  └──────────────┘    │  ┌─────────┐  ┌─────────┐        │          │
-│                      │  │ Claude  │  │OpenCode │        │          │
-│                      │  └────┬────┘  └────┬────┘        │          │
-│                      │       │            │              │          │
-│                      │  ┌────▼────┐  ┌────▼────┐        │          │
-│                      │  │ Insight │  │ Insight │        │          │
-│                      │  └────┬────┘  └────┬────┘        │          │
-│                      │       │            │              │          │
-│                      │  ┌─────────┐  ┌─────────┐        │          │
-│                      │  │  Crush  │  │   ...   │        │          │
-│                      │  └────┬────┘  └────┬────┘        │          │
-│                      │       │            │              │          │
-│                      │  ┌────▼────┐  ┌────▼────┐        │          │
-│                      │  │ Insight │  │ Insight │        │          │
-│                      │  └────┬────┘  └────┬────┘        │          │
-│                      │       └──────┬──────┘            │          │
-│                      └──────────────┼───────────────────┘          │
-│                                     ▼                               │
-│                      ┌──────────────────────────────────┐          │
-│                      │     Deduplicate & Post           │          │
-│                      │     Unique Comments              │          │
-│                      └──────────────────────────────────┘          │
-│                                                                      │
-└─────────────────────────────────────────────────────────────────────┘
-```
+### Workflow Inputs
 
-### Agent Review Prompts
-
-Each agent reviews issues with specialized focus:
-
-**Claude Code** (Architecture Focus):
-```
-Review this GitHub issue and provide architectural insights:
-1. Are there design patterns that would help?
-2. Are there existing utilities in the codebase that could be reused?
-3. Are there potential breaking changes or migration needs?
-4. What's the recommended implementation order?
-
-Only comment if you have a UNIQUE insight not already in the issue or comments.
-```
-
-**OpenCode** (Maintenance Focus):
-```
-Review this GitHub issue for maintainability:
-1. Will this create technical debt?
-2. Are there documentation requirements?
-3. Does this need coordination with other systems?
-4. Should this be broken into smaller issues?
-
-Only add a comment if you have something UNIQUE to contribute.
-```
-
-### Comment Deduplication
-
-Before posting a comment:
-
-1. **Extract existing insights** - Parse all existing comments
-2. **Semantic comparison** - Compare new insight against existing
-3. **Keyword overlap** - Check for significant word overlap
-4. **Agent attribution** - Track which agents have already commented
-
-### Comment Format
-
-```markdown
-### Insight from [Agent Name]
-
-[The unique insight or suggestion]
-
-#### Context
-[Supporting details or code references]
-
----
-*Backlog refinement by [agent] on [date]*
-*This is an automated analysis - human review recommended*
-```
-
-### Tracking Comments
-
-Use HTML comment markers to track refinement:
-
-```html
-<!-- backlog-refinement:claude:2025-01-09:abc123 -->
-```
-
-This prevents the same agent from commenting twice on the same issue within a configurable window.
-
-### Pipeline Configuration
-
-```yaml
-# backlog-refinement-config.yml
-
-refinement:
-  # Schedule: Run twice weekly (Tuesday and Friday)
-  schedule: "0 10 * * 2,5"
-
-  # Query parameters
-  query:
-    status: "Todo"           # Only review Todo items
-    min_age_days: 3          # Skip recently created issues
-    max_age_days: 90         # Skip very old issues
-    exclude_labels:
-      - "blocked"
-      - "wontfix"
-      - "in-progress"
-
-  # Agent rotation (different agents each run)
-  agents:
-    round_1:  # First run of week
-      - claude
-    round_2:  # Second run of week
-      - opencode
-      - crush
-
-  # Or use all agents each time
-  # agents: [claude, opencode, crush]
-
-  # Limits
-  max_issues_per_run: 10
-  max_comments_per_issue: 2
-
-comment_rules:
-  # Minimum insight length
-  min_length: 50
-
-  # Maximum insight length
-  max_length: 500
-
-  # Similarity threshold for dedup
-  similarity_threshold: 0.7
-
-  # Cooldown: Don't let same agent comment on same issue within X days
-  agent_cooldown_days: 14
-```
+| Input | Default |
+|-------|---------|
+| `agents` | `claude` |
+| `max-issues` | `5` |
+| `max-comments` | `2` per issue |
+| `min-age-days` | `3` |
+| `dry-run` | `true` |
+| `enable-issue-management` | No effect at present |
 
 ---
 
 ## Implementation
 
-The original Python plan (`packages/github_agents/`) was replaced by the Rust CLI. Current locations:
-
 | Component | Location |
 |-----------|----------|
-| Analyzer trait and agent analyzers | `tools/rust/github-agents-cli/src/analyzers/` (`agent.rs`, `finding.rs`) |
-| Issue creator with deduplication | `tools/rust/github-agents-cli/src/creators/issue.rs` |
-| Backlog refinement monitor | `tools/rust/github-agents-cli/src/monitor/refinement.rs` |
-| Daily analysis workflow | `.github/workflows/codebase-analysis.yml` |
-| Backlog refinement workflow | `.github/workflows/backlog-refinement.yml` |
+| Analyzer and finding format | `tools/rust/github-agents-cli/src/analyzers/` |
+| Issue creation and deduplication | `tools/rust/github-agents-cli/src/creators/issue.rs` |
+| Backlog refinement | `tools/rust/github-agents-cli/src/monitor/refinement.rs` |
 
-CLI entry points: `github-agents analyze` and `github-agents refinement-monitor`. The YAML blocks above describe tunable parameters; the workflows pass them as inputs rather than reading separate config files.
-
----
+Run them locally with `github-agents analyze --dry-run` and `github-agents refinement-monitor --dry-run`.
 
 ## Security Considerations
 
-1. **Rate Limiting** - Prevent API exhaustion
-   - Max issues created per day
-   - Max comments per issue
-   - Cooldown between runs
-
-2. **Access Control** - Issues still require admin approval
-   - All generated issues marked `needs-review`
-   - `[Approved]` keyword still required for PR creation
-   - Agents cannot self-approve
-
-3. **Content Validation** - Prevent injection
-   - Sanitize agent outputs
-   - Validate issue content
-   - Filter sensitive information
-
-4. **Audit Trail** - Track all automated actions
-   - Log all issue creations
-   - Track comment history
-   - Store in memory for analysis
-
----
-
-## Metrics & Monitoring
-
-Track pipeline effectiveness:
-
-1. **Creation Metrics**
-   - Issues created per run
-   - Issues approved vs rejected
-   - Time to approval
-   - PR success rate
-
-2. **Refinement Metrics**
-   - Comments added per run
-   - Unique insights vs duplicates
-   - Agent contribution distribution
-
-3. **Quality Metrics**
-   - Issues that led to successful PRs
-   - Agent accuracy by category
-   - False positive rate
-
----
-
-## Example Workflow Output
-
-### Daily Analysis Run
-
-```
-=== Codebase Analysis Pipeline ===
-Run: 2025-01-09 03:00:00 UTC
-
-Agents Used:
-- Claude (architecture)
-- OpenCode (maintenance)
-
-Analysis Results:
-- Claude: 4 findings
-- OpenCode: 2 findings
-
-Deduplication:
-- 2 duplicates filtered (similar to existing issues)
-- 1 below priority threshold (P3)
-
-Issues Created: 3
-- #142: [Security] SQL injection risk in query builder (P1)
-- #143: [Performance] N+1 query in user loader (P2)
-- #144: [Architecture] Circular dependency in utils (P2)
-
-All issues added to board with status: Todo
-Awaiting admin review.
-```
-
-### Backlog Refinement Run
-
-```
-=== Backlog Refinement Pipeline ===
-Run: 2025-01-09 10:00:00 UTC
-
-Issues Reviewed: 8
-Agents: Claude, OpenCode
-
-Comments Added:
-- Issue #98: Claude added implementation suggestion
-- Issue #102: OpenCode identified a maintenance concern
-- Issue #105: (skipped - all insights already present)
-- Issue #108: Claude suggested breaking into smaller issues
-
-Summary:
-- 3 unique insights added
-- 5 issues had no new insights to add
-- 0 issues flagged for closure
-```
+- Trigger keywords in the agents' text are neutralized, so a generated issue or comment cannot approve itself
+- Issue text and comments are given to refinement agents as untrusted input. That is an instruction to the model, not a barrier
+- Claude runs on the runner host with permission prompts off, also in a dry run. A dry run stops the tool from posting; it does not restrict the agent

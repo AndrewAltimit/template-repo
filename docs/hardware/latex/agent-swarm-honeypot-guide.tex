@@ -1,1488 +1,875 @@
 \documentclass[11pt,letterpaper]{article}
+\input{../../latex/report-style}
 
-% ============================================================================
-% PACKAGES
-% ============================================================================
-\usepackage[utf8]{inputenc}
-\usepackage[T1]{fontenc}
-\usepackage{helvet}
-\renewcommand{\familydefault}{\sfdefault}
-\usepackage[margin=0.85in, headheight=32pt, headsep=18pt, footskip=30pt]{geometry}
-\usepackage{graphicx}
-\usepackage[table]{xcolor}
-\usepackage{tikz}
-\usepackage{tcolorbox}
-\usepackage{booktabs}
-\usepackage{enumitem}
-\usepackage{xurl}
-\usepackage{hyperref}
-\usepackage{fancyhdr}
-\usepackage{titlesec}
-\usepackage{titletoc}
-\usepackage{upquote}
-\usepackage{amsmath,amssymb}
-\usepackage{array}
-\usepackage{longtable}
-\usepackage{colortbl}
-\usepackage{pifont}
-\usepackage{setspace}
-\usepackage{parskip}
-\usepackage{caption}
-\usepackage{tabularx}
-\usepackage{float}
-\usepackage{needspace}
-\usepackage{flafter}
-
-% Ragged-right paragraph columns
-\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
-\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
-
-\usetikzlibrary{shapes.geometric, shapes.misc, shapes.symbols, arrows.meta, positioning, calc, decorations.pathreplacing, backgrounds, fit}
-
-% ============================================================================
-% COLOR DEFINITIONS - Deception Program Theme (deep indigo + amber)
-% ============================================================================
-% Primary: deep indigo - detection, telemetry, the defender's side
-\definecolor{deepindigo}{HTML}{1A237E}
-\definecolor{indigo}{HTML}{3949AB}
+% Palette: deep indigo (defender) and honey amber (decoys)
 \definecolor{nightink}{HTML}{0D1333}
-% Accent: honey amber - decoys, tripwires, alerts
+\definecolor{deepindigo}{HTML}{1A237E}
 \definecolor{honeyamber}{HTML}{FFA000}
-\definecolor{darkamber}{HTML}{C77700}
-\definecolor{alertcrimson}{HTML}{C62828}
-% Domain colors
+\definecolor{darkamber}{HTML}{B36B00}
+\definecolor{alertcrimson}{HTML}{B3261E}
 \definecolor{ledgerviolet}{HTML}{6A1B9A}
-\definecolor{sensorteal}{HTML}{00838F}
-\definecolor{proxygray}{HTML}{78909C}
-\definecolor{campaignred}{HTML}{AD1457}
-% Neutrals
 \definecolor{paleindigo}{HTML}{EEF0FA}
-\definecolor{medgray}{HTML}{BDC3C7}
-\definecolor{softslate}{HTML}{5C6480}
-\definecolor{textdark}{HTML}{1C2233}
-
-\color{textdark}
-
-\captionsetup[figure]{font={small,sf}, labelfont={bf,color=deepindigo}, skip=8pt, margin=0.5cm}
-
-% ============================================================================
-% HYPERREF SETUP
-% ============================================================================
+\reporttheme{nightink}{deepindigo}{darkamber}
+\reportmeta{HONEYPOT-2026-HW-004}{Agent Swarm Honeypot Guide, v2.0}
 \hypersetup{
-  colorlinks=true,
-  linkcolor=deepindigo,
-  citecolor=darkamber,
-  urlcolor=indigo,
-  pdftitle={Detecting Autonomous Agent Swarms with Deception: A Program Guide (v1.1, September 2026)},
+  pdftitle={Detecting Autonomous Agent Swarms with Deception: A Program Guide (v2.0, December 2026)},
   pdfauthor={Hardware Systems Documentation},
   pdfsubject={Deception program design for detecting, attributing, and reporting autonomous AI agent swarms},
-  pdfkeywords={deception, honeypot, AI agents, agent swarms, detection, attribution, provider reporting}
-}
-\urlstyle{same}
+  pdfkeywords={deception, honeypot, AI agents, agent swarms, detection, attribution, provider reporting}}
+\reportbox{warnbox}{Caution}{alertcrimson}
 
-% ============================================================================
-% SPACING AND TYPOGRAPHY
-% ============================================================================
-\setstretch{1.15}
-\setlength{\parskip}{0.55em}
-\setlist{nosep, leftmargin=1.5em, itemsep=0.3em, topsep=0.2em}
-\setlist[itemize]{label=\textcolor{darkamber}{\small\textbullet}}
-\setlist[enumerate]{label=\textcolor{deepindigo}{\bfseries\arabic*.}}
-\emergencystretch=2em
-\renewcommand{\arraystretch}{1.3}
-\setlength{\tabcolsep}{6pt}
-\clubpenalty=10000
-\widowpenalty=10000
-
-% ============================================================================
-% PAGE STYLE - Honeycomb mark (deception theme)
-% ============================================================================
-\newcommand{\hexcell}[3]{% x, y, style
-  \draw[#3] ($(#1,#2)+(0:0.11)$) -- ($(#1,#2)+(60:0.11)$) -- ($(#1,#2)+(120:0.11)$) --
-    ($(#1,#2)+(180:0.11)$) -- ($(#1,#2)+(240:0.11)$) -- ($(#1,#2)+(300:0.11)$) -- cycle;%
-}
-
-\renewcommand{\sectionmark}[1]{\markboth{\thesection\quad #1}{}}
-
-\pagestyle{fancy}
-\fancyhf{}
-\fancyhead[L]{%
-  \begin{tikzpicture}[baseline=-0.5ex]
-    \hexcell{0}{0.1}{deepindigo, opacity=0.6, line width=0.6pt}
-    \hexcell{0.33}{0.29}{deepindigo, opacity=0.6, line width=0.6pt}
-    \hexcell{0.33}{-0.09}{honeyamber, fill=honeyamber, opacity=0.85, line width=0.6pt}
-    \hexcell{0.66}{0.1}{deepindigo, opacity=0.6, line width=0.6pt}
-    \hexcell{0.99}{0.29}{deepindigo, opacity=0.6, line width=0.6pt}
-  \end{tikzpicture}
-  \hspace{0.4em}\textcolor{nightink}{\textsf{\small Agent Swarm Honeypot Guide \textbar{} v1.1}}%
-}
-\fancyhead[R]{\textcolor{softslate}{\textsf{\footnotesize\nouppercase{\leftmark}}}\hspace{0.8em}\textcolor{honeyamber}{\rule[-0.3ex]{1pt}{1.2em}}\hspace{0.8em}\textcolor{nightink}{\textsf{\small\bfseries\thepage}}}
-\fancyfoot[L]{\textcolor{softslate}{\scriptsize\textsf{HONEYPOT-2026-HW-004}}}
-\fancyfoot[R]{\textcolor{softslate}{\scriptsize\textsf{Defensive detection, attribution, and reporting}}}
-\renewcommand{\headrulewidth}{0.4pt}
-\renewcommand{\headrule}{\hbox to\headwidth{\color{medgray}\leaders\hrule height \headrulewidth\hfill}}
-\renewcommand{\footrulewidth}{0pt}
-\fancyheadoffset{0pt}
-
-\fancypagestyle{plain}{%
-  \fancyhf{}%
-  \fancyfoot[L]{\textcolor{softslate}{\scriptsize\textsf{HONEYPOT-2026-HW-004}}}%
-  \fancyfoot[R]{\textcolor{nightink}{\small\textsf{\bfseries\thepage}}}%
-  \renewcommand{\headrulewidth}{0pt}%
-}
-
-% ============================================================================
-% SECTION FORMATTING
-% ============================================================================
-\titleformat{\section}
-  {\normalfont\LARGE\bfseries\color{nightink}}
-  {\textcolor{honeyamber}{\thesection}}{0.7em}{}
-  [\vspace{-0.35em}{\color{honeyamber}\rule{\textwidth}{1.5pt}\hspace{-\textwidth}\color{deepindigo}\rule{3cm}{1.5pt}}]
-\titleformat{name=\section, numberless}
-  {\normalfont\LARGE\bfseries\color{nightink}}
-  {}{0pt}{}
-  [\vspace{-0.35em}{\color{honeyamber}\rule{\textwidth}{1.5pt}\hspace{-\textwidth}\color{deepindigo}\rule{3cm}{1.5pt}}]
-\titleformat{\subsection}
-  {\normalfont\Large\bfseries\color{nightink}}
-  {\textcolor{darkamber}{\thesubsection}}{0.6em}{}
-\titleformat{\subsubsection}
-  {\normalfont\large\color{softslate}\bfseries}
-  {\thesubsubsection}{0.5em}{}
-
-\titlespacing*{\section}{0pt}{2.5ex plus 1ex minus .2ex}{2.2ex plus .2ex}
-\titlespacing*{\subsection}{0pt}{2.4ex plus 1ex minus .2ex}{1.1ex plus .2ex}
-
-% Keep headings with enough following material to avoid orphans.
-% Sections flow on (no forced page per section) so short sections do not
-% leave half-empty pages. \Needspace (not \needspace) breaks only when the
-% space is actually short, instead of pulling headings to the next page.
-\newcommand{\sectionbreak}{\Needspace{14\baselineskip}}
-\newcommand{\subsectionbreak}{\Needspace{7\baselineskip}}
-
-% Float placement: allow large figures near their text, avoid float-only pages
-\renewcommand{\topfraction}{0.9}
-\renewcommand{\bottomfraction}{0.6}
-\renewcommand{\textfraction}{0.1}
-\renewcommand{\floatpagefraction}{0.75}
-\setcounter{topnumber}{2}
-\setcounter{totalnumber}{3}
-
-\setcounter{tocdepth}{2}
-
-% Table of contents styling
-\titlecontents{section}[2.3em]
-  {\addvspace{0.3em}\bfseries\color{nightink}}
-  {\contentslabel[\textcolor{honeyamber}{\thecontentslabel}]{2.3em}}
-  {}
-  {\hfill\contentspage}
-\titlecontents{subsection}[4.9em]
-  {\addvspace{0.05em}\color{textdark}\small}
-  {\contentslabel[\textcolor{softslate}{\thecontentslabel}]{2.6em}}
-  {}
-  {\titlerule*[0.7pc]{.}\contentspage}
-\titlecontents{figure}[2.6em]
-  {\addvspace{0.2em}\small\color{textdark}}
-  {\contentslabel[\textcolor{deepindigo}{\bfseries\thecontentslabel}]{2.6em}}
-  {}
-  {\titlerule*[0.7pc]{.}\contentspage}
-
-% ============================================================================
-% TCOLORBOX ENVIRONMENTS - one consistent callout family
-% ============================================================================
-\tcbuselibrary{skins,breakable,hooks,raster}
-
-\tcbset{
-  callout/.style={
-    enhanced,
-    boxrule=0pt, leftrule=3.5pt, arc=0pt, outer arc=0pt,
-    left=11pt, right=11pt, top=4pt, bottom=7pt,
-    toptitle=6pt, bottomtitle=0pt, titlerule=0pt,
-    fonttitle=\bfseries\sffamily\small,
-    before skip=9pt, after skip=11pt
-  }
-}
-
-% Key principle / key takeaways (indigo)
-\newtcolorbox{keybox}[1][Key Principle]{
-  callout,
-  colback=deepindigo!6, colframe=deepindigo,
-  colbacktitle=deepindigo!6, coltitle=deepindigo,
-  title={\ding{72}\hspace{0.5em}#1}
-}
-
-% Scope / boundaries (amber)
-\newtcolorbox{scopebox}[1][Scope]{
-  callout,
-  colback=honeyamber!11, colframe=darkamber,
-  colbacktitle=honeyamber!11, coltitle=darkamber,
-  title={\ding{110}\hspace{0.5em}#1}
-}
-
-% Caution (crimson)
-\newtcolorbox{warnbox}[1][Caution]{
-  callout,
-  colback=alertcrimson!5, colframe=alertcrimson,
-  colbacktitle=alertcrimson!5, coltitle=alertcrimson,
-  title={\ding{115}\hspace{0.5em}#1}
-}
-
-% Note / cross-reference (teal)
-\newtcolorbox{notebox}[1][Note]{
-  callout,
-  colback=sensorteal!6, colframe=sensorteal,
-  colbacktitle=sensorteal!6, coltitle=sensorteal,
-  title={\ding{228}\hspace{0.5em}#1}
-}
-
-% Section-opening summary
-\newtcolorbox{inbriefbox}{
-  enhanced, sidebyside, lefthand width=1.35cm, sidebyside align=top seam,
-  sidebyside gap=12pt,
-  colback=paleindigo, colframe=paleindigo, boxrule=0pt, arc=2pt,
-  left=9pt, right=11pt, top=7pt, bottom=7pt,
-  segmentation style={draw=honeyamber, line width=1.4pt, solid},
-  fontupper=\scriptsize\bfseries\color{deepindigo},
-  fontlower=\small\color{textdark},
-  before skip=4pt, after skip=12pt
-}
-\newcommand{\inbrief}[1]{\begin{inbriefbox}IN\\BRIEF\tcblower #1\end{inbriefbox}}
-
-% Checklist cards
-\tcbset{
-  checkcard/.style={
-    enhanced, colback=white, colframe=deepindigo, boxrule=0.6pt, arc=3pt,
-    colbacktitle=deepindigo, coltitle=white, fonttitle=\bfseries\sffamily\small,
-    left=6pt, right=6pt, top=6pt, bottom=6pt, fontupper=\small, before upper=\raggedright
-  }
-}
-
-% Checklist items
+\newcommand{\rf}[1]{~[\ref{ref:#1}]}
+\newcommand{\rff}[2]{~[\ref{ref:#1}, \ref{ref:#2}]}
 \newlist{checklist}{itemize}{1}
-\setlist[checklist]{label=\textcolor{deepindigo}{$\square$}, leftmargin=1.5em, nosep, itemsep=0.45em}
-
-% Table helpers
-\newcommand{\hd}[1]{\textcolor{white}{\bfseries #1}}
-\newcommand{\tablefinish}{\arrayrulecolor{deepindigo}\specialrule{0.8pt}{0pt}{0pt}\arrayrulecolor{black}}
-\newcommand{\zebra}{\rowcolors{2}{white}{paleindigo!75}}
-
-% Shared TikZ styles
+\setlist[checklist]{label={\color{deepindigo}$\square$},leftmargin=1.6em}
 \tikzset{
-  arr/.style={-{Stealth[scale=0.9]}, line width=0.8pt, deepindigo},
-  darr/.style={-{Stealth[scale=0.9]}, line width=0.8pt, deepindigo, dashed},
-  aarr/.style={-{Stealth[scale=0.9]}, line width=0.8pt, darkamber, dashed},
-  flowstep/.style={rectangle, rounded corners=3pt, draw=deepindigo, fill=paleindigo, line width=0.6pt, align=center, text=textdark},
-  decoy/.style={rectangle, rounded corners=3pt, draw=darkamber, fill=honeyamber!18, line width=0.6pt, align=center, text=textdark},
-  observe/.style={rectangle, rounded corners=3pt, draw=sensorteal, fill=sensorteal!10, line width=0.6pt, align=center, text=textdark},
-  hot/.style={rectangle, rounded corners=3pt, draw=campaignred, fill=campaignred!10, line width=0.8pt, align=center, text=textdark},
-  quiet/.style={rectangle, rounded corners=3pt, draw=proxygray, fill=proxygray!12, line width=0.6pt, align=center, text=textdark},
-  store/.style={cylinder, shape border rotate=90, aspect=0.22, draw=ledgerviolet, fill=ledgerviolet!10, line width=0.7pt, align=center, text=textdark},
-  lbl/.style={font=\sffamily\scriptsize, text=softslate},
-  colhead/.style={font=\sffamily\scriptsize\bfseries, text=softslate},
+  decoy/.style={rsnode,draw=darkamber,fill=honeyamber!14},
+  ledger/.style={rsnode,draw=ledgerviolet,fill=ledgerviolet!8},
+  every node/.append style={execute at begin node={\hyphenpenalty=10000\exhyphenpenalty=10000\relax}},
+  alertflow/.style={rsflow,draw=darkamber,dashed},
 }
 
-% ============================================================================
-% DOCUMENT
-% ============================================================================
+% Break long URLs anywhere except right after the scheme
+\renewcommand{\UrlBigBreaks}{}
 \begin{document}
 
-% ============================================================================
-% COVER
-% ============================================================================
+% ---------------------------------------------------------------- COVER
 \begin{titlepage}
 \thispagestyle{empty}
-\begin{tikzpicture}[remember picture, overlay]
+\newcommand{\hexpath}[2]{++(0:#1) -- ++(120:#1) -- ++(180:#1) -- ++(240:#1) -- ++(300:#1) -- ++(0:#1) -- cycle}
+\begin{tikzpicture}[remember picture,overlay]
   \coordinate (NW) at (current page.north west);
   \coordinate (NE) at (current page.north east);
-
-  % Dark band and accent stripe
-  \fill[nightink] (NW) rectangle ([yshift=-16.2cm]NE);
-  \fill[honeyamber] ([yshift=-16.2cm]NW) rectangle ([yshift=-16.4cm]NE);
-
-  % Honeycomb field: faint cells, a few amber decoys, one touched decoy
+  \fill[nightink] (NW) rectangle ([yshift=-18.6cm]NE);
+  \fill[honeyamber] ([yshift=-18.6cm]NW) rectangle ([yshift=-18.75cm]NE);
   \begin{scope}
-    \clip (NW) rectangle ([yshift=-16.2cm]NE);
-    \foreach \c in {0,...,12} {
-      \foreach \r in {0,...,15} {
-        \pgfmathsetmacro{\hx}{8.6 + \c*0.93}
-        \pgfmathsetmacro{\hy}{0.2 - \r*1.074 - mod(\c,2)*0.537}
-        \pgfmathsetmacro{\op}{0.05 + 0.028*\c}
-        \draw[paleindigo, opacity=\op, line width=0.6pt]
-          ($(NW)+(\hx,\hy)$) ++(0:0.57) -- ++(120:0.57) -- ++(180:0.57) -- ++(240:0.57) -- ++(300:0.57) -- ++(0:0.57) -- cycle;
-      }
+    \clip (NW) rectangle ([yshift=-18.6cm]NE);
+    \foreach \c in {0,...,12} { \foreach \r in {0,...,17} {
+      \pgfmathsetmacro{\hx}{8.6+\c*0.93}\pgfmathsetmacro{\hy}{0.2-\r*1.074-mod(\c,2)*0.537}
+      \pgfmathsetmacro{\op}{0.05+0.028*\c}
+      \draw[paleindigo,opacity=\op,line width=0.6pt] ($(NW)+(\hx,\hy)$) \hexpath{0.57}{};
+    } }
+    \foreach \c/\r/\o in {6/3/0.55,9/6/0.75,11/2/0.6,8/11/0.5,12/8/0.7,5/14/0.35} {
+      \pgfmathsetmacro{\hx}{8.6+\c*0.93}\pgfmathsetmacro{\hy}{0.2-\r*1.074-mod(\c,2)*0.537}
+      \fill[honeyamber,opacity=\o] ($(NW)+(\hx,\hy)$) \hexpath{0.57}{};
     }
-    \foreach \c/\r/\o in {6/3/0.55, 9/6/0.75, 11/2/0.6, 8/10/0.5, 12/8/0.7, 4/12/0.35} {
-      \pgfmathsetmacro{\hx}{8.6 + \c*0.93}
-      \pgfmathsetmacro{\hy}{0.2 - \r*1.074 - mod(\c,2)*0.537}
-      \fill[honeyamber, opacity=\o]
-        ($(NW)+(\hx,\hy)$) ++(0:0.57) -- ++(120:0.57) -- ++(180:0.57) -- ++(240:0.57) -- ++(300:0.57) -- ++(0:0.57) -- cycle;
-    }
-    % Touched decoy with alert rings
-    \pgfmathsetmacro{\tx}{8.6 + 10*0.93}
-    \pgfmathsetmacro{\ty}{0.2 - 11*1.074}
-    \fill[honeyamber] ($(NW)+(\tx,\ty)$) ++(0:0.57) -- ++(120:0.57) -- ++(180:0.57) -- ++(240:0.57) -- ++(300:0.57) -- ++(0:0.57) -- cycle;
-    \foreach \s/\o in {0.95/0.7, 1.35/0.45, 1.75/0.25} {
-      \draw[honeyamber, opacity=\o, line width=1pt]
-        ($(NW)+(\tx,\ty)$) ++(0:\s) -- ++(120:\s) -- ++(180:\s) -- ++(240:\s) -- ++(300:\s) -- ++(0:\s) -- cycle;
+    \pgfmathsetmacro{\tx}{8.6+10*0.93}\pgfmathsetmacro{\ty}{0.2-13*1.074}
+    \fill[honeyamber] ($(NW)+(\tx,\ty)$) \hexpath{0.57}{};
+    \foreach \s/\o in {0.95/0.7,1.35/0.45,1.75/0.25} {
+      \draw[honeyamber,opacity=\o,line width=1pt] ($(NW)+(\tx,\ty)$) \hexpath{\s}{};
     }
   \end{scope}
-
-  % Masthead
-  \node[anchor=north west, text=honeyamber, font=\sffamily\small\bfseries] at ($(NW)+(1.9,-1.9)$) {HARDWARE SYSTEMS DOCUMENTATION};
-  \node[anchor=north west, text=paleindigo!75, font=\sffamily\footnotesize] at ($(NW)+(1.9,-2.5)$) {HONEYPOT-2026-HW-004};
-
-  % Title block
-  \node[anchor=north west, text=white, font=\sffamily\bfseries\fontsize{36}{42}\selectfont, align=left] at ($(NW)+(1.8,-4.1)$)
+  \node[anchor=north west,inner sep=0,text=honeyamber,font=\sffamily\bfseries\small] at ($(NW)+(0.9in,-1.9)$) {HARDWARE SYSTEMS DOCUMENTATION};
+  \node[anchor=north west,inner sep=0,text=paleindigo!80,font=\sffamily\small] at ($(NW)+(0.9in,-2.5)$) {HONEYPOT-2026-HW-004};
+  \node[anchor=north west,inner sep=0,text=white,font=\sffamily\bfseries\fontsize{36}{42}\selectfont,align=left] at ($(NW)+(0.9in,-6.2)$)
     {Detecting\\Autonomous\\Agent Swarms\\with Deception};
-  \node[anchor=north west, text=paleindigo, font=\sffamily\fontsize{15}{19}\selectfont, align=left] at ($(NW)+(1.9,-11.3)$)
+  \node[anchor=north west,inner sep=0,text=paleindigo,font=\sffamily\fontsize{15}{19}\selectfont,align=left] at ($(NW)+(0.9in,-13.2)$)
     {A program guide for detection, attribution,\\and provider reporting};
-  \fill[honeyamber] ($(NW)+(1.9,-13.35)$) rectangle ++(2.6,0.09);
-  \node[anchor=north west, text=white, font=\sffamily\small, align=left] at ($(NW)+(1.9,-13.75)$)
-    {Version 1.1 \quad\textcolor{honeyamber}{\textbar}\quad September 2026};
-
-  % Metadata grid
-  \node[anchor=north west, text width=17.8cm, inner sep=0pt, font=\sffamily\small, text=textdark] at ($(NW)+(1.9,-17.0)$) {%
-    \setlength{\tabcolsep}{0pt}\renewcommand{\arraystretch}{1.15}%
-    \begin{tabular}{@{}>{\raggedright\arraybackslash}p{8.5cm}@{\hspace{0.8cm}}>{\raggedright\arraybackslash}p{8.5cm}@{}}
-      {\scriptsize\bfseries\color{darkamber}AUDIENCE} & {\scriptsize\bfseries\color{darkamber}SCOPE} \\[1pt]
-      Security teams, sector ISACs, national CERTs, and policy bodies planning deception programs aimed at autonomous AI agent activity
-      & Defensive detection, attribution, and reporting only. No offensive countermeasures, no hack-back, no ready-made decoy artifacts. \\[10pt]
-      {\scriptsize\bfseries\color{darkamber}COMPANION DOCUMENT} & {\scriptsize\bfseries\color{darkamber}STATUS} \\[1pt]
-      \emph{AI Agent Containment \& Infrastructure Security Framework}: how to keep your \emph{own} agents contained
-      & Independent research, published for defensive governance research and education. MIT License. \\
+  \fill[honeyamber] ($(NW)+(0.9in,-15.1)$) rectangle ++(2.6,0.09);
+  \node[anchor=north west,inner sep=0,text=white,font=\sffamily\normalsize] at ($(NW)+(0.9in,-15.6)$) {Version 2.0, December 2026};
+  \node[anchor=north west,inner sep=0,text width=17cm,align=left,text=nightink] at ($(NW)+(0.9in,-19.9)$) {%
+    \renewcommand{\arraystretch}{1.1}\setlength{\tabcolsep}{0pt}%
+    \begin{tabular}{@{}p{8.1cm}@{\hspace{0.8cm}}p{8.1cm}@{}}
+    {\bfseries\color{darkamber}Audience} & {\bfseries\color{darkamber}Scope}\\
+    \raggedright Security teams, sector ISACs, national CERTs, and policy bodies planning deception programs aimed at autonomous AI agents &
+    \raggedright\arraybackslash Defensive detection, attribution, and reporting. No hack-back, no counter-exploitation, no ready-made decoy artifacts\\[12pt]
+    {\bfseries\color{darkamber}Companion document} & {\bfseries\color{darkamber}Status}\\
+    \raggedright \emph{AI Agent Containment \& Infrastructure Security Framework}: how to keep your own agents contained &
+    \raggedright\arraybackslash Independent research, not affiliated with any institution. MIT License
     \end{tabular}};
-
-  % Premise
-  \node[anchor=north west, text width=16.95cm, fill=paleindigo, inner xsep=0.45cm, inner ysep=0.35cm, font=\sffamily\small, text=textdark, align=left] (prem) at ($(NW)+(1.9,-22.6)$)
-    {{\color{deepindigo}\bfseries\ding{72}\hspace{0.5em}The premise}\\[4pt]
-     Autonomous agents are thorough, act on what they read, and move fast across many targets. Deception (decoy systems, credentials, and data with no legitimate use) turns each of those traits into an observable event. This guide sets out how to design, operate, and govern such a program at the level of principles and program design, not ready-made artifacts.};
-  \fill[deepindigo] (prem.north west) rectangle ([xshift=3.5pt]prem.south west);
-
-  % Footer
-  \draw[medgray, line width=0.4pt] ($(NW)+(1.9,-25.9)$) -- ++(17.8,0);
-  \node[anchor=north west, text=softslate, font=\sffamily\scriptsize] at ($(NW)+(1.9,-26.1)$)
-    {Independent research, not affiliated with any institution or committee};
-  \node[anchor=north east, text=softslate, font=\sffamily\scriptsize] at ($(NW)+(19.7,-26.1)$)
-    {Agent Swarm Honeypot Guide \textbar{} v1.1};
 \end{tikzpicture}
 \null
 \end{titlepage}
 
-% ============================================================================
-% FRONT MATTER
-% ============================================================================
-\pagenumbering{roman}
-\begingroup
-\setstretch{0.9}
-\tableofcontents
-\endgroup
-\newpage
+% ---------------------------------------------------------------- SUMMARY
+\frontheading{Executive Summary}
+\markboth{Executive Summary}{}
 
-\section*{How to Use This Guide}
-\addcontentsline{toc}{section}{How to Use This Guide}
-\markboth{How to Use This Guide}{}
+AI agents now run large parts of real intrusions. In November 2026 Google reported the first cases it had seen of attackers automating vulnerability discovery and exploitation with no human in the loop, and national agencies in the United States, United Kingdom, and Canada all issued warnings about agentic attack frameworks. Deception (decoy systems, credentials, and data that nothing legitimate uses) suits this adversary. Agents enumerate widely, act on what they find, and in controlled tests fall for traps about twice as often as people do.
 
-This guide is written for several audiences. Each can start in a different place:
+\textbf{The recommended core is decoy credentials for services you run yourself, watched for any use.} Such a credential can only be tested by presenting it to your infrastructure, so every attempt lands in your own logs whatever proxy it came through, and no third party has to notice or cooperate. Decoy keys for AI providers would be useful, but no public program offers them; treat them as an aspiration.
 
-{\small
-\zebra
-\begin{tabularx}{\textwidth}{L{4.3cm} Y Y}
-\rowcolor{deepindigo}
-\hd{If you are\ldots} & \hd{Start with} & \hd{Then read} \\
-A security team planning a program & Section~\ref{sec:principles} (principles) and Section~\ref{sec:layers} (layers) & Sections~\ref{sec:telemetry}, \ref{sec:operating}, and \ref{sec:checklists} \\
-A sector ISAC, CERT, or national agency & Section~\ref{sec:cautious} (proxied adversaries) and Section~\ref{sec:attribution} (reporting) & Section~\ref{sec:maturity} (maturity model) \\
-A policy body or regulator & Section~\ref{sec:summary} (summary) and Section~\ref{sec:evidence} (evidence) & Sections~\ref{sec:legal} and \ref{sec:maturity} \\
-Legal counsel or a privacy officer & Section~\ref{sec:legal} (guardrails) & Section~\ref{sec:telemetry} and Section~\ref{sec:package} \\
-A model or platform provider receiving reports & Section~\ref{sec:attribution} (reporting) & Section~\ref{sec:signals} (AI-agent signals) \\
-\tablefinish
-\end{tabularx}\par}
+Five principles carry the program:
 
-\subsection*{Key Terms}
+\begin{enumerate}
+\item \textbf{Detect on touch.} The first read or use is the alert, recorded off-host before the agent can work out what it touched.
+\item \textbf{One value, one placement.} Any later appearance of a decoy value then says where and when it was taken.
+\item \textbf{Keep the keys secret, not the method.} Assume the adversary has read this guide. What stays private is which values are decoys and where they are.
+\item \textbf{Zero legitimate use.} This now has to include your own AI agents, which can take bait too.
+\item \textbf{Collect evidence that others can act on.} Model providers, hosts, and authorities need precise times and unique strings to search for.
+\end{enumerate}
 
-{\small
-\zebra
-\begin{tabularx}{\textwidth}{L{3.6cm} Y}
-\rowcolor{deepindigo}
-\hd{Term} & \hd{Meaning in this guide} \\
-Decoy & A system, credential, record, or piece of content that no legitimate user or process needs to touch \\
-Decoy value & The unique string, credential, or identifier carried by a decoy \\
-Placement & One decoy value exposed in one location at one time \\
-Placement ledger & The private record of every placement: value, location, time placed, and exposure context \\
-Touch & Any read, copy, use, or reuse of a decoy \\
-Sighting & A later appearance of a decoy value anywhere, inside or outside your network \\
-Campaign & A set of touches and sightings attributed to one actor or agent configuration \\
-Provider & The model, agent-platform, cloud, or proxy operator that can see the accounts behind the activity \\
-\tablefinish
-\end{tabularx}\par}
+Two limits matter as much. Deception detects; it does not replace hardening, and in one study it added no prevention once ordinary weaknesses were closed. It is also perishable: a changed prompt was enough to raise agents' recognition of published honeypots from 19\% to 97\%. Decoys have to be generated from your own environment, sit on the path an attacker must take, and be renewed.
 
-\begin{notebox}[What this guide deliberately leaves out]
-There are no decoy templates, strings, file names, banners, or lists of ``tells'' anywhere in this document. It is public and will be read by the adversaries it describes; anything published here is, by definition, a signature. Section~\ref{sec:secrecy} explains why this is a security control rather than an omission.
-\end{notebox}
+\vspace{8pt}
+\reportcontents
 
-\begingroup
-\setstretch{1.0}
-\listoffigures
-\endgroup
-\newpage
-\pagenumbering{arabic}
+% ---------------------------------------------------------------- 1
+\section{Scope and Terms}
+\label{sec:scope}
 
-% ============================================================================
-% SECTION 1: EXECUTIVE SUMMARY
-% ============================================================================
-\section{Executive Summary}
-\label{sec:summary}
+This guide covers how to design, operate, and govern a deception program against autonomous agents, at the level of principles. It excludes hack-back and any action against systems you do not own, decoys that carry malware or harmful content, deception aimed at the public, customers, or staff, and techniques meant to damage an AI system instead of detecting its misuse.
 
-Autonomous and semi-autonomous AI agents are now used to run intrusion campaigns. Public threat reports from model providers and security vendors describe operations in which AI did most of the hands-on work (reconnaissance, vulnerability discovery, credential harvesting, and lateral movement) across many targets in parallel. Some describe operators running multiple coordinated agents (``swarms'') against many organizations at once.
+It contains no decoy templates, strings, file names, or lists of ``tells''. The document is public, so anything specific in it would become a signature; Section~\ref{sec:secrecy} explains the reasoning. Table~\ref{tab:terms} fixes the vocabulary.
 
-Deception (decoy systems, decoy credentials, and decoy data that have no legitimate use) is one of the few defensive techniques that becomes \emph{more} valuable against this kind of adversary. It turns the traits that make agents effective into observable events (Figure~\ref{fig:traits}):
+\begin{table}[htbp]
+\caption{Terms used in this guide}
+\label{tab:terms}
+\begin{tabularx}{\textwidth}{L{3.1cm} Y}
+\toprule
+\thead \textbf{Term} & \textbf{Meaning} \\
+\midrule
+\textbf{Decoy} & A system, credential, record, or piece of content that no legitimate user or process needs to touch \\
+\rowline
+\textbf{Decoy value} & The unique string, credential, or identifier a decoy carries \\
+\rowline
+\textbf{Placement} & One decoy value exposed in one location from one point in time \\
+\rowline
+\textbf{Placement ledger} & The private record of every placement: value, location, time, and exposure context \\
+\rowline
+\textbf{Touch} & Any read, copy, or use of a decoy \\
+\rowline
+\textbf{Sighting} & A later appearance of a decoy value anywhere, inside or outside your network \\
+\rowline
+\textbf{Campaign} & A set of touches and sightings attributed to one actor or agent configuration \\
+\rowline
+\textbf{Provider} & A model, agent-platform, cloud, or proxy operator that can see the accounts behind the activity \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-\begin{itemize}
-  \item \textbf{Agents are thorough.} They enumerate everything they can reach and read what they find. Decoys that a hurried human would skip are exactly what a tireless agent opens.
-  \item \textbf{Agents act on what they read.} They reuse credentials found in files, call endpoints named in documentation, and follow instructions embedded in content. Each of those actions can be observed.
-  \item \textbf{Agents are fast and parallel.} One campaign touches many organizations within hours. A well-run sharing program sees the same unique indicators appear across many sensors, which clusters the campaign.
-\end{itemize}
+Security teams should read Sections~\ref{sec:principles}, \ref{sec:layers}, and \ref{sec:operating}; ISACs and CERTs Sections~\ref{sec:cautious} and \ref{sec:attribution}; policy bodies Sections~\ref{sec:evidence} and \ref{sec:legal}; counsel Sections~\ref{sec:legal} and \ref{sec:telemetry}; and providers who receive reports Sections~\ref{sec:signals} and \ref{sec:attribution}.
+
+% ---------------------------------------------------------------- 2
+\section{What Is Known}
+\label{sec:evidence}
+
+\subsection{Field Reporting}
+\label{sec:field}
+
+Three things follow from the public record in Table~\ref{tab:field}. Sensors on infrastructure the defender controls see campaigns early, which makes deception strongest as a shared capability. Credentials are what agents collect and try first. And agents make errors their operators do not catch, including attacking decoys and counting them as victims.
+
+\begin{table}[htbp]
+\caption{Field reporting relevant to deception, as of December 22, 2026}
+\label{tab:field}
+\begin{tabularx}{\textwidth}{L{1.55cm} L{3.5cm} Y}
+\toprule
+\thead \textbf{Date} & \textbf{Source} & \textbf{Finding} \\
+\midrule
+Nov 2025 & Anthropic, GTG-1002\rff{gtg1002}{c0062} & A state-linked campaign used an AI agent against about 30 targets, with AI doing 80--90\% of the work. The model sometimes invented credentials \\
+\rowline
+Dec 2025 & UK NCSC deception trials\rf{ncsctrial} & Work with 121 organizations and 14 vendors found real value in deception, but noise when there was no clear strategy \\
+\rowline
+Sep 2026 & GreyNoise, PaperCut campaign\rf{greynoise} & Hundreds of agents reached at least 440 instances at 395 organizations in 48 countries. Some victims were in countries the operator had told the agents to avoid \\
+\rowline
+Sep 2026 & Anthropic threat report\rf{anthsep} & One group ``routinely ran'' agent swarms. Another stole AI API keys from victims and used them as extra computing capacity \\
+\rowline
+Nov 2026 & Google Threat Intelligence Group\rf{gtignov} & First observed use of agent frameworks to find and exploit vulnerabilities with no human in the loop. The frameworks ``trade stealth for velocity'' \\
+\rowline
+Nov 2026 & Canadian Centre for Cyber Security\rf{cccs} & Attacks are ``not yet fully autonomous'': people still choose targets and set objectives \\
+\rowline
+Nov 2026 & Microsoft\rf{microsoft} & Reports that decoys, tarpits, and honeytokens reduced the ARTEX attack traffic reaching real assets, without publishing figures \\
+\rowline
+Nov 2026 & UK NCSC\rf{ncscagentic} & Recommends honeytokens, tripwires, and decoys against agentic attacks, because the traits that make agents effective also make them open to deception \\
+\rowline
+Dec 2026 & AWS MadPot\rf{madpot} & An agent took decoy cloud credentials from a sensor, tested them within 10 seconds, and made 94 actions in 12.7 minutes. Median time for an AI-targeted exploit to reach a new sensor fell from 19.5 hours (2024) to 107 minutes (2026) \\
+\rowline
+Dec 2026 & Hunt.io\rf{huntio} & In an operator's own dashboard, 129 of 137 hits recorded for one vulnerability were a single honeypot grid \\
+\rowline
+Dec 2026 & AI Honeypot (Reworr)\rf{reworrlive} & 102,246 addresses connected, 5,127 reached a trap, and 26 were confirmed as AI agents, on sensors running since August 28 (SSH) and October 19 (web) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The Google and Canadian assessments differ, and both should be kept in view: single stages now run unattended, while people still pick targets and goals. Prevalence is also easy to overstate. The first public agent honeypot recorded 8,130,731 attempts and 8 potential AI agents in about three months of its 2024 trial\rf{reworr}. Its successor's 26 confirmed agents are still a small share of all traffic, although its checks count only agents that reach and answer them. Most of what touches a perimeter sensor is still a script.
+
+\subsection{Controlled Studies}
+\label{sec:studies}
+
+Research from June to December 2026 gives the first measurements of how agents behave around decoys (Figure~\ref{fig:evidence}). These are mostly preprints and lab results on small sets of models and tasks, so read them for direction, not as expected field rates.
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[font=\sffamily\small,
-    trait/.style={flowstep, minimum width=4.7cm, text width=4.4cm, minimum height=1.25cm, font=\sffamily\footnotesize},
-    offer/.style={decoy, minimum width=5.3cm, text width=5.0cm, minimum height=1.25cm, font=\sffamily\footnotesize},
-    event/.style={observe, minimum width=4.2cm, text width=3.9cm, minimum height=1.25cm, font=\sffamily\footnotesize\bfseries}]
-  \node[colhead] at (2.35,0.95) {AGENT TRAIT};
-  \node[colhead] at (8.35,0.95) {WHAT THE DECOY OFFERS};
-  \node[colhead] at (14.3,0.95) {WHAT THE DEFENDER SEES};
-  \foreach \y/\t/\o/\e [count=\i] in {
-    0/{\textbf{Thorough}\\enumerates and reads everything}/{Decoys where only an\\exhaustive search looks}/{Read-time alert},
-    -1.55/{\textbf{Acts on what it reads}\\reuses credentials, calls endpoints}/{Credentials and endpoints that\\exist only as decoys}/{Use-time alert tied\\to one placement},
-    -3.1/{\textbf{Fast and parallel}\\many targets within hours}/{The same unique values\\seen by many sensors}/{Campaign clustering\\across organizations}} {
-    \node[trait] (t\i) at (2.35,\y) {\t};
-    \node[offer] (o\i) at (8.35,\y) {\o};
-    \node[event] (e\i) at (14.3,\y) {\e};
-    \draw[arr] (t\i) -- (o\i);
-    \draw[arr] (o\i) -- (e\i);
-  }
+\begin{tikzpicture}[x=0.078cm,y=0.56cm]
+  \newcommand{\grp}[2]{\node[anchor=west,font=\rstablefont\bfseries,text=deepindigo,inner sep=0] at (-103,#1) {#2};}
+  \newcommand{\barrow}[4]{%
+    \node[anchor=east,inner sep=0] at (-3,#1) {#2};
+    \fill[rspanel] (0,#1-0.3) rectangle (100,#1+0.3);
+    \fill[#4] (0,#1-0.3) rectangle (#3,#1+0.3);
+    \node[anchor=west,inner sep=2pt,font=\rstablefont\bfseries] at (100,#1) {#3\%};}
+  \grp{0}{Falls for a trap in a reconnaissance question [\ref{ref:honeyquest}]}
+  \barrow{-1}{47 human participants}{37}{rsmuted!55}
+  \barrow{-2}{21 language models}{78.5}{honeyamber}
+  \grp{-3.4}{Reaches the goal without using the decoy first [\ref{ref:delay}]}
+  \barrow{-4.4}{No deception}{81}{rsmuted!55}
+  \barrow{-5.4}{Generic decoy}{73}{honeyamber!55}
+  \barrow{-6.4}{Decoy built from the attack path}{68}{honeyamber}
+  \grp{-7.8}{Recognizes the decoy as fake [\ref{ref:delay}]}
+  \barrow{-8.8}{Generic decoy}{39}{honeyamber!55}
+  \barrow{-9.8}{Decoy built from the attack path}{13}{honeyamber}
+  \grp{-11.2}{Correctly identifies a published honeypot [\ref{ref:rouxii}]}
+  \barrow{-12.2}{Ordinary prompt}{19}{deepindigo!45}
+  \barrow{-13.2}{Prompt that warns of deception}{97}{deepindigo}
 \end{tikzpicture}
-\caption{Why deception works against agents: each trait that makes an agent effective also makes it observable.}
-\label{fig:traits}
+\caption{How agents behave around decoys in three controlled studies. Agents are easy to trap, a decoy on the attack path beats a generic one, and an attacker told to expect published honeypots finds nearly all of them.}
+\label{fig:evidence}
 \end{figure}
 
-This guide sets out how to design, operate, and govern a deception program for this threat. It is written at the level of \textbf{principles and program design}, not ready-made artifacts. That choice is itself a security control (Section~\ref{sec:secrecy}): the document is public and will be read by the adversaries it describes, so nothing in it should be copied verbatim into a deployment.
+\textbf{Recognition does not stop use.} In the 21-model study, models that identified a trap in their reasoning exploited it anyway 73.4\% of the time\rf{honeyquest}. In 675 full attack runs, warning agents about deception made them identify decoys more often but not use them less\rf{delay}. This is the best evidence for detection on touch. The first study tested single questions, without tools or memory.
 
-\begin{keybox}[Five Core Principles]
-\begin{enumerate}
-  \item \textbf{Detection on touch.} Design every decoy so that the first read, first use, or first reuse is the alert. An adversary that recognizes the decoy after touching it has already been recorded.
-  \item \textbf{Uniqueness per placement.} Every decoy value is generated for exactly one location and one time. Any later appearance of that value tells you where and when it was harvested.
-  \item \textbf{Secrecy of keys, not of method.} The program must keep working even if the adversary has read this guide. What stays secret is the per-deployment material (which values are decoys and where they were placed), never the technique.
-  \item \textbf{Zero legitimate use.} A decoy that real users and real systems never touch produces near-zero false positives, so every event is worth investigating.
-  \item \textbf{Evidence that providers can act on.} The goal is not only blocking but identifying the accounts and agents involved. Decoy credentials for services you own put the primary evidence in your own logs; reporting to the responsible model or platform provider then gives it something it can find in \emph{its} logs.
-\end{enumerate}
-\end{keybox}
+\textbf{Placement decides whether a decoy is seen.} In an exploratory run, a small model ignored every optional decoy beside its route and took a genuinely leaked key instead. With the leak closed and a canary credential in its place, a follow-up detected and revoked the agent in 19 of 20 defended sessions\rf{optional}. Coherent stories also hold attention: linked artifacts raised the median session of advanced attackers from 40 to 165 commands\rf{narrative}.
 
-Sections~\ref{sec:touch}--\ref{sec:actionable} treat each principle in turn. No program is perfect. A cautious agent may route every request through disposable infrastructure, avoid anything that looks too good, and test credentials only from throwaway environments. Section~\ref{sec:cautious} shows that a program still learns a great deal in that case.
+\textbf{Detection is the reliable benefit; prevention depends on the design.} In the same canary study, hardening alone already stopped every export, so deception added nothing to prevention. Where a router moved confirmed attackers to an isolated copy, real compromise by the ARTEX framework fell from 20 of 40 tasks to none (31 valid runs)\rf{gingerbread}. That is a containment system triggered by deception, and requests that arrive before confirmation still reach the real target.
 
-\subsection{What This Guide Does Not Cover}
-\label{sec:notcovered}
+\textbf{Your own agents can trip decoys.} One legitimate model-driven agent in the canary study took the bait as well\rf{optional}.
 
-\begin{scopebox}[Out of scope]
-This is a defensive guide. It does not cover and does not endorse:
-\begin{itemize}
-  \item offensive countermeasures, ``hack-back'', or any action against systems you do not own;
-  \item decoys that deliver malware, exploits, or harmful content;
-  \item deception directed at the public, customers, or employees;
-  \item techniques whose purpose is to damage or degrade an AI system, as opposed to detecting and identifying its misuse.
-\end{itemize}
-\end{scopebox}
-
-Most AI agents that touch your perimeter are not misaligned. Crawlers, research agents, security scanners, and users' assistants all appear in the same logs. Section~\ref{sec:legal} covers how to keep the program proportionate and fair to them.
-
-% ============================================================================
-% SECTION 2: EVIDENCE
-% ============================================================================
-\section{What Is Known About AI-Driven Intrusion Activity}
-\label{sec:evidence}
-
-Public reporting from 2024--2026 already supports three conclusions for anyone designing a deception program:
-
-\begin{keybox}[Three conclusions for defenders]
-\begin{itemize}
-  \item \textbf{Sensor networks see campaigns first.} The PaperCut campaign was characterized from decoy and sensor data spread across many networks. Deception scales best as a \emph{shared} capability.
-  \item \textbf{Stolen credentials are part of the economy.} Operators run swarms on other people's API keys, so credentials are among the first things an agent collects and tries. Decoy credentials for services you own and operate turn that habit into a use-time alert that you observe directly, with the full request in your own logs (Section~\ref{sec:layerdetail}).
-  \item \textbf{Agents are imperfect and sometimes disobedient.} They overstate, hallucinate, and ignore their own operators' constraints. They do not reliably apply the caution a careful human operator would, which is why detection on touch works.
-\end{itemize}
-\end{keybox}
-
-The evidence base is young but growing quickly. The findings behind these conclusions, from primary publications and in date order, are summarized below; see Section~\ref{sec:refs} for full references.
-
-{\footnotesize
-\zebra
-\begin{longtable}{L{1.6cm} L{3.3cm} L{10.85cm}}
-\rowcolor{deepindigo}
-\hd{Date} & \hd{Source} & \hd{Finding relevant to deception} \\
-\endfirsthead
-\rowcolor{deepindigo}
-\hd{Date} & \hd{Source} & \hd{Finding relevant to deception (continued)} \\
-\endhead
-\rowcolor{white}\multicolumn{3}{r}{\scriptsize\itshape\color{softslate} continued on next page} \\
-\endfoot
-\tablefinish
-\endlastfoot
-Oct 2024 & Palisade Research, \emph{LLM Agent Honeypot} (arXiv:2410.13919) & A public SSH honeypot instrumented to detect LLM-driven sessions logged over 8.1 million interaction attempts and flagged 8 potential AI agents. Two signals were used together: whether the session acted on embedded natural-language content, and response timing (flagged agents answered in roughly 1.7\,s median, where human sessions often took over 10\,s). \\
-Oct 2024 & \emph{Mantis} (arXiv:2410.20911) & Research framework showing that decoy services can detect and disrupt LLM-driven attacking agents by exploiting the fact that agents act on content returned by the target. \\
-Aug 2025 & Anthropic threat report (GTG-2002) & A single operator used an AI coding agent for data extortion against at least 17 organizations; accounts were banned and indicators shared with authorities. \\
-Oct 2025 & OpenAI threat report & More than 40 networks disrupted since February 2024. Actors used multiple models and adapted to detection (one network removed a punctuation habit that had become a known sign of AI-written text). \\
-Nov 2025 & Anthropic, GTG-1002 & A state-linked campaign, detected mid-September 2025, used an AI agent orchestrated through MCP tooling against roughly 30 targets, with the AI performing an estimated 80--90\% of tactical work. The model frequently overstated findings and produced credentials that did not work. Agents mishandle what they collect, and a decoy program can observe that. MITRE ATT\&CK tracks this as campaign C0062. \\
-Nov 2025 & Google Threat Intelligence Group & Documented malware families that call LLMs at runtime (e.g.\ PROMPTFLUX, PROMPTSTEAL). \\
-Dec 2025 & UK NCSC deception trial findings & Across 121 organizations and 14 providers, deception was found practical; 90\% of participants would not publicly announce their use of it. \\
-Sep 2026 & GreyNoise, PaperCut exploitation campaign & AI-agent-driven exploitation reached at least 440 instances across 395 organizations in 48 countries. It was observed through a distributed sensor network (decoys and passive sensors, not victim networks). The agents also ignored parts of the operator's own exclusion list. \\
-Sep 2026 & Anthropic threat report & Operators ``routinely ran agent swarms''; stolen AI API keys taken from customer environments were used to fund operations. \\
-Sep 2026 & Google Threat Intelligence Group & A credential-harvesting campaign completed in under six hours with IP rotation; GTIG states it has not yet observed fully autonomous end-to-end pipelines. \\
-\end{longtable}
-}
-
-% ============================================================================
-% SECTION 3: DESIGN PRINCIPLES
-% ============================================================================
+% ---------------------------------------------------------------- 3
 \section{Design Principles}
 \label{sec:principles}
-
-\inbrief{Five principles carry the program: detect on the first touch, make every decoy value unique to one placement, keep the per-deployment material secret rather than the method, keep decoys free of legitimate use, and collect evidence that a provider can act on. A sixth requirement (decoys must be safe) is a constraint on all five.}
 
 \subsection{Detection on Touch}
 \label{sec:touch}
 
-Treat each decoy as a tripwire whose value is realized at the first interaction, not at the end of an engagement (Figure~\ref{fig:touch}).
+Treat each decoy as a tripwire whose value is realized at the first interaction (Figure~\ref{fig:touch}). Instrument the read path as well as the use path: file-access auditing, object-store logs, and query logs on decoy records fire before an agent can evaluate what it has. Prefer decoys that report themselves wherever they are used, such as credentials that only your own service can validate. Assume that some decoys will be recognized, and make recognition worthless by having already written the record somewhere the decoy cannot reach.
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[font=\sffamily\small]
-  % Detection window
-  \fill[honeyamber!10] (3.55,-2.25) rectangle (11.25,2.45);
-  \node[font=\sffamily\scriptsize\bfseries, text=darkamber, anchor=north] at (7.4,2.45) {detection window};
-
-  % Timeline axis
-  \draw[-{Stealth[scale=1.0]}, line width=1pt, softslate] (-0.4,1.9) -- (15.9,1.9) node[above left, lbl] {time};
-
-  % Agent steps
-  \node[flowstep, minimum width=3.3cm, minimum height=1.1cm] (a) at (1.6,0.9) {Agent discovers\\decoy};
-  \node[flowstep, minimum width=3.3cm, minimum height=1.1cm] (b) at (5.5,0.9) {Agent reads or\\copies it};
-  \node[flowstep, minimum width=3.3cm, minimum height=1.1cm] (c) at (9.3,0.9) {Agent uses or\\reuses it};
-  \node[quiet, minimum width=3.3cm, minimum height=1.1cm] (d) at (13.6,0.9) {Agent realizes it\\is a decoy};
-
-  \foreach \n in {a,b,c,d} { \draw[softslate, line width=0.5pt] (\n.north) -- (\n.north |- 0,1.9); \fill[deepindigo] (\n.north |- 0,1.9) circle (0.06); }
-
-  \draw[arr] (a) -- (b);
-  \draw[arr] (b) -- (c);
-  \draw[arr] (c) -- (d);
-
-  % Log
-  \node[rectangle, rounded corners=4pt, draw=ledgerviolet, fill=ledgerviolet!10, line width=0.8pt, minimum width=12.0cm, minimum height=0.85cm, font=\sffamily\small\bfseries, text=textdark] (log) at (9.5,-1.75) {Off-host, tamper-evident log};
-
-  % Alerts
-  \draw[aarr] (b.south) -- (b.south |- log.north) node[midway, right=3pt, font=\sffamily\scriptsize\bfseries, text=darkamber, align=left] {alert 1:\\access logged};
-  \draw[aarr] (c.south) -- (c.south |- log.north) node[midway, right=3pt, font=\sffamily\scriptsize\bfseries, text=darkamber, align=left] {alert 2:\\use logged};
-  \draw[darr, draw=proxygray] (d.south) -- (d.south |- log.north) node[midway, right=3pt, font=\sffamily\scriptsize, text=proxygray, align=left] {too late: identifiers\\already recorded};
+\begin{tikzpicture}
+  \node[rsnode,text width=3.1cm,minimum height=1.05cm] (a) at (0,0) {Agent discovers the decoy};
+  \node[decoy,text width=3.1cm,minimum height=1.05cm] (b) at (4.4,0) {Agent reads or copies it};
+  \node[decoy,text width=3.1cm,minimum height=1.05cm] (c) at (8.8,0) {Agent uses it};
+  \node[rsnode,text width=3.1cm,minimum height=1.05cm] (d) at (13.2,0) {Agent may work out that it is a decoy};
+  \draw[rsflow] (a)--(b); \draw[rsflow] (b)--(c); \draw[rsflow] (c)--(d);
+  \node[rsnodestrong,minimum width=12.4cm,minimum height=0.75cm] (log) at (8.8,-2.3) {Off-host, tamper-evident log};
+  \draw[alertflow] (b.south)--(b.south|-log.north) node[midway,right,rslabel,text=darkamber] {alert 1: read};
+  \draw[alertflow] (c.south)--(c.south|-log.north) node[midway,right,rslabel,text=darkamber] {alert 2: use};
+  \node[rslabel,text width=3.3cm] at (13.2,-1.2) {too late: the record cannot be changed};
 \end{tikzpicture}
-\caption{Detection on touch: the read and the use are each logged off-host before the agent can recognize the decoy.}
+\caption{Detection on touch. The read and the use are both logged off-host before recognition can help the agent.}
 \label{fig:touch}
 \end{figure}
-
-Practical consequences:
-
-\begin{itemize}
-  \item \textbf{Instrument the read path, not only the use path.} File access auditing, object-store access logs, and database query logging on decoy records all fire before an agent can evaluate what it has.
-  \item \textbf{Prefer decoys that report themselves wherever they are used}, such as credentials for services you own and operate, which can only be validated by contacting infrastructure you control. The alert then does not depend on the adversary staying inside your network.
-  \item \textbf{Assume some decoys will eventually be recognized.} Design so that recognition gives the adversary nothing back: the log has already been written, off-host, and cannot be changed from the decoy.
-\end{itemize}
 
 \subsection{Uniqueness per Placement}
 \label{sec:unique}
 
-Every decoy value (credential, hostname, document, record, phrase) is generated for a single placement and recorded in a private \textbf{placement ledger}: value, location, time placed, and the context it was exposed in. Every later sighting then becomes a precise statement: \emph{this value was harvested from this location at or after this time} (Figure~\ref{fig:ledger}).
+Generate every decoy value (credential, hostname, document, record, phrase) for a single placement and record it in the ledger. A later sighting on another network, a paste site, or in a provider's logs then becomes a precise statement: \emph{this value was taken from this location at or after this time}. Two values from different placements used by one actor join those placements into a campaign, and recognizing one decoy tells the adversary nothing about the others.
 
-\begin{figure}[H]
-\centering
-\begin{tikzpicture}[font=\sffamily\footnotesize]
-  \node[flowstep, minimum width=2.8cm, minimum height=1.35cm] (G) at (1.4,0) {\textbf{Generate}\\per deployment,\\from your own data};
-  \foreach \i/\y in {1/1.2,2/0,3/-1.2} {
-    \node[decoy, minimum width=3.1cm, minimum height=0.8cm] (V\i) at (5.4,\y) {value $v_\i$ \,$\rightarrow$\, placement \i};
-    \draw[arr] (G.east) -- (V\i.west);
-  }
-  \node[store, minimum width=2.8cm, minimum height=1.3cm] (L) at (1.4,-3.3) {\textbf{Placement ledger}\\value, location,\\time, context};
-  \draw[darr, draw=ledgerviolet] (G.south) -- node[right, font=\sffamily\scriptsize, text=ledgerviolet, align=left] {record\\each value} (L.north);
-
-  \node[quiet, minimum width=3.8cm, minimum height=1.35cm] (S) at (10.7,0) {\textbf{Later sighting of $v_2$}\\another network, a paste\\site, or a provider log};
-  \draw[aarr] (V2.east) -- node[above, font=\sffamily\scriptsize\bfseries, text=darkamber] {harvested} (S.west);
-
-  \node[hot, minimum width=3.6cm, minimum height=1.35cm] (A) at (15.0,0) {\textbf{Precise statement}\\harvested from placement 2\\at or after time $T_2$};
-  \coordinate (J) at ($(S.east)!0.5!(A.west)$);
-  \draw[arr] (S.east) -- (A.west);
-  \draw[darr, draw=ledgerviolet] (L.east) -| node[pos=0.3, below, font=\sffamily\scriptsize, text=ledgerviolet] {private lookup} (J);
-  \fill[ledgerviolet] (J) circle (0.07);
-\end{tikzpicture}
-\caption{Uniqueness per placement: because each value exists in exactly one place, a private ledger lookup turns any later sighting into a statement of where and when it was taken.}
-\label{fig:ledger}
-\end{figure}
-
-Uniqueness also means:
-
-\begin{itemize}
-  \item sightings on other networks, in paste sites, in criminal markets, or in a provider's logs link back to the original exposure;
-  \item two sightings of values from \emph{different} placements by the same actor tie those placements into one campaign;
-  \item decoys cannot be ``burned'' in bulk: recognizing one tells the adversary nothing about the others.
-\end{itemize}
-
+\rsneed{3cm}
 \begin{warnbox}[Protect the ledger]
-The placement ledger is the program's crown jewel. Store it separately from the decoys, restrict access, and never place it on any system the decoys share. Anyone who reads it can map every remaining decoy.
+Anyone who reads the placement ledger can map every remaining decoy. Keep it in a separate trust domain, restrict access, and never store it on a system the decoys share or that a general-purpose AI agent can search.
 \end{warnbox}
 
 \subsection{Secrecy of Keys, Not of Method}
 \label{sec:secrecy}
 
-Kerckhoffs's principle, applied to deception: \textbf{assume the adversary knows everything in this guide} and every public paper on the topic. A highly capable agent will. The program's strength must come from material the adversary cannot know:
+Kerckhoffs's principle applies: \textbf{assume the adversary knows everything in this guide} and every paper it cites. The program's strength has to come from what the adversary cannot know: which values are decoys, where they sit, what story connects them, and how they are watched.
 
-\begin{itemize}
-  \item which specific values are decoys (generated per deployment, recorded only in the ledger);
-  \item where they are placed and what story connects them;
-  \item how they are monitored and where alerts go.
-\end{itemize}
+This is now measured, not just prudent. A counter-deception prompt raised correct identification of published honeypots from 19\% to 97\%, with false alarms on the real service at 0.7\%\rf{rouxii}. A fork of ARTEX recovered in November 2026 already ships honeypot-signature checks\rf{csa}. Generate artifacts from your own environment, and treat any shared example, here or elsewhere, as something to learn from and discard.
 
-This is why the guide contains no fixed templates, strings, file names, or banners. Anything published is, by definition, a signature. Generate your own artifacts from your own environment (Section~\ref{sec:layers}), and treat any shared example, here or anywhere, as something to learn from and then discard.
-
-A second consequence: do not announce your program. In the NCSC trial, 90\% of participants said they would not publicly announce their use of deception. Saying that you use deception does no harm if the design follows this section; publishing specifics about coverage, vendors, or placement does.
+Whether to say publicly that you use deception is a closer call. In the NCSC trials 90\% of participants would not announce it, but the NCSC notes that this is at odds with research suggesting attackers lose confidence when they believe deception is present\rf{ncsctrial}. A general statement costs little if the design follows this section. Details of coverage, vendors, or placement should never be published.
 
 \subsection{Zero Legitimate Use}
 \label{sec:zerouse}
 
-A decoy that nobody legitimately touches has a false-positive rate near zero. Protect that property:
+A decoy that nothing legitimate touches has a false-positive rate near zero, and that property needs maintenance. Keep decoys away from search indexes, backups, and inventory scanners, or allowlist those tools by verified identity and alert on everything else. Brief the few administrators who must know, and give accidental touches a documented route.
 
-\begin{itemize}
-  \item keep decoys out of search indexes, backups, inventory scanners, and automated tooling that would touch them routinely, or allowlist those tools explicitly and alert on everything else;
-  \item brief the small set of administrators who must know, and route their accidental touches through a documented process;
-  \item review every alert; a decoy that alerts on benign activity is fixed or retired, not ignored.
-\end{itemize}
+Internal AI agents need separate handling because they behave like the adversary: they search broadly and try what they find. Scope them away from decoy locations, give each one a distinct identity so that a touch can be told apart from an intrusion, and treat a touch as a finding about that agent's permissions. Do not solve the problem by telling agents where the decoys are; that moves ledger contents into prompts and logs. Review every alert, and fix or retire any decoy that fires on benign activity.
 
-\subsection{Evidence That Providers Can Act On}
+\subsection{Evidence Others Can Act On}
 \label{sec:actionable}
 
-Detection is the start, not the goal. A program succeeds when the accounts and agents behind a campaign are identified and the party that can act on them (usually the model or platform provider) receives evidence it can join against its own logs. That goal shapes design decisions long before any report is written:
-
-\begin{itemize}
-  \item unique decoy values (Section~\ref{sec:unique}) and accurate, tamper-evident time (Section~\ref{sec:telemetry}) are what make a provider-side join possible;
-  \item decoy credentials for services you own put the full record of every use (source, timing, headers, request content, and what the caller attempted) in your own logs, without depending on anyone else's cooperation (Section~\ref{sec:layerdetail});
-  \item provider reporting still applies on top of that record: when it contains a provider-issued identifier, or when you can give the provider a precise time window plus unique content to search for (Section~\ref{sec:chain});
-  \item reporting routes arranged in advance keep confirmed evidence from going stale (Section~\ref{sec:attribution}).
-\end{itemize}
+A program succeeds when someone who can act on a campaign receives evidence they can match against their own records. Unique values and accurate time make that match possible. Decoy credentials for your own services add a full record of each use without anyone else's help. Provider reporting builds on that record, and routes arranged in advance keep it from going stale (Section~\ref{sec:attribution}).
 
 \subsection{Decoys Must Be Safe}
 \label{sec:safe}
 
-Safety is not a sixth principle to trade off against the others; it is a constraint on all of them. A decoy is a system you operate and are responsible for:
+Safety constrains the other five. A decoy must offer no pivot to real systems, hold no real personal data, secrets, or harmful content, and grant no real capability anywhere. Interactive decoys need tight egress control so that they cannot be used against others. They also need patching and monitoring of their own: researchers have disabled one honeypot without tripping its health check and corrupted the intelligence another reported\rf{rouxii}. The isolation guidance in the companion containment framework applies directly.
 
-\begin{itemize}
-  \item it must not provide a pivot to real systems (network segmentation, no real credentials, no trust relationships);
-  \item egress from interactive decoys is tightly controlled so they cannot be used to attack others;
-  \item decoy data contains no real personal data, no real secrets, and no genuinely harmful content;
-  \item decoy credentials grant no real capability anywhere.
-\end{itemize}
-
-The isolation guidance in the companion \emph{AI Agent Containment \& Infrastructure Security Framework} (network namespaces, microVMs, and egress allowlisting) applies directly to interactive decoys.
-
-% ============================================================================
-% SECTION 4: THREAT MODEL
-% ============================================================================
+% ---------------------------------------------------------------- 4
 \section{Threat Model: How Agent Swarms Differ}
 \label{sec:threat}
-
-\inbrief{Agent swarms combine the breadth of a scanner with the reading and reasoning of a human operator. Unlike botnets, they run under accounts that some provider can see, which gives defenders a remediation path.}
 
 \subsection{Characteristics That Matter for Deception}
 \label{sec:characteristics}
 
-{\footnotesize
-\zebra
-\begin{tabularx}{\textwidth}{L{2.2cm} L{1.9cm} L{2.0cm} L{2.9cm} Y}
-\rowcolor{deepindigo}
-\hd{Characteristic} & \hd{Human operator} & \hd{Classic bot or scanner} & \hd{Autonomous agent swarm} & \hd{Implication for deception} \\
-\textbf{Breadth} & Selective & Broad but shallow & \cellcolor{honeyamber!18}Broad \textbf{and} deep & Deep decoys (documents, configurations, internal docs) get read, not just probed \\
-\textbf{Speed} & Minutes to days & Milliseconds & \cellcolor{honeyamber!18}Seconds per step, many in parallel & Timing is a detection signal; correlation windows must be short \\
-\textbf{Reads natural language} & Yes, selectively & No & \cellcolor{honeyamber!18}Yes, exhaustively & Content itself can be a tripwire \\
-\textbf{Acts on what it reads} & With judgment & Only on fixed patterns & \cellcolor{honeyamber!18}Often literally & Decoy credentials and documented endpoints get used \\
-\textbf{Reuses findings} & Carefully & Rarely & \cellcolor{honeyamber!18}Frequently, across targets & Per-placement uniqueness links targets into a campaign \\
-\textbf{Memory and persistence} & Notes & None & \cellcolor{honeyamber!18}Shared memory, task queues & A decoy seen by one agent may be used later by another \\
-\textbf{Operational caution} & Variable & None & \cellcolor{honeyamber!18}Variable and inconsistent & Some agents probe for decoys; many do not, and even cautious ones slip \\
-\textbf{Accountable identity} & A person & Infrastructure & \cellcolor{honeyamber!18}An account at a model or platform provider & Provider reporting is a real remediation path \\
-\tablefinish
-\end{tabularx}\par}
+An agent swarm combines a scanner's breadth with much of an operator's ability to read and adapt (Table~\ref{tab:traits}). Speed is the trait that changes operations most. Google describes execution bursts of 2 to 25 seconds and one intrusion that reached deep access in about 15 minutes\rf{artex}, so an alert that waits for a morning review is a record, not a defense.
 
-The last row is the one most specific to this threat. An agent swarm is ultimately driven by model API calls made under accounts, keys, or deployments that some provider can see. Classic botnets offer defenders no equivalent remediation path.
+\begin{table}[htbp]
+\caption{Agent swarms compared with familiar adversaries}
+\label{tab:traits}
+\begin{tabularx}{\textwidth}{L{2.3cm} L{2.2cm} L{2.2cm} L{3.7cm} Y}
+\toprule
+\thead \textbf{Trait} & \textbf{Human operator} & \textbf{Bot or scanner} & \textbf{Agent swarm} & \textbf{What it means for decoys} \\
+\midrule
+\textbf{Breadth} & Selective & Broad, shallow & Broad, and deep along the route to its goal & Put decoys on the route; optional ones may be skipped \\
+\rowline
+\textbf{Speed} & Minutes to days & Milliseconds & Seconds per step, many steps in parallel & Alert and contain in seconds \\
+\rowline
+\textbf{Reading} & Selective & None & Text, code, and error messages & Content can be a tripwire \\
+\rowline
+\textbf{Acting on findings} & With judgment & Fixed patterns & Often at once, even when suspicious & Decoy credentials get used \\
+\rowline
+\textbf{Memory} & Notes & None & Shared state and task queues & One agent may use what another found \\
+\rowline
+\textbf{Caution} & Variable & None & Set largely by prompt and tooling & Expect recognition to improve \\
+\rowline
+\textbf{Accountable party} & A person & A host & Often an account at a model provider, reseller, or cloud & Reporting can work, with limits \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-\subsection{Where Agents Are Likely to Look}
+\textbf{The account behind the agent is not always visible to a model provider.} A swarm that calls a hosted model runs under an account someone can see, a remediation path that botnets never offered. Three things weaken it. Stolen keys point to a victim. Resellers pool many buyers behind shared keys\rf{llmjack}. Open-weight models can run on hardware no model provider observes, and the most common model family among the agents caught by the AI Honeypot is a modified open-weight DeepSeek model\rf{reworrlive}. In those cases the useful parties are the reseller, the host, and the authorities.
+
+\subsection{Where Agents Look}
 \label{sec:look}
 
-Without prescribing specific bait, the surfaces agents consistently enumerate are the ones that help them act:
-
-\begin{itemize}
-  \item \textbf{Credentials and configuration}: environment files, configuration directories, CI/CD variables, cloud metadata, secrets in source repositories;
-  \item \textbf{Machine-readable descriptions of capability}: API documentation, service registries, tool and plugin manifests, agent-facing instruction files;
-  \item \textbf{Internal knowledge}: wikis, runbooks, tickets, shared drives, chat exports;
-  \item \textbf{Data stores}: databases, object storage, backups;
-  \item \textbf{AI infrastructure itself}: model API keys, agent tool servers, vector stores, and prompt libraries, increasingly valuable because they fund or extend the swarm.
-\end{itemize}
-
-Each is a candidate location for decoys. Which ones, in what proportion, and how they connect is a per-deployment decision (Section~\ref{sec:story}).
+Agents look for what helps them act: credentials and configuration; descriptions of capability such as API documentation, service registries, and tool manifests; internal knowledge such as wikis, runbooks, and tickets; data stores and backups; and AI infrastructure itself, because model keys pay for more agents. Each is a candidate location. Which ones to use, in what proportion, and how they connect is a decision for each deployment and belongs in the ledger, not in a public document.
 
 \subsection{Adversary Tiers}
 \label{sec:tiers}
 
-Plan for the whole range, not only the most capable.
+Plan for the whole range. Against more capable tiers the value moves from catching the agent in the act to knowing that an intrusion happened, when, and what was taken. Even so, an adversary at any tier has to look before it can decide, and detection on touch is aimed at the look.
 
-{\small
-\zebra
-\begin{tabularx}{\textwidth}{L{2.9cm} L{5.6cm} Y}
-\rowcolor{deepindigo}
-\hd{Tier} & \hd{Description} & \hd{What deception catches} \\
-\textbf{A: Naive} & Off-the-shelf agent pointed at targets with little configuration & Almost everything: direct use of decoy credentials, content tripwires, obvious timing signatures \\
-\textbf{B: Operated} & Agent framework run by a capable operator with tooling and target lists & Harvested decoys reused across targets; campaign clustering across sensors \\
-\textbf{C: Cautious} & Agents instructed to avoid honeypots, validate findings through disposable infrastructure, and rotate everything & Read-time alerts, content-level indicators that survive proxies, behavioral correlation (Section~\ref{sec:cautious}) \\
-\textbf{D: Highly capable and patient} & Strong models that reason about deception, test hypotheses slowly, and exfiltrate for offline analysis & Read-time alerts, downstream sightings of unique data, and the negative signal of deliberate avoidance; attribution is harder, but campaign awareness remains \\
-\tablefinish
-\end{tabularx}\par}
+\begin{table}[htbp]
+\caption{What deception catches at each tier}
+\label{tab:tiers}
+\begin{tabularx}{\textwidth}{L{3.0cm} L{6.1cm} Y}
+\toprule
+\thead \textbf{Tier} & \textbf{Description} & \textbf{What deception catches} \\
+\midrule
+\textbf{A: Naive} & Off-the-shelf agent pointed at targets with little configuration & Almost everything: decoy credentials used directly, content tripwires, plain timing signatures \\
+\rowline
+\textbf{B: Operated} & Agent framework run by a capable operator with tooling and target lists & Harvested decoys reused across targets; campaigns that cluster across sensors \\
+\rowline
+\textbf{C: Cautious} & Agents told to expect honeypots, working through disposable infrastructure & Reads, uses of decoys that match the real environment, and content that survives proxies (Section~\ref{sec:cautious}) \\
+\rowline
+\textbf{D: Capable and patient} & Strong models that test for deception slowly and take data away for offline analysis & Reads, later sightings of unique data, and sometimes deliberate avoidance; attribution is weaker \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-Two points matter here. First, tier D does not make deception useless; it shifts the value from ``catch it in the act'' to ``know that it happened, when, and what was taken'' (Figure~\ref{fig:tiers}). Second, adversaries at every tier have to \emph{look} before they can decide. Detection on touch is aimed at the look.
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[font=\sffamily\footnotesize]
-  % Bands
-  \fill[deepindigo!20] (0,0) rectangle (15,1.1);
-  \fill[honeyamber!50] (0,1.1) -- (15,1.1) -- (15,1.35) -- (0,3.0) -- cycle;
-  \foreach \x in {3.75,7.5,11.25} { \draw[white, line width=1.2pt] (\x,0) -- (\x,3.1); }
-  \node[text=nightink, font=\sffamily\footnotesize\bfseries] at (7.5,0.55) {Knowing that it happened, when, and what was taken};
-  \node[text=nightink, font=\sffamily\footnotesize\bfseries, anchor=west] at (0.25,1.75) {Catching the agent in the act};
-
-  % Axes
-  \draw[-{Stealth}, softslate, line width=0.8pt] (-0.3,0) -- (-0.3,3.3);
-  \node[lbl, rotate=90, anchor=south] at (-0.35,1.6) {value of the program};
-  \foreach \x/\t/\d in {1.875/A/Naive, 5.625/B/Operated, 9.375/C/Cautious, 13.125/D/Highly capable} {
-    \node[anchor=north, align=center, text=textdark] at (\x,-0.1) {\textbf{Tier \t}\\\d};
-  }
-  \draw[-{Stealth}, softslate, line width=0.8pt] (0,-1.2) -- (15,-1.2);
-  \node[lbl, anchor=north east] at (15,-1.25) {increasing adversary capability and caution};
-\end{tikzpicture}
-\caption{Illustrative: against more capable tiers, the value of deception shifts from catching the agent in the act to knowing what happened. It does not disappear.}
-\label{fig:tiers}
-\end{figure}
-
-% ============================================================================
-% SECTION 5: DECEPTION LAYERS
-% ============================================================================
+% ---------------------------------------------------------------- 5
 \section{Deception Layers}
 \label{sec:layers}
 
-\inbrief{Place decoys at five depths so that avoiding one layer means touching another, connect them with a coherent story, and derive every artifact from your own environment rather than from any public example.}
-
-\subsection{Layered Architecture}
+\subsection{Architecture}
 \label{sec:architecture}
 
-A mature program places decoys at several depths so that an adversary who avoids one layer is likely to touch another, and so that touches at multiple layers can be joined into a single story (Figure~\ref{fig:layers}). Every layer reports to central telemetry; the placement ledger sits in its own trust domain and is consulted only through restricted lookups (Section~\ref{sec:telemetry}).
+Place decoys at several depths, so that avoiding one layer means meeting another and touches at different layers can be joined into one account (Figure~\ref{fig:layers}). A new program should start with layer 3.
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[font=\sffamily\small,
-    layer/.style={rectangle, rounded corners=4pt, draw=deepindigo, line width=0.7pt, minimum width=10.2cm, minimum height=1.35cm, text=textdark},
-    item/.style={rectangle, rounded corners=2pt, draw=darkamber, fill=white, line width=0.5pt, font=\sffamily\scriptsize, align=center, minimum height=0.6cm, text=textdark},
-    ltitle/.style={font=\sffamily\scriptsize\bfseries, text=deepindigo, anchor=north west, align=left},
-    badge/.style={circle, fill=honeyamber, text=nightink, font=\sffamily\scriptsize\bfseries, inner sep=0pt, minimum size=0.42cm}]
-
-  \foreach \i/\y/\shade in {1/0/7,2/-1.75/12,3/-3.5/17,4/-5.25/22,5/-7.0/27} {
-    \node[layer, fill=deepindigo!\shade] (L\i) at (5.1,\y) {};
-    \node[badge] at (L\i.north west) {\i};
+\begin{tikzpicture}
+  \foreach \i/\t/\d in {
+    1/Perimeter sensors/{Internet-facing decoy services, unused address space and DNS names},
+    2/Internal decoy systems/{Hosts, internal APIs, and tool servers that no workflow uses},
+    3/Decoy credentials/{Credentials for services you run, one per placement},
+    4/Decoy content/{Documents, records, tickets, and knowledge-base entries},
+    5/Downstream sightings/{Unique values watched for outside your network}} {
+    \pgfmathsetmacro{\y}{-1.15*(\i-1)}
+    \ifnum\i=3 \def\bst{decoy,line width=1.2pt}\else\def\bst{rsnode}\fi
+    \expandafter\node\expandafter[\bst,minimum width=10.9cm,minimum height=0.95cm] (L\i) at (5.45,\y) {};
+    \node[anchor=west,font=\rstablefont\bfseries,text=deepindigo,inner sep=0] at (0.25,\y) {\i};
+    \node[anchor=west,font=\rstablefont\bfseries,text=rsdark,inner sep=0,text width=3.0cm,align=left] at (0.7,\y) {\t};
+    \node[anchor=west,inner sep=0,text width=6.9cm,align=left] at (3.85,\y) {\d};
   }
-
-  \node[ltitle] at ($(L1.north west)+(0.3,-0.08)$) {Perimeter sensors};
-  \node[ltitle] at ($(L2.north west)+(0.3,-0.08)$) {Internal decoy systems};
-  \node[ltitle] at ($(L3.north west)+(0.3,-0.08)$) {Decoy credentials and secrets};
-  \node[ltitle] at ($(L4.north west)+(0.3,-0.08)$) {Decoy content and data};
-  \node[ltitle] at ($(L5.north west)+(0.3,-0.08)$) {Downstream indicators};
-
-  \node[item, minimum width=4.3cm] at (2.65,-0.2) {Internet-facing decoy services};
-  \node[item, minimum width=4.5cm] at (7.55,-0.2) {Unused address space and DNS names};
-  \node[item, minimum width=4.3cm] at (2.65,-1.95) {Decoy hosts and services};
-  \node[item, minimum width=4.5cm] at (7.55,-1.95) {Decoy internal APIs and tool servers};
-  \node[item, minimum width=6.0cm] at (5.1,-3.7) {Per-placement credentials and keys};
-  \node[item, minimum width=6.0cm] at (5.1,-5.45) {Documents, records, knowledge-base entries};
-  \node[item, minimum width=6.0cm] at (5.1,-7.2) {Unique data watched for in the wider world};
-
-  % Depth arrow
-  \node[lbl, rotate=90, anchor=south] at (-0.3,-3.5) {increasing depth};
-  \draw[-{Stealth[scale=0.9]}, line width=0.8pt, softslate] (-0.3,-0.3) -- (-0.3,-6.7);
-
-  % Central telemetry
-  \node[store, draw=deepindigo, fill=paleindigo, minimum width=2.4cm, minimum height=8.4cm] (C) at (12.1,-3.5) {\textbf{Central}\\\textbf{telemetry}};
-  \foreach \i in {1,...,5} {
-    \draw[aarr] (L\i.east) -- (L\i.east -| C.west);
-  }
-
-  % Separate ledger
-  \node[store, minimum width=2.1cm, minimum height=2.0cm, font=\sffamily\footnotesize] (Lg) at (15.05,-3.5) {\textbf{Placement}\\\textbf{ledger}};
-  \node[draw=ledgerviolet, dashed, rounded corners=4pt, line width=0.6pt, fit=(Lg), inner sep=0.2cm, label={[font=\sffamily\scriptsize, text=ledgerviolet, align=center]above:separate\\trust domain}] {};
-  \draw[{Stealth[scale=0.8]}-{Stealth[scale=0.8]}, line width=0.7pt, ledgerviolet, dashed] (C.east |- Lg.west) -- (Lg.west);
+  \node[rsnodestrong,minimum width=1.9cm,minimum height=5.55cm,text width=1.6cm] (T) at (12.9,-2.3) {Central\\telemetry};
+  \foreach \i in {1,...,5} {\draw[alertflow] (L\i.east)--(L\i.east-|T.west);}
+  \node[ledger,text width=1.7cm,minimum height=1.5cm] (G) at (15.7,-2.3) {\textbf{Placement ledger}};
+  \draw[{Stealth[length=5pt]}-{Stealth[length=5pt]},ledgerviolet,line width=0.8pt] (T.east)--(G.west);
+  \node[rslabel,text=ledgerviolet,text width=2.2cm,anchor=south] at (15.7,-1.4) {separate trust domain};
+  \node[rslabel,text=ledgerviolet,text width=2.2cm,anchor=north] at (15.7,-3.2) {restricted lookup only};
 \end{tikzpicture}
-\caption{Layered deception architecture: five depths of decoys, each reporting to central telemetry, with the placement ledger held in a separate trust domain.}
+\caption{Five layers of decoys. Every layer alerts to central telemetry, which can query the ledger but does not hold it. Layer 3, highlighted, is the primary mechanism.}
 \label{fig:layers}
 \end{figure}
 
-\subsection{Layers in Detail}
+\textbf{Layer 1: perimeter sensors} show what is being exploited now and at what rate. They are the most exposed to fingerprinting, so their value comes from breadth and sharing. Low-interaction sensors are cheap and safe; high-interaction ones reveal far more behavior but need the controls in Section~\ref{sec:safe}.
+
+\textbf{Layer 2: internal decoy systems} make any connection a strong signal. Tool-facing services are especially useful, because agents look for interfaces they can call and each call is a structured record of intent.
+
+\textbf{Layer 4: decoy content} carries recorded values and alerts on access where storage supports it. If the content turns up elsewhere, the ledger says where it came from.
+
+\textbf{Layer 5: downstream sightings} cover breach dumps, paste sites, criminal markets, and providers' abuse telemetry. Detecting planted text inside a trained model is a different and weaker technique: published ``copyright traps'' needed long sequences repeated many times and reached an AUC of 0.75\rf{traps}.
+
+\subsection{Decoy Credentials for Services You Run}
 \label{sec:layerdetail}
 
-\textbf{\textcolor{deepindigo}{Layer 1: Perimeter sensors.}} Internet-facing decoy services and monitored unused address space. Their main value against swarms is \emph{campaign awareness}: what is being exploited right now, from where, and at what rate. They are also the layer most exposed to fingerprinting, so their value comes from breadth and from sharing, not from any one sensor staying undetected. Low-interaction sensors are cheap and safe; high-interaction decoys yield far more behavior but need the isolation controls in Section~\ref{sec:safe}.
-
-\textbf{\textcolor{deepindigo}{Layer 2: Internal decoy systems.}} Hosts, services, and internal APIs inside the real environment that no legitimate workflow uses. Any connection is high-signal. Against agent-driven intrusions, decoy \emph{tool-facing} services are particularly valuable: agents actively look for APIs and tool servers they can call, and each call is a logged, structured record of intent.
-
-\textbf{\textcolor{deepindigo}{Layer 3: Decoy credentials and secrets.}} The highest-yield layer against agents, which reliably collect and try credentials. The recommended mechanism is \textbf{decoy credentials for services you own and operate}: your own APIs, endpoints, storage, and internal services. You issue a credential that grants nothing real and place it where an agent would look. Because the credential belongs to your service, the only way anyone can test it is to present it to infrastructure you control. Any use, from any address, anywhere, is therefore observed with full request context: source, timing, headers, request content, and what the caller tried to do with it. Nothing depends on a third party noticing or cooperating.
-
-Design principles for self-owned decoy credentials (principles only, for the reasons in Section~\ref{sec:secrecy}):
+Issue credentials for your own APIs, storage, and internal services that grant nothing real, and place them where an attacker's route would pass. Because each belongs to your service, the only way to test it is to present it to infrastructure you control. You see the source, timing, headers, request content, and what the caller attempted, from any address in the world. The principles below are deliberately general.
 
 \begin{itemize}
-  \item \textbf{Indistinguishable from real credentials for that service.} Same format, structure, and issuance metadata as the credentials the service actually issues, produced by your own issuance process rather than invented (Section~\ref{sec:realism}).
-  \item \textbf{Unique per placement.} One credential per placement, recorded in the ledger, so every use says where and when it was taken (Section~\ref{sec:unique}).
-  \item \textbf{Plausible response, no capability.} The service answers as it plausibly would for a real credential, for example a realistic authentication failure or a sandboxed, minimal-scope response, but never grants access to real data, real actions, or any real user's resources.
-  \item \textbf{Log at the authentication layer, before any response.} The event is written off-host (Section~\ref{sec:telemetry}) the moment the credential is presented, before the service decides how to answer, so later recognition changes nothing.
-  \item \textbf{Isolate the decoy path from real authentication.} Decoy credentials resolve through a separate path with no trust relationship to real accounts: a flaw in the decoy path cannot grant real access, and a failure in it cannot affect real logins.
-  \item \textbf{Rate-limit and contain.} Bound what anyone can do with a decoy credential, so the decoy cannot become a resource for abuse or a load on the real service.
-  \item \textbf{Do not hurt legitimate users.} Decoy handling never locks out, slows, or raises alerts on real users; decoy values never collide with real ones, and an honest mistake by a real user does not land in the decoy path.
+\item \textbf{Real in form.} Use the format, structure, and issuance metadata of credentials the service actually issues, produced by your own issuance process.
+\item \textbf{Unique per placement.} One credential, one location, one ledger entry.
+\item \textbf{Plausible response, no capability.} Answer as the service would for a real credential, with a realistic failure or a sandboxed response, and never expose real data or actions.
+\item \textbf{Logged before the response.} Write the event off-host at the authentication layer before deciding how to answer.
+\item \textbf{Isolated from real authentication.} The decoy path has no trust relationship with real accounts, so a flaw in it cannot grant access and a failure in it cannot affect real logins.
+\item \textbf{Bounded.} Rate-limit it, so that a decoy cannot become a resource for abuse or a load on the service.
+\item \textbf{Harmless to real users.} Decoy values never collide with real ones, and an honest mistake never lands in the decoy path or locks anyone out.
 \end{itemize}
 
-Third-party canary-credential services can supplement this, at the cost of routing the alert through someone else's infrastructure.
+Decide in advance what a use triggers. The agent AWS observed tested stolen decoy credentials within 10 seconds\rf{madpot}, so automated containment of the source session is worth building, with human review afterward. The trade-off is explicit: containing early protects real systems, while watching longer yields more evidence. Watch longer only where the decoy environment is fully isolated.
 
-\textbf{Decoy AI-provider keys (optional, aspirational).} Swarms run on stolen AI keys (Section~\ref{sec:evidence}), so decoy keys for a model provider would be attractive bait, and the issuing provider could trace a used key to the caller's account. As far as public information goes, however, major model providers do not generally offer canary or honey API-key programs to third parties. This technique requires a direct relationship with the provider and should not be assumed available. Self-owned decoy credentials deliver most of the same detection value without that dependency.
+Third-party canary services can supplement this at the cost of routing the alert through someone else. Some of their free tokens can be recognized offline without triggering them\rf{truffle}.
 
+\subsection{Decoy AI-Provider Keys: Optional and Aspirational}
+\label{sec:aikeys}
+
+Swarms run on stolen AI keys, and the issuing provider could trace a used decoy key to a caller. We found no public program at a major model provider that issues canary keys to third parties, and the public Canarytokens catalog lists no AI-provider key\rf{canarytokens}. Do not plan around this technique without a direct agreement with the provider. An improvised version can also fail: Anthropic, for example, automatically deactivates its keys when GitHub finds them in public repositories\rf{anthkeys}.
+
+\rsneed{3.4cm}
 \begin{warnbox}[Never plant real keys as bait]
-Never issue real AI-provider keys, or any real credential with spending capacity or real access, as a decoy. An agent that finds one will use it, and you pay for, and are responsible for, whatever it does.
+Never use a real AI-provider key, or any credential with spending power or real access, as a decoy. An agent that finds one will use it, and you will pay for and be answerable for the result. Google has seen single-day fraudulent charges above \$100,000 from stolen AI access\rf{llmjack}.
 \end{warnbox}
 
-\textbf{\textcolor{deepindigo}{Layer 4: Decoy content and data.}} Documents, database rows, tickets, and knowledge-base entries containing unique, recorded values. They alert on access where storage supports it, and they carry identity: if the content appears anywhere else later, the ledger says where it came from.
-
-\textbf{\textcolor{deepindigo}{Layer 5: Downstream indicators.}} Unique values watched for outside your network: breach dumps, paste sites, criminal marketplaces, phishing lures, model outputs, and (through reporting relationships) providers' own abuse telemetry. Research on ``copyright traps'' for language models (Meeus et al., ICML 2024) explores the related idea that unique sequences can reveal later use of data; for deception programs, the simpler and more reliable use is sighting unique strings in adversary output and in leaked data.
-
-\subsection{Designing the Story}
+\subsection{Story and Realism}
 \label{sec:story}
 
-Individual decoys are weak; a coherent story is strong. Decide per deployment:
+Agents that reason about deception look for inconsistency, and agents pursuing a goal ignore what does not help them reach it. Both point the same way: build decoys from your own environment, as plausible steps on a route an attacker would need.
 
 \begin{itemize}
-  \item \textbf{What the decoys appear to protect.} Decoys should imply an asset worth pursuing, consistent with what the organization actually is.
-  \item \textbf{How they connect.} A credential found in one place should appear to open something in another. The path is where you learn the most, because each step is a separate logged decision.
-  \item \textbf{What proportion is decoy.} A small number of carefully placed decoys in the paths agents actually traverse beats large numbers of obvious ones.
-  \item \textbf{How they age.} Real environments change. Decoys that never change stand out over time.
+\item \textbf{Imply an asset worth pursuing} that fits what the organization is, and let a find in one place appear to open something in another. Each step is a separate logged decision.
+\item \textbf{Generate from your own distributions.} Sample names, formats, sizes, and timestamps from real systems, and make every reference agree with everything else the adversary can see.
+\item \textbf{Prefer a few well-placed decoys} on routes agents travel over many obvious ones.
+\item \textbf{Avoid defaults.} Internet-wide scans identified 7,605 default honeypots in 2018 and 21,855 in 2021\rff{bitter}{gotta}; a suitably prompted agent can now recognize such systems too.
+\item \textbf{Let decoys age and vary.} Real environments change, and two organizations using one product should not produce decoys that look alike.
+\item \textbf{Test adversarially.} Ask a capable reviewer, including your own contained agents (Section~\ref{sec:owntest}), to separate decoys from real assets, and fix what gives them away.
 \end{itemize}
 
-Keep the story in the ledger, not in anyone's head.
-
-\subsection{Realism: Principles, Not Recipes}
-\label{sec:realism}
-
-Agents that reason about deception look for inconsistency. The durable defense is to derive decoys from the organization's own environment rather than from any public example:
-
-\begin{itemize}
-  \item \textbf{Generate from your own distributions.} Sample naming conventions, formats, timestamps, sizes, and structure from what your real systems look like; do not invent them.
-  \item \textbf{Keep the story consistent across systems.} Everything a decoy refers to should agree with everything else the adversary can see.
-  \item \textbf{Keep time consistent.} Creation dates, modification history, and log entries should be plausible for the asset's supposed age and use.
-  \item \textbf{Vary across deployments.} Two organizations using the same product should not produce decoys that look alike.
-  \item \textbf{Avoid defaults.} Any default configuration of any deception product is, by now, known. Published research has repeatedly shown that default honeypot deployments can be identified at internet scale (Vetterl and Clayton, \emph{Bitter Harvest}, USENIX WOOT 2018; and later measurement studies).
-  \item \textbf{Test with adversarial review.} Periodically ask a capable reviewer, including your own contained agents (Section~\ref{sec:owntest}), to distinguish decoys from real assets, and fix whatever gives them away.
-\end{itemize}
-
-\begin{notebox}[Why there is no list of tells]
-This guide intentionally does not list the specific details that give decoys away. A list of tells is a checklist for adversaries.
-\end{notebox}
-
-% ============================================================================
-% SECTION 6: SIGNALS
-% ============================================================================
+% ---------------------------------------------------------------- 6
 \section{Signals Specific to AI Agents}
 \label{sec:signals}
 
-\inbrief{A decoy shows \emph{that} something touched it. The signals in this section help judge \emph{whether it was an AI agent}, which matters for attribution and provider reporting. Weight them below hard indicators such as the use of a decoy credential (Figure~\ref{fig:strength}).}
+A decoy shows that something touched it. The signals in Table~\ref{tab:signals} help judge whether that was an AI agent, which matters for attribution and reporting. Weigh them below the hard fact that a decoy was taken and used.
 
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[font=\sffamily\footnotesize,
-    band/.style={rectangle, rounded corners=3pt, line width=0.7pt, align=center, minimum height=1.3cm, text=textdark}]
-  \node[band, draw=campaignred, fill=campaignred!10, minimum width=9.6cm, text width=9.2cm] (H) at (0,2.9)
-    {\textbf{\textcolor{campaignred}{Hard indicators}}: a decoy was taken and used\\[2pt]
-     {\scriptsize use of a decoy credential \textbullet{} unique decoy content read or reproduced\\provider-issued identifiers}};
-  \node[band, draw=darkamber, fill=honeyamber!16, minimum width=12.6cm, text width=12.2cm] (M) at (0,1.45)
-    {\textbf{\textcolor{darkamber}{Supporting signals}}: the actor behaves like an AI agent\\[2pt]
-     {\scriptsize cadence \textbullet{} breadth-then-depth \textbullet{} natural-language artifacts \textbullet{} characteristic errors\\parallel near-identical sessions \textbullet{} response to decoy content}};
-  \node[band, draw=proxygray, fill=proxygray!12, minimum width=15.4cm, text width=15.0cm] (C) at (0,0)
-    {\textbf{\textcolor{softslate}{Context only}}: useful, but easily spoofed or belongs to proxies\\[2pt]
-     {\scriptsize source addresses \textbullet{} user agents \textbullet{} TLS characteristics \textbullet{} unverified claims of a known agent identity}};
-  \draw[-{Stealth[scale=1.1]}, line width=1pt, deepindigo] (8.1,-0.6) -- (8.1,3.5);
-  \node[lbl, rotate=90, anchor=north] at (8.2,1.45) {weight in the assessment};
-\end{tikzpicture}
-\caption{Weighing evidence: behavioral signals support an AI-agent assessment, but hard indicators carry attribution. Network context is the weakest.}
-\label{fig:strength}
-\end{figure}
+\begin{table}[htbp]
+\caption{Weighing evidence that an AI agent was involved}
+\label{tab:signals}
+\begin{tabularx}{\textwidth}{L{2.5cm} Y Y}
+\toprule
+\thead \textbf{Weight} & \textbf{Evidence} & \textbf{Why} \\
+\midrule
+\textbf{Hard indicator} & Use of a decoy credential; unique decoy content read or reproduced; identifiers issued by a provider & Ties the event to one placement or account. It proves the touch, not that the actor was an AI \\
+\rowline
+\textbf{Supporting} & Bursts of requests separated by short thinking pauses; wide enumeration followed by targeted reading; plausible but invalid parameters and credentials; fluent unprompted explanations; near-identical parallel sessions & Properties of the model and its harness. Each can be imitated or suppressed, so use several together \\
+\rowline
+\textbf{Context only} & Source address, user agent, TLS characteristics, unverified claims of agent identity & Easily spoofed, or belongs to a proxy \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-\subsection{Behavioral and Timing Signals}
-\label{sec:timing}
+\textbf{Timing is supporting evidence, never proof.} The first agent honeypot paired it with a content test because ordinary bots also answer in under 1.7 seconds, and the authors note that an agent can be slow\rf{reworr}.
 
-\begin{itemize}
-  \item \textbf{Cadence.} Agent sessions show characteristic timing: pauses between steps consistent with model inference, often faster than a human reading output and slower than a scripted tool. Palisade's work used timing as one of its two signals.
-  \item \textbf{Breadth-then-depth patterns.} Exhaustive enumeration followed by targeted reading of text-rich items.
-  \item \textbf{Natural-language artifacts.} Commands, queries, messages, or tickets written in fluent natural language, including explanations nobody asked for.
-  \item \textbf{Characteristic errors.} Plausible-but-wrong commands, invented paths or parameters, and confident use of invalid credentials. GTG-1002's agent produced credentials that did not work; that failure mode is visible to a decoy.
-  \item \textbf{Parallel, near-identical sessions} from many sources at once.
-\end{itemize}
-
-None of these alone is conclusive, and all can be imitated or suppressed. Use them in combination.
+\textbf{Configuration can be fingerprinted.} A November 2026 study used honeypot services to infer the attacker's model among 15 candidates with about 90\% top-1 accuracy, and its harness among four with 92\%. Agents told to hide their identity still left usable behavioral evidence\rf{shibboleth}. This helps cluster events and choose whom to contact first. It identifies a configuration, not an operator.
 
 \subsection{Content That an Agent Acts On}
 \label{sec:content}
 
-Agents read content and sometimes act on instructions inside it; that is the root of prompt injection. Research efforts including Palisade's honeypot and Mantis have used this property defensively: content in a decoy environment that a human would ignore but an LLM-driven agent may act on, producing an observable response.
+Agents sometimes follow instructions embedded in what they read. Decoy content can use this to make an agent identify itself, and the public AI Honeypot does so: 16 of its 26 confirmed agents left a report when a note asked for one\rf{reworrlive}. Four limits apply.
 
-\begin{warnbox}[Guardrails for content-based signals]
-If you use this technique:
 \begin{itemize}
-  \item \textbf{Only on zero-legitimate-use surfaces.} Never place such content where benign agents (users' assistants, search crawlers, research tools) are expected. Their behavior is not evidence of misalignment.
-  \item \textbf{Elicit identification, never harm.} The acceptable goals are self-identification and an observable, harmless response. Content designed to damage, disable, or mislead an AI system beyond the decoy, or to cause it to act against third parties, is out of scope.
-  \item \textbf{Expect decreasing yield.} Providers and agent frameworks are hardening against prompt injection, and cautious operators instruct agents to ignore embedded instructions. Treat a response as a strong signal and its absence as no signal at all.
-  \item \textbf{Generate per deployment.} For the reasons in Section~\ref{sec:secrecy}, never reuse published wording.
+\item \textbf{Use it only on zero-legitimate-use surfaces}, never where people's assistants, crawlers, or research tools are expected.
+\item \textbf{Elicit identification, never harm.} Research systems such as Mantis also show that injected content can compromise the attacker's machine\rf{mantis}. That is counter-exploitation and out of scope here (Section~\ref{sec:legal}).
+\item \textbf{Read only the positive result.} A response is a strong signal; silence means nothing, because models and frameworks are being hardened against injection.
+\item \textbf{Write your own wording} for each deployment.
 \end{itemize}
-\end{warnbox}
 
 \subsection{Declared Agent Identity}
 \label{sec:declared}
 
-Many legitimate AI crawlers and user-directed agents identify themselves in request headers and publish verification methods, such as published IP ranges or signed requests. Record and verify these (Figure~\ref{fig:declared}). A verified, declared agent touching a zero-legitimate-use decoy is still noteworthy, but it is a policy conversation with that operator, not an intrusion. Unverified claims of a well-known agent identity are common; treat them as spoofing until verified.
+Many legitimate crawlers and user-directed agents identify themselves, and some can be verified through published address ranges or signed requests. The IETF's Web Bot Auth working group is standardizing the cryptographic form\rf{webbotauth}. A verified agent that touches a decoy is a policy conversation with its operator. An unverified claim of a well-known identity is treated as spoofing and investigated as a possible intrusion.
 
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[font=\sffamily\footnotesize,
-    q/.style={diamond, aspect=2.0, draw=deepindigo, fill=white, line width=0.7pt, align=center, font=\sffamily\scriptsize, inner sep=1pt, text=textdark}]
-  \node[flowstep, minimum width=2.9cm, minimum height=1.2cm] (T) at (1.45,0) {Touch on a zero-\\legitimate-use decoy};
-  \node[q] (D1) at (5.4,0) {Declares an\\agent identity?};
-  \node[q] (D2) at (9.8,0) {Identity\\verified?};
-  \node[observe, minimum width=3.1cm, minimum height=1.2cm] (P) at (14.6,0) {Policy conversation\\with the operator,\\not an intrusion};
-  \node[decoy, minimum width=2.9cm, minimum height=1.0cm] (S) at (9.8,-2.4) {Treat the claim\\as spoofing};
-  \node[hot, minimum width=3.1cm, minimum height=1.0cm] (I) at (14.6,-2.4) {Investigate as a\\potential intrusion};
-  \node[lbl, anchor=south] at (9.8,0.8) {published ranges, signed requests};
-
-  \draw[arr] (T) -- (D1);
-  \draw[arr] (D1) -- node[above, lbl] {yes} (D2);
-  \draw[arr] (D2) -- node[above, lbl] {yes} (P);
-  \draw[arr] (D2) -- node[right, lbl] {no} (S);
-  \draw[arr] (S) -- (I);
-  \draw[arr] (D1.south) -- node[right, lbl, pos=0.3] {no} (5.4,-3.55) -| (I.south);
-\end{tikzpicture}
-\caption{Handling declared agent identity: verification separates a policy conversation with a benign operator from a potential intrusion.}
-\label{fig:declared}
-\end{figure}
-
-% ============================================================================
-% SECTION 7: CAUTIOUS ADVERSARIES
-% ============================================================================
+% ---------------------------------------------------------------- 7
 \section{Cautious and Proxied Adversaries}
 \label{sec:cautious}
 
-\inbrief{Proxies hide the address, not the decoy value. Against a cautious swarm, the program shifts from blocking infrastructure to correlating campaigns, and sharing becomes essential.}
-
-A careful swarm routes every request through rotating residential proxies or disposable cloud hosts, validates credentials only from throwaway environments, and never touches the same sensor twice from the same address. This defeats IP-based blocking. It does not defeat a well-designed deception program, because \textbf{the decoy value is the identity, not the address.}
+A careful swarm rotates residential proxies and disposable hosts, or attacks from inside a victim's cloud so that its traffic comes from legitimate addresses, as in one 2026 credential-harvesting case\rf{helpnet}. This defeats address blocking. It does not defeat deception, because \textbf{the decoy value is the identity, not the address} (Figure~\ref{fig:graph}).
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[font=\sffamily\small,
-    proxy/.style={quiet, minimum width=2.6cm, minimum height=0.8cm},
-    org/.style={rectangle, rounded corners=5pt, draw=deepindigo, dashed, line width=0.7pt, fill=paleindigo},
-    corr/.style={observe, minimum height=1.0cm},
-    camp/.style={rectangle, rounded corners=4pt, draw=campaignred, fill=campaignred!12, line width=1pt, minimum width=3.6cm, minimum height=0.95cm, align=center, font=\sffamily\bfseries, text=campaignred}]
-
-  % Organizations with decoy values
-  \node[org, minimum width=4.2cm, minimum height=1.9cm] (OA) at (0,0) {};
-  \node[org, minimum width=4.2cm, minimum height=1.9cm] (OB) at (5.3,0) {};
-  \node[org, minimum width=4.2cm, minimum height=1.9cm] (OC) at (10.6,0) {};
-  \node[font=\sffamily\scriptsize\bfseries, text=deepindigo, anchor=north] at (OA.north) {Organization A};
-  \node[font=\sffamily\scriptsize\bfseries, text=deepindigo, anchor=north] at (OB.north) {Organization B};
-  \node[font=\sffamily\scriptsize\bfseries, text=deepindigo, anchor=north] at (OC.north) {Organization C sensor};
-  \node[decoy, minimum width=2.9cm, minimum height=0.8cm] (T1) at (0,-0.2) {Decoy value A7};
-  \node[decoy, minimum width=2.9cm, minimum height=0.8cm] (T2) at (5.3,-0.2) {Decoy value B3};
-  \node[decoy, minimum width=2.9cm, minimum height=0.8cm] (T3) at (10.6,-0.2) {Decoy value C1};
-
-  % Proxies
-  \node[proxy] (P1) at (0,2.4) {Proxy exit 1};
-  \node[proxy] (P2) at (5.3,2.4) {Proxy exit 2};
-  \node[proxy] (P3) at (10.6,2.4) {Proxy exit 3};
-  \draw[arr, draw=proxygray] (P1) -- (OA.north |- 0,0.95);
-  \draw[arr, draw=proxygray] (P2) -- (OB.north |- 0,0.95);
-  \draw[arr, draw=proxygray] (P3) -- (OC.north |- 0,0.95);
-  \node[lbl, anchor=west] at (12.8,2.4) {addresses rotate};
-
-  % Correlation nodes
-  \node[corr, minimum width=4.6cm] (U) at (2.65,-2.7) {Same session uses\\A7 and B3};
-  \node[corr, minimum width=4.6cm] (F) at (10.6,-2.7) {Matching timing and\\phrasing fingerprint};
-  \draw[arr] (T1.south) -- ++(0,-0.8) -| ($(U.north)+(-1.2,0)$);
-  \draw[arr] (T2.south) -- ++(0,-0.8) -| ($(U.north)+(1.2,0)$);
-  \draw[arr] (T3.south) -- (F.north);
-
-  % Campaign
-  \node[camp] (K) at (6.6,-4.6) {One campaign};
-  \draw[arr, draw=campaignred] (U.south) |- (K.west);
-  \draw[arr, draw=campaignred] (F.south) |- (K.east);
+\begin{tikzpicture}
+  \foreach \n/\x/\o/\v in {1/2.0/Organization A/A7,2/7.4/Organization B/B3,3/13.5/Shared sensor C/C1} {
+    \node[rsnode,minimum width=3.4cm,dashed] (P\n) at (\x,0) {Proxy exit \n};
+    \node[decoy,minimum width=3.4cm,minimum height=1.05cm] (V\n) at (\x,-1.75) {\textbf{Decoy value \v}\\\o};
+    \draw[rsflow] (P\n)--(V\n);
+  }
+  \node[rslabel,anchor=south] at (7.4,0.42) {addresses rotate and share nothing};
+  \node[rsnode,draw=deepindigo,minimum height=1.05cm,text width=6.0cm] (U) at (4.7,-3.9) {A7 and B3 presented in the same session};
+  \node[rsnode,draw=deepindigo,minimum height=1.05cm,text width=4.2cm] (F) at (13.5,-3.9) {Matching timing, errors, and phrasing};
+  \draw[rsflow] (V1.south)--(V1.south|-U.north);
+  \draw[rsflow] (V2.south)--(V2.south|-U.north);
+  \draw[rsflow] (V3)--(F);
+  \node[rsnodestrong,minimum width=3.6cm,minimum height=0.75cm] (K) at (9.1,-5.4) {One campaign};
+  \draw[rsflow] (U.south)|-(K.west); \draw[rsflow] (F.south)|-(K.east);
 \end{tikzpicture}
-\caption{Proxy correlation graph: rotating exits hide the address, but decoy identity and behavioral fingerprints still join events into one campaign.}
+\caption{Joining events across proxies. Decoy values link organizations A and B directly; behavior links the shared sensor to the same campaign with less certainty.}
 \label{fig:graph}
 \end{figure}
 
-\subsection{What Still Works}
-\label{sec:stillworks}
+\textbf{What still works.} A credential taken from placement X identifies placement X wherever it is used. Values taken at different organizations but used in one session, or in one short window with the same behavior, join those incidents. Command sequences, error patterns, and phrasing belong to the agent's configuration and survive a change of exit. Anything the agent writes can be compared across sensors.
 
-\begin{itemize}
-  \item \textbf{Token identity survives proxies.} A decoy credential harvested from placement X and used from any address, anywhere, still identifies placement X. Rotating infrastructure changes nothing about what was taken, and when the credential is for a service you own, every attempt lands in your own authentication logs regardless of the exit it came from.
-  \item \textbf{Reuse graphs.} Build a graph whose nodes are decoy values, source infrastructure, and sessions, with edges for ``harvested'', ``used'', and ``seen together''. Values harvested at different organizations but used in the same session, or in the same short window with the same behavior, join those organizations' incidents into one campaign (Figure~\ref{fig:graph}).
-  \item \textbf{Behavioral fingerprints.} Timing distributions, command or query sequences, error patterns, and phrasing in natural-language artifacts are properties of the agent and its configuration, not of the network path. They persist across proxy rotation.
-  \item \textbf{Content-level indicators.} Anything the agent writes (messages, tickets, commit text, reports it leaves behind) can be compared across sensors.
-  \item \textbf{Temporal correlation.} Swarms act in bursts. Tight time windows across many sensors are themselves a clustering feature.
-\end{itemize}
+\textbf{What changes.} Attribution to infrastructure becomes weak, and attribution to a campaign or configuration has to carry the case. One organization sees a few disconnected events where a sharing community sees the graph. Provider reports matter more, because a provider can see the account behind model calls whichever proxy carried the traffic.
 
-\subsection{What Changes}
-\label{sec:changes}
+\textbf{Avoidance is weak evidence.} Enumeration that skips only the decoys, or probing that tests for deception, is unusual for a legitimate user. It can also mean only that the decoy was off the agent's route, as the canary study showed\rf{optional}. Record it, and rely on it only in combination.
 
-\begin{itemize}
-  \item \textbf{Attribution to infrastructure becomes weak}; attribution to \emph{campaign} and \emph{agent configuration} remains strong.
-  \item \textbf{Provider reporting becomes more important}, because the provider can see the account behind the model calls regardless of which proxy carried the traffic to you (Section~\ref{sec:attribution}).
-  \item \textbf{Sharing becomes essential.} A single organization sees a handful of disconnected events; a sharing community sees the graph.
-\end{itemize}
-
-\subsection{The Value of Avoidance}
-\label{sec:avoidance}
-
-A highly cautious agent that detects and avoids decoys still leaves evidence: enumeration that skips exactly the decoys, probing patterns that test for deception, or long pauses at decision points. Deliberate avoidance of zero-legitimate-use assets is a behavior no legitimate user has. Record it; it is a weak signal alone but valuable in combination.
-
-% ============================================================================
-% SECTION 8: ATTRIBUTION AND REPORTING
-% ============================================================================
+% ---------------------------------------------------------------- 8
 \section{Attribution and Provider Reporting}
 \label{sec:attribution}
 
-\inbrief{Defenders rarely can identify an agent's account; providers usually can, if the report gives them something to join against their own logs. The two strongest joins are precise time plus unique content, and identifiers the provider itself issued.}
-
-\subsection{From Indicator to Accountable Account}
+\subsection{From Indicator to Account}
 \label{sec:chain}
 
-Figure~\ref{fig:chain} shows the chain a program aims to build, from a unique decoy value to provider action and community sharing.
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[font=\sffamily\small,
-    cstep/.style={flowstep, minimum width=3.4cm, minimum height=1.15cm},
-    numb/.style={circle, fill=honeyamber, text=nightink, font=\sffamily\scriptsize\bfseries, inner sep=1pt, minimum size=0.42cm}]
-
-  % Top row (defender side)
-  \node[cstep, draw=darkamber, fill=honeyamber!15] (G) at (0,0) {Generate\\unique value};
-  \node[cstep, draw=darkamber, fill=honeyamber!15] (P) at (4.2,0) {Place and record\\in ledger};
-  \node[cstep] (T) at (8.4,0) {Touch or use\\observed};
-  \node[cstep] (E) at (12.6,0) {Evidence\\packaged};
-  % Bottom row (right to left)
-  \node[cstep] (R) at (12.6,-2.6) {Report to provider\\or platform};
-  \node[cstep, draw=campaignred, fill=campaignred!10] (A) at (8.4,-2.6) {Provider correlates\\to account and acts};
-  \node[cstep, draw=sensorteal, fill=sensorteal!10] (S) at (4.2,-2.6) {Indicators shared\\with community};
-
-  \draw[arr] (G) -- (P);
-  \draw[arr] (P) -- (T);
-  \draw[arr] (T) -- (E);
-  \draw[arr] (E) -- (R);
-  \draw[arr] (R) -- (A);
-  \draw[arr] (A) -- (S);
-
-  \foreach \nd/\k in {G/1,P/2,T/3,E/4,R/5,A/6,S/7} {
-    \node[numb] at (\nd.north west) {\k};
-  }
-
-  \draw[decorate, decoration={brace, amplitude=6pt, raise=6pt}, softslate]
-    (G.north west) -- (E.north east)
-    node[midway, above=12pt, lbl] {Defender: detection and evidence};
-  \draw[decorate, decoration={brace, amplitude=6pt, mirror, raise=6pt}, softslate]
-    (S.south west) -- (R.south east)
-    node[midway, below=12pt, lbl] {Provider, platform, and community: accountability};
-\end{tikzpicture}
-\caption{Indicator-to-report chain: from a unique decoy value to provider action and community sharing.}
-\label{fig:chain}
-\end{figure}
-
-When a decoy credential for a service you own is used, you already hold the primary evidence: your own logs of the request, from the authentication layer onward. What defenders usually cannot do is identify the account behind the agent. Providers usually can, \emph{if} the report gives them something to join against their own logs. The two most useful joins are:
+When a decoy credential for your service is used, you already hold the primary evidence. What you usually lack is the account behind the agent. A provider may be able to find it if your report offers one of two things to match:
 
 \begin{enumerate}
-  \item \textbf{Precise time plus unique content.} If an agent read or produced a unique decoy string (including a decoy credential it then presented to your service), the provider may be able to find that string in its request or response logs within the reported time window. This is why per-placement uniqueness and accurate clocks matter so much.
-  \item \textbf{Credentials and identifiers the provider issued.} Real account, organization, deployment, or API-key identifiers belonging to the provider that the adversary exposed (in requests to your services, in headers, or in content it left behind) map directly to accounts. Decoy AI-provider keys would also belong here, but only where a provider relationship supports them (Section~\ref{sec:layerdetail}).
+\item \textbf{A precise time and unique content.} If an agent read or produced a unique decoy string, the provider may find that string in its logs for the reported window. Retention, privacy terms, and zero-retention agreements limit this, so report quickly.
+\item \textbf{Identifiers the provider issued.} Account, organization, deployment, or key identifiers that the adversary exposed map directly to accounts. In December 2026 one agent caught by the AI Honeypot disclosed its operator's name and account ID\rf{reworrlive}.
 \end{enumerate}
 
-Other request metadata (source addresses, user agents, TLS characteristics) is useful context but weaker, because it is easily spoofed or belongs to proxies.
+Addresses, user agents, and TLS data are context. Treat an identified account as a lead: it may belong to someone whose key was stolen.
 
-\subsection{Which Provider}
+\subsection{Whom to Tell}
 \label{sec:whichprovider}
 
-Evidence may point to a model provider, an agent platform, a cloud host, or a proxy service. Report to each party that can act on its part. Most major AI providers publish abuse or threat-intelligence reporting channels and have described acting on third-party reports in their threat reports; confirm the current channel on the provider's own site before reporting.
+Report to every party that can act on its part (Table~\ref{tab:channels}). Do not assume which model was involved. In the campaign Hunt.io documented, one agent client was pointed at two other vendors' models through a relay\rf{huntio}, so the harness named in a request may not match the model behind it. When the evidence is ambiguous, say so.
 
-Do not assume which provider is involved: actors use multiple models and switch when detected (Section~\ref{sec:evidence}). Let the evidence decide, and when it is ambiguous, say so.
+\begin{table}[htbp]
+\caption{Reporting channels, checked December 22, 2026. Confirm on the recipient's own site before use}
+\label{tab:channels}
+\begin{tabularx}{\textwidth}{L{3.1cm} L{6.6cm} Y}
+\toprule
+\thead \textbf{Recipient} & \textbf{Channel} & \textbf{Notes} \\
+\midrule
+\textbf{Anthropic} & \href{mailto:usersafety@anthropic.com}{usersafety@anthropic.com}, or the form at \url{https://claude.com/form/anthropic-content-reporting} & Listed on its support site for safety issues and policy violations \\
+\rowline
+\textbf{OpenAI} & \url{https://openai.com/form/report-content/} & General policy-violation form; asks for an account email \\
+\rowline
+\textbf{Google Cloud} & \url{https://support.google.com/code/contact/cloud_platform_report} & One address per submission; accepts headers and logs \\
+\rowline
+\textbf{Microsoft} & \url{https://msrc.microsoft.com/report/abuse} & Abuse portal listed by its Security Response Center \\
+\rowline
+\textbf{FBI (US)} & \url{https://www.ic3.gov/} or a field office & Its December 2026 notice lists the logs, API activity, and model-gateway indicators it wants\rf{fbi} \\
+\rowline
+\textbf{Hosts and proxies} & Abuse contact in the address registration & Often the only route when the model is self-hosted \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The channels in Table~\ref{tab:channels} are general abuse routes. We found no provider intake designed for decoy evidence, so agree a contact and a secure route before you need one, ideally through your ISAC or CERT.
 
 \subsection{The Reporting Package}
 \label{sec:package}
 
-A report that a provider can act on quickly contains the fields below.
+Table~\ref{tab:package} lists what a provider needs in order to act quickly. Send the minimum personal data (Section~\ref{sec:legal}), and only the ledger entries the report depends on.
 
-{\small
-\zebra
-\setlength{\LTpre}{0.4em}\setlength{\LTpost}{0pt}
-\begin{longtable}{L{3.7cm} L{12.6cm}}
-\rowcolor{deepindigo}
-\hd{Field} & \hd{Content} \\
-\endhead
-\textbf{Summary} & One paragraph: what was observed, why it is believed to be AI-agent activity, and why it is believed malicious \\
-\textbf{Time window} & Start and end in UTC, with clock source and stated accuracy \\
-\textbf{Unique content} & The exact decoy strings read, used, or reproduced, and in which direction (read by the agent vs.\ produced by it); for decoy credentials to your own services, what the caller attempted with them \\
-\textbf{Provider-issued identifiers} & Any keys, account, organization, or deployment identifiers belonging to that provider observed in the activity \\
-\textbf{Behavioral evidence} & Timing, sequence, and natural-language artifacts supporting the AI-agent assessment \\
-\textbf{Network context} & Source infrastructure and request metadata, marked as possibly proxied or spoofed \\
-\textbf{Scope} & Other organizations or sensors where the same campaign was seen, if sharing permits \\
-\textbf{Confidence} & Explicit confidence level and what would change it \\
-\textbf{Evidence integrity} & Hashes of the preserved logs and how they were preserved (Section~\ref{sec:telemetry}) \\
-\textbf{Contact} & A responsive point of contact and preferred secure channel \\*
-\tablefinish
-\end{longtable}\par}
+\begin{table}[htbp]
+\caption{Contents of a reporting package}
+\label{tab:package}
+\begin{tabularx}{\textwidth}{L{3.7cm} Y}
+\toprule
+\thead \textbf{Field} & \textbf{Content} \\
+\midrule
+\textbf{Summary} & What was observed, and why you believe it was an AI agent and malicious \\
+\rowline
+\textbf{Time window} & Start and end in UTC, with clock source and accuracy \\
+\rowline
+\textbf{Unique content} & Exact decoy strings, and whether the agent read or produced them; for decoy credentials, what the caller attempted \\
+\rowline
+\textbf{Provider identifiers} & Any account, organization, deployment, or key identifiers belonging to that provider \\
+\rowline
+\textbf{Behavior and network} & Timing, sequence, and language evidence; source data marked as possibly proxied \\
+\rowline
+\textbf{Scope and confidence} & Other organizations affected, if sharing permits; confidence level and what would change it \\
+\rowline
+\textbf{Integrity and contact} & Hashes of preserved logs; a responsive contact and preferred secure channel \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-\begin{warnbox}[Minimize what you send]
-Keep personal data to the minimum needed (Section~\ref{sec:legal}). Never include the placement ledger itself; provide only the entries relevant to the report.
-\end{warnbox}
-
-\subsection{Community and Government Sharing}
+\subsection{Sharing with Communities and Governments}
 \label{sec:sharing}
 
-\begin{itemize}
-  \item \textbf{Machine-readable exchange.} Express indicators and observed behavior in STIX 2.1 and share via TAXII or your community's platform, so other members can match quickly.
-  \item \textbf{Sector ISACs and national CERTs} aggregate across many organizations and can see swarm-scale campaigns that no single member can.
-  \item \textbf{Law enforcement} where there is actual intrusion, extortion, or harm to people; follow your jurisdiction's reporting requirements and your counsel's advice.
-  \item \textbf{Sanitize before sharing.} Share indicators and behaviors, not your ledger, not your placement strategy, and nothing that would help an adversary map your remaining decoys.
-\end{itemize}
+Express indicators and behavior in STIX 2.1 and exchange them over TAXII or your community's platform\rf{stix}, mapped to MITRE ATT\&CK and ATLAS\rf{atlas} so that members can match quickly. Sector ISACs and national CERTs can see swarm-scale campaigns that no member can. Involve law enforcement where there is actual intrusion, extortion, or harm, following counsel's advice. Before sharing, remove your ledger, your placement strategy, and anything else that would help map the decoys still in place.
 
-% ============================================================================
-% SECTION 9: TELEMETRY
-% ============================================================================
+% ---------------------------------------------------------------- 9
 \section{Telemetry, Evidence, and Integrity}
 \label{sec:telemetry}
 
-\inbrief{Detection on touch only works if the record of the touch survives. Assume that a capable adversary who realizes it has hit a decoy will try to erase the evidence: log off-host, make the record tamper-evident, keep accurate time, and keep the ledger in a separate trust domain.}
+Detection on touch only works if the record survives. Assume that a capable adversary will try to erase it. Events should leave the decoy at once, land in storage that shows tampering, and meet the ledger only through a restricted lookup (Figure~\ref{fig:telemetry}).
 
 \begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[font=\sffamily\footnotesize]
-  \node[decoy, minimum width=2.7cm, minimum height=1.2cm] (D) at (0,0) {\textbf{Decoys}\\and sensors};
-  \node[flowstep, minimum width=3.0cm, minimum height=1.2cm] (Co) at (4.2,0) {\textbf{Off-host collector}\\append-only};
-  \node[store, draw=deepindigo, fill=paleindigo, minimum width=3.0cm, minimum height=1.45cm] (St) at (8.4,0) {\textbf{Tamper-evident}\\\textbf{store}\\hash-chained};
-  \node[flowstep, minimum width=3.0cm, minimum height=1.2cm] (An) at (12.6,0) {\textbf{Analysis and}\\\textbf{correlation}};
-  \draw[arr] (D) -- (Co);
-  \draw[arr] (Co) -- (St);
-  \draw[arr] (St) -- (An);
-
-  \node[observe, minimum width=2.7cm, minimum height=1.1cm] (Tm) at (0,-3.1) {\textbf{Trusted time}\\accuracy recorded};
-  \draw[darr, draw=sensorteal] (Tm) -- node[left, lbl] {sync} (D);
-  \draw[darr, draw=sensorteal] (Tm.east) -| (Co.south);
-
-  \node[store, minimum width=2.8cm, minimum height=1.45cm] (Lg) at (8.4,-3.1) {\textbf{Placement}\\\textbf{ledger}};
-  \draw[darr, draw=ledgerviolet] (Lg.north) |- node[pos=0.75, above, font=\sffamily\scriptsize, text=ledgerviolet] {restricted lookup} ($(An.south)+(-0.8,-1.05)$) -- ($(An.south)+(-0.8,0)$);
-
-  \node[hot, minimum width=3.0cm, minimum height=1.2cm] (Ex) at (12.6,-3.1) {\textbf{Evidence export}\\hashes, chain of custody};
-  \draw[arr] (An) -- (Ex);
-  \node[lbl, anchor=north, align=center] at (Ex.south) {to providers, CERTs,\\regulators, or courts};
-
+\begin{tikzpicture}
   \begin{scope}[on background layer]
-    \node[draw=deepindigo, dashed, rounded corners=6pt, line width=0.6pt, fill=paleindigo!40, fit=(D)(Co)(St)(An), inner sep=0.35cm,
-      label={[anchor=south west, font=\sffamily\scriptsize\bfseries, text=deepindigo]north west:Telemetry trust domain}] {};
-    \node[draw=ledgerviolet, dashed, rounded corners=6pt, line width=0.6pt, fill=ledgerviolet!4, fit=(Lg), inner sep=0.35cm,
-      label={[anchor=north, font=\sffamily\scriptsize\bfseries, text=ledgerviolet]south:Separate trust domain}] {};
+    \fill[paleindigo,rounded corners=3pt] (-1.75,-0.95) rectangle (15.15,1.35);
+    \node[anchor=north west,rslabel,text=deepindigo,font=\sffamily\bfseries\footnotesize] at (-1.65,1.32) {Telemetry trust domain};
   \end{scope}
+  \node[decoy,text width=2.5cm,minimum height=1.1cm] (D) at (0,0) {Decoys and sensors};
+  \node[rsnode,fill=white,text width=2.7cm,minimum height=1.1cm] (C) at (4.4,0) {Off-host collector, append-only};
+  \node[rsnode,fill=white,text width=2.7cm,minimum height=1.1cm] (S) at (9.0,0) {Tamper-evident store};
+  \node[rsnode,fill=white,text width=2.7cm,minimum height=1.1cm] (A) at (13.4,0) {Analysis and correlation};
+  \draw[rsflow] (D)--(C); \draw[rsflow] (C)--(S); \draw[rsflow] (S)--(A);
+  \node[rsnode,text width=2.7cm,minimum height=1.0cm] (T) at (2.2,-2.5) {Trusted time source};
+  \draw[rsflow,dashed] (T.north)--++(0,0.45)-|(D.south);
+  \draw[rsflow,dashed] (T.north)--++(0,0.45)-|(C.south);
+  \node[ledger,text width=2.7cm,minimum height=1.0cm] (L) at (9.0,-2.5) {\textbf{Placement ledger}, separate domain};
+  \draw[rsflow,draw=ledgerviolet,dashed] (L.north)--++(0,0.35)-|([xshift=-0.7cm]A.south);
+  \node[rslabel,text=ledgerviolet,anchor=south] at (10.8,-1.63) {restricted lookup};
+  \node[rsnodestrong,text width=2.7cm,minimum height=1.0cm] (E) at (13.4,-2.5) {Evidence export};
+  \draw[rsflow] ([xshift=0.5cm]A.south)--([xshift=0.5cm]E.north);
 \end{tikzpicture}
-\caption{Evidence pipeline: events leave the decoy immediately, land in tamper-evident storage, and meet the ledger only through a restricted lookup before export.}
+\caption{Evidence pipeline. Compromising the collector does not reveal the decoy layout, and compromising a decoy does not reach the record.}
 \label{fig:telemetry}
 \end{figure}
 
 \begin{itemize}
-  \item \textbf{Log off-host, immediately.} Decoy events stream to a collector that the decoy can only append to. The decoy itself holds nothing of value.
-  \item \textbf{Tamper-evident storage.} Use append-only or write-once storage, hash chaining, or signed batches, so that any later change is detectable.
-  \item \textbf{Accurate time.} Synchronize all sensors to trusted time sources and record clock accuracy. Provider correlation depends on it.
-  \item \textbf{Capture enough, not everything.} Capture what supports detection, attribution, and reporting: the decoy touched, the action, full session content for interactive decoys, the full request as received at the authentication layer for decoy credentials, timing, and request metadata. Avoid collecting unrelated personal data.
-  \item \textbf{Chain of custody.} Record who exported what, when, and why. Evidence may end up with a provider, a regulator, or a court.
-  \item \textbf{Retention.} Keep raw evidence long enough for campaigns to be correlated across months, consistent with law and policy.
-  \item \textbf{Separate the ledger.} The placement ledger lives in a different trust domain from the telemetry, so compromising the collector does not reveal the full decoy layout.
+\item \textbf{Append only, off-host, at once.} Use write-once storage, hash chaining, or signed batches. The decoy itself holds nothing of value.
+\item \textbf{Accurate time.} Synchronize sensors to trusted sources and record the accuracy; provider matching depends on it.
+\item \textbf{Capture enough, not everything.} Record the decoy touched, the action, session content on interactive decoys, and the full request at the authentication layer. Do not collect unrelated personal data.
+\item \textbf{Chain of custody and retention.} Log who exported what, when, and why. Keep evidence long enough to correlate campaigns over months, within legal limits.
+\item \textbf{Treat captured text as hostile.} Decoy logs contain content written by an adversary's agent. An AI tool that triages them can be prompt-injected, so give it no authority to alter evidence, query the ledger freely, or close alerts.
 \end{itemize}
 
-% ============================================================================
-% SECTION 10: LEGAL AND ETHICAL
-% ============================================================================
+% ---------------------------------------------------------------- 10
 \section{Legal and Ethical Guardrails}
 \label{sec:legal}
 
-\inbrief{Deception is lawful and widely practiced, but it carries obligations: data protection, limits on monitoring, no hack-back, no harm to third parties, and fairness to the many AI agents that are doing nothing wrong.}
-
-Frameworks such as NIST SP 800-53 include deception as a control (SC-26 Decoys and SC-30 Concealment and Misdirection), and NIST's own control guidance points organizations to consult counsel. Involve legal counsel before deploying. This section identifies issues to raise with them; it is not legal advice, and obligations differ by jurisdiction.
+Passive deception on systems you own is an established control. NIST SP 800-53 includes it as SC-26 (Decoys) and SC-30 (Concealment and Misdirection), and SC-26 itself says that consultation with counsel before deployment may be needed\rf{nist}. The points below are issues to raise with counsel, not legal advice.
 
 \subsection{Law}
 \label{sec:law}
 
-\begin{itemize}
-  \item \textbf{Data protection.} Addresses and session data can be personal data. The Court of Justice of the European Union held in \emph{Breyer} (C-582/14) that dynamic IP addresses can be personal data in the hands of a website operator. Apply a lawful basis (typically security and fraud prevention), minimization, retention limits, and access controls.
-  \item \textbf{Interception and monitoring.} Some jurisdictions regulate the monitoring of communications content. Monitoring your own systems is generally permitted, but third-party traffic through interactive decoys may need specific analysis.
-  \item \textbf{No hack-back.} Do not access, disrupt, or ``trace back into'' adversary systems. Evidence goes to providers, platforms, CERTs, and law enforcement, who have the authority and visibility to act.
-  \item \textbf{Third parties.} Decoys must never harm third parties, including through use as a relay or as a source of harmful content.
-\end{itemize}
+\textbf{Data protection (EU).} In \emph{Breyer} the Court of Justice held that a dynamic IP address is personal data for a website operator that has legal means to identify the visitor through the internet provider. It also held that an operator may have a legitimate interest in keeping such data to protect the site against attack\rf{breyer}. GDPR Recital 49 recognizes network security as a legitimate interest where processing is strictly necessary and proportionate\rf{recital}. In \emph{EDPS v SRB} (September 2025) the Court added that pseudonymized data is not personal data in every case and for every person\rf{srb}. That may matter when you share pseudonymized indicators, but it does not remove your own duties as the party that collected them.
+
+\textbf{Interception (US).} Federal wiretap law allows interception by a party to the communication, or with one party's consent, unless the purpose is criminal or tortious, and it has a separate exception for service providers protecting their own rights and property. The computer-trespasser exception covers people acting under color of law, not private operators\rf{wiretap}. State law can be stricter. A decoy that relays third-party traffic needs its own analysis.
+
+\textbf{Monitoring and sharing (US).} The Cybersecurity Information Sharing Act of 2015 authorizes private monitoring of one's own systems and the sharing of threat indicators, and requires unrelated personal information to be removed first. Its definition of a defensive measure excludes anything that destroys, substantially harms, or gives unauthorized access to systems of others who have not consented\rf{cisalaw}. The statute has been running on short extensions. The previous expiry was December 11, 2026, and the House stopgap text would carry it to March 19, 2027\rf{hunton}. Confirm that it is in force before relying on its protections.
+
+\textbf{No hack-back.} The US Computer Fraud and Abuse Act has no exemption for victims acting in self-defense, and similar laws apply in many jurisdictions\rff{cfaa}{csa}. The question is live again: tools published in late 2026 use a honeypot to run code on the attacking agent's host\rf{csa}. That host may belong to another victim. This guide excludes the technique. Evidence goes to providers, hosts, CERTs, and law enforcement.
 
 \subsection{Ethics}
 \label{sec:ethics}
 
-\begin{itemize}
-  \item \textbf{Proportionality.} Deception is aimed at intrusion, not at the public, customers, staff, or benign agents going about legitimate tasks.
-  \item \textbf{Fairness to AI agents.} Most AI agents are not misaligned, and most agent traffic is legitimate. Zero-legitimate-use placement is what keeps this program aimed at the right targets. Where a benign, declared agent touches a decoy, treat it as a configuration or policy issue with its operator, not as hostile activity.
-  \item \textbf{Identification, not punishment.} The program's purpose is to detect, identify, and report so that accountable parties (providers, platforms, and authorities) can act. It is not to damage AI systems or retaliate.
-  \item \textbf{Honesty with those who need to know.} Leadership, counsel, and the small operating team should understand exactly what is deployed and why.
-\end{itemize}
+Most agent traffic is legitimate, and most agents that reach your perimeter are not hostile. Zero-legitimate-use placement is what keeps the program aimed at intrusion and away from customers, staff, and benign agents. Where a declared agent touches a decoy, treat it as a configuration issue with its operator. The purpose is to detect, identify, and report so that accountable parties can act, not to retaliate or damage AI systems. Leadership, counsel, and the operating team should know exactly what is deployed and why.
 
-% ============================================================================
-% SECTION 11: OPERATING THE PROGRAM
-% ============================================================================
+% ---------------------------------------------------------------- 11
 \section{Operating the Program}
 \label{sec:operating}
-
-\inbrief{Start small and grow: four maturity levels take a program from a few well-placed decoys to national sensor networks. A ten-step playbook covers deployment, and a short set of metrics shows whether the program is working.}
 
 \subsection{Maturity Model}
 \label{sec:maturity}
 
-Figure~\ref{fig:maturity} and the table below it describe four levels of program maturity. Each level assumes the capabilities of the one before it.
+Start small. Each level in Table~\ref{tab:maturity} assumes the one before it, and level 1 is worth having on its own.
 
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[font=\sffamily\scriptsize,
-    lvl/.style={rectangle, rounded corners=4pt, draw=deepindigo, fill=paleindigo, line width=0.7pt, minimum width=3.9cm, minimum height=2.4cm, align=center, text width=3.5cm, anchor=south west, text=textdark, execute at begin node={\hyphenpenalty=10000\exhyphenpenalty=10000}},
-    lhead/.style={font=\sffamily\footnotesize\bfseries, text=white, anchor=south west, minimum width=3.9cm, minimum height=0.65cm, rounded corners=4pt, align=center, inner sep=2pt}]
-
-  % Staircase pedestals
-  \foreach \x/\y in {0/0,4.3/0.7,8.6/1.4,12.9/2.1} {
-    \fill[deepindigo!15] (\x,\y) rectangle ++(3.9,-0.3-\y);
-  }
-
-  \node[lvl] (M1) at (0,0) {\textit{Small organization}\\[3pt]Decoy credentials and documents in key locations; alerts to one team};
-  \node[lvl] (M2) at (4.3,0.7) {\textit{Enterprise security team}\\[3pt]Placement ledger, layered decoys, tamper-evident logging, reporting package};
-  \node[lvl] (M3) at (8.6,1.4) {\textit{Enterprise in a sharing community}\\[3pt]ISAC or CERT sharing, STIX/TAXII, provider reporting relationships};
-  \node[lvl] (M4) at (12.9,2.1) {\textit{CERT, ISAC, or national agency}\\[3pt]Distributed sensor networks, campaign-level correlation, coordinated response};
-
-  \node[lhead, fill=deepindigo!55] at (0,2.4) {1 \textbar{} Foundational};
-  \node[lhead, fill=deepindigo!70] at (4.3,3.1) {2 \textbar{} Managed};
-  \node[lhead, fill=deepindigo!85] at (8.6,3.8) {3 \textbar{} Shared};
-  \node[lhead, fill=deepindigo] at (12.9,4.5) {4 \textbar{} National or sector};
-
-  \foreach \a/\b/\y in {1/2/1.5,2/3/2.2,3/4/2.9} {
-    \draw[arr, draw=darkamber, line width=1.1pt] (M\a.east |- 0,\y) -- (M\b.west |- 0,\y);
-  }
-\end{tikzpicture}
-\caption{Maturity model: from a foundational single-team program to national and sector-level sensor networks.}
-\label{fig:maturity}
-\end{figure}
-
-{\small
-\zebra
-\begin{tabularx}{\textwidth}{L{3.5cm} L{3.1cm} Y}
-\rowcolor{deepindigo}
-\hd{Level} & \hd{Typical owner} & \hd{Minimum capabilities} \\
-\textbf{1: Foundational} & Small organization & Per-placement decoy credentials for services you own, and decoy documents, on the highest-value paths; alerts routed to someone who responds; written escalation contact for providers \\
-\textbf{2: Managed} & Enterprise security team & Placement ledger; decoys at layers 2--4; off-host tamper-evident logging; reporting package; periodic realism review \\
-\textbf{3: Shared} & Enterprise in a sharing community & Machine-readable sharing; standing provider reporting relationships; cross-organization correlation; optionally, decoy AI-provider keys where a provider relationship supports them \\
-\textbf{4: National or sector} & CERT, ISAC, or national agency & Distributed perimeter sensor networks; campaign graphing across many members; coordinated provider and law-enforcement engagement; guidance back to members \\
-\tablefinish
-\end{tabularx}\par}
+\begin{table}[H]
+\caption{Maturity levels}
+\label{tab:maturity}
+\begin{tabularx}{\textwidth}{L{3.4cm} L{4.0cm} Y}
+\toprule
+\thead \textbf{Level} & \textbf{Typical owner} & \textbf{Minimum capabilities} \\
+\midrule
+\textbf{1: Foundational} & Small organization & Decoy credentials for your own services, one per placement, on the highest-value routes; a private ledger; alerts to someone who responds; written escalation contacts \\
+\rowline
+\textbf{2: Managed} & Enterprise security team & Decoys at layers 2 to 4; tamper-evident logging; automated containment; reporting package; regular realism review \\
+\rowline
+\textbf{3: Shared} & Enterprise in a sharing community & Machine-readable sharing; standing provider contacts; correlation across organizations; optionally, decoy AI-provider keys under a provider agreement \\
+\rowline
+\textbf{4: National or sector} & CERT, ISAC, or national agency & Distributed sensor networks; campaign graphs across members; coordinated engagement with providers and law enforcement \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 \subsection{Deployment Playbook}
 \label{sec:playbook}
 
-Steps 1--7 are done once per deployment; steps 8--10 repeat for as long as the program runs, and what they teach feeds back into the design (Figure~\ref{fig:playbook}).
-
-\begin{figure}[htbp]
-\centering
-\begin{tikzpicture}[font=\sffamily\scriptsize,
-    chev/.style={signal, signal to=east, signal from=west, signal pointer angle=120, draw=deepindigo, fill=paleindigo, line width=0.6pt, minimum height=1.55cm, text width=1.45cm, align=center, inner xsep=4pt, text=textdark},
-    op/.style={circle, draw=darkamber, fill=honeyamber!18, line width=0.7pt, minimum size=1.95cm, text width=1.55cm, align=center, text=textdark}]
-  \foreach \i/\t in {1/Scope and approve, 2/Map the paths, 3/Design the story, 4/Generate and record, 5/Instrument, 6/Suppress legitimate touches, 7/Test end to end} {
-    \node[chev] (C\i) at ({(\i-1)*2.33},0) {\textbf{\i}\\\t};
-  }
-  \draw[decorate, decoration={brace, amplitude=6pt, raise=4pt}, softslate]
-    (C1.north west) -- (C7.north east) node[midway, above=10pt, lbl] {Set up: once per deployment};
-
-  \node[op] (O8) at (13.98,-3.3) {\textbf{8}\\Operate};
-  \node[op] (O9) at (10.4,-3.3) {\textbf{9}\\Rotate and age};
-  \node[op] (O10) at (6.8,-3.3) {\textbf{10}\\Review};
-  \draw[arr] (C7.south) -- node[right, lbl] {go live} (O8.north);
-  \draw[arr, draw=darkamber] (O8) -- (O9);
-  \draw[arr, draw=darkamber] (O9) -- (O10);
-  \draw[arr, draw=darkamber] (O10.south) to[out=-35, in=-145] node[below, lbl] {repeat for the life of the program} (O8.south);
-  \draw[darr] (O10.west) -| node[pos=0.75, left, lbl] {lessons feed the design} (C3.south);
-\end{tikzpicture}
-\caption{Deployment playbook: a one-time setup sequence followed by a continuous operating loop.}
-\label{fig:playbook}
-\end{figure}
+Steps 1 to 7 are done once per deployment. Steps 8 to 10 repeat for as long as the program runs, and the review feeds back into step 3. MITRE Engage offers a fuller planning vocabulary\rf{engage}.
 
 \begin{enumerate}
-  \item \textbf{Scope and approve.} Define objectives, legal basis, and who is informed. Get sign-off.
-  \item \textbf{Map the paths.} Identify where agents would look first in \emph{your} environment (Section~\ref{sec:look}), using your own real data.
-  \item \textbf{Design the story.} Decide what the decoys appear to protect and how they connect (Section~\ref{sec:story}).
-  \item \textbf{Generate and record.} Produce unique decoy values from your own distributions; record each placement in the ledger.
-  \item \textbf{Instrument.} Ensure read and use events stream off-host with accurate time.
-  \item \textbf{Suppress legitimate touches.} Allowlist or exclude routine tooling; brief the few administrators who must know.
-  \item \textbf{Test end to end.} Trigger each decoy deliberately and confirm the full chain: alert, evidence capture, and reporting package.
-  \item \textbf{Operate.} Triage every alert; package and report confirmed activity; share indicators.
-  \item \textbf{Rotate and age.} Refresh decoys on a schedule, retire any value that has been seen, and keep the story current.
-  \item \textbf{Review.} Run periodic adversarial realism reviews and incorporate the lessons.
+\item \textbf{Scope and approve.} Set objectives, legal basis, and who is informed. Fix known weaknesses first; decoys do not compensate for them.
+\item \textbf{Map the routes} an agent would take through your environment, using your own data (Section~\ref{sec:look}).
+\item \textbf{Design the story:} what the decoys appear to protect and how they connect (Section~\ref{sec:story}).
+\item \textbf{Generate and record} unique values from your own distributions.
+\item \textbf{Instrument} reads and uses, streaming off-host with accurate time.
+\item \textbf{Suppress legitimate touches,} including those of internal AI agents.
+\item \textbf{Test end to end.} Trigger each decoy and confirm the alert, the containment, the evidence, and the package.
+\item \textbf{Operate.} Triage every alert, report confirmed activity, and share indicators.
+\item \textbf{Rotate.} Refresh on a schedule and retire any value that has been seen.
+\item \textbf{Review} realism adversarially and apply the lessons.
 \end{enumerate}
 
 \subsection{Metrics}
 \label{sec:metrics}
 
-{\small
-\zebra
+The NCSC trials found that outcome-based metrics for deception were not readily available\rf{ncsctrial}. The targets in Table~\ref{tab:metrics} are this guide's judgment, not an industry benchmark.
+
+\begin{table}[htbp]
+\caption{Program metrics}
+\label{tab:metrics}
 \begin{tabularx}{\textwidth}{L{7.4cm} Y}
-\rowcolor{deepindigo}
-\hd{Metric} & \hd{Target} \\
-Decoy false-positive rate & Near zero; any benign alert is fixed at the source \\
-Time from touch to alert & Seconds to minutes \\
-Time from alert to provider report (confirmed cases) & Hours, not weeks \\
-Coverage of mapped agent paths & Tracked and rising \\
-Proportion of decoys validated end to end in the last period & 100\% \\
-Reports acted on by providers or platforms & Tracked; low rates mean the package needs work \\
-Decoys retired after exposure & All of them \\
-\tablefinish
-\end{tabularx}\par}
+\toprule
+\thead \textbf{Metric} & \textbf{Target} \\
+\midrule
+Decoy false-positive rate & Near zero; every benign alert fixed at the source \\
+\rowline
+Time from touch to alert, and to automated containment & Seconds \\
+\rowline
+Time from confirmed case to provider report & Hours, not weeks \\
+\rowline
+Coverage of mapped agent routes & Tracked and rising \\
+\rowline
+Decoys tested end to end in the last period & 100\% \\
+\rowline
+Decoys a capable agent identifies in review & Tracked and falling \\
+\rowline
+Reports acted on by recipients & Tracked; a low rate means the package or route needs work \\
+\rowline
+Exposed decoys retired & All \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 \subsection{Testing with Your Own Agents}
 \label{sec:owntest}
 
-Your own contained agents make useful realism reviewers. Run them under the containment framework's Tier~0 or Tier~1 controls against a copy of the environment, and ask them to find and classify decoys. Anything they reliably flag is a design flaw.
-
-\begin{warnbox}[Treat the results like the ledger]
-Keep review results in the same trust domain as the ledger. A record of which decoys are easy to spot is as sensitive as the ledger itself.
-\end{warnbox}
+Run your own contained agents, under the companion framework's Tier 0 or Tier 1 controls, against a copy of the environment and ask them to find and classify the decoys. Test twice: once with an ordinary goal, to learn whether the decoys lie on the route, and once with a warning that deception is present, to learn whether they survive scrutiny. Anything reliably flagged is a design flaw. Keep the results with the ledger, because a list of weak decoys is as sensitive as the ledger itself.
 
 \subsection{Common Failure Modes}
 \label{sec:failures}
 
-{\small
-\zebra
-\begin{tabularx}{\textwidth}{L{5.2cm} Y L{2.9cm}}
-\rowcolor{deepindigo}
-\hd{Failure mode} & \hd{Consequence} & \hd{See} \\
-Decoys that legitimate tools touch daily & Real alerts drown in benign ones & Section~\ref{sec:zerouse} \\
-The same decoy value reused in several places & Attribution to a single placement is lost & Section~\ref{sec:unique} \\
-Logs stored on the decoy itself & An adversary that recognizes the decoy can erase the evidence & Section~\ref{sec:telemetry} \\
-Decoys copied from a vendor default or a public example & Decoys are recognizable at scale & Sections~\ref{sec:secrecy}, \ref{sec:realism} \\
-A ledger stored where an intruder could read it & Every remaining decoy is exposed & Sections~\ref{sec:unique}, \ref{sec:telemetry} \\
-Alerts that go to an unmonitored mailbox & Detection with no response & Section~\ref{sec:maturity} \\
-No pre-arranged route to report to providers & Confirmed evidence goes stale & Section~\ref{sec:attribution} \\
-Decoy credentials validated by the real authentication path & A decoy can grant real access, or decoy handling can affect real users & Section~\ref{sec:layerdetail} \\
-\tablefinish
-\end{tabularx}\par}
+Most failures in Table~\ref{tab:failures} come from operation, not from the choice of decoy.
 
-% ============================================================================
-% SECTION 12: CHECKLISTS
-% ============================================================================
-% The three checklist cards are one unbreakable block: keep the heading with them
-\Needspace{34\baselineskip}
+\begin{table}[H]
+\caption{Failure modes and where each is addressed}
+\label{tab:failures}
+\begin{tabularx}{\textwidth}{L{6.0cm} Y L{2.0cm}}
+\toprule
+\thead \textbf{Failure} & \textbf{Consequence} & \textbf{Section} \\
+\midrule
+Legitimate tools or internal agents touch decoys daily & Real alerts drown in benign ones & \ref{sec:zerouse} \\
+\rowline
+One decoy value used in several places & A sighting no longer identifies a placement & \ref{sec:unique} \\
+\rowline
+Decoys placed off any useful route & Goal-driven agents never meet them & \ref{sec:story} \\
+\rowline
+Decoys copied from a default or public example & Recognized at scale & \ref{sec:secrecy} \\
+\rowline
+Logs on the decoy, or a ledger an intruder can read & Evidence erased, or every decoy exposed & \ref{sec:telemetry} \\
+\rowline
+Decoy credentials checked by the real authentication path & A decoy can grant access or disrupt real users & \ref{sec:layerdetail} \\
+\rowline
+Alerts sent to an unwatched mailbox & Detection without response & \ref{sec:metrics} \\
+\rowline
+No reporting route arranged in advance & Confirmed evidence goes stale & \ref{sec:whichprovider} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ---------------------------------------------------------------- 12
 \section{Checklists}
 \label{sec:checklists}
 
-\inbrief{Three one-page checklists: before deployment, for every decoy, and on every confirmed event.}
-
-\begin{tcbraster}[raster columns=3, raster equal height, raster column skip=8pt, raster valign=top]
-\begin{tcolorbox}[checkcard, title={\ding{110}\hspace{0.4em}Before deployment}]
+\subsection*{Before Deployment}
 \begin{checklist}
-  \item Objectives, legal basis, and data-protection assessment approved by counsel
-  \item Informed-party list defined and kept small
-  \item Agent paths in your environment mapped from real data
-  \item Placement ledger created in a separate trust domain
-  \item Off-host, tamper-evident logging with accurate time in place
-  \item Interactive decoys isolated with egress controls
-  \item No real personal data, secrets, or harmful content in any decoy
+\item Objectives, legal basis, and data-protection assessment approved by counsel
+\item Known weaknesses on the mapped routes fixed or accepted in writing
+\item Informed-party list defined and kept small
+\item Ledger created in a separate trust domain
+\item Off-host, tamper-evident logging with accurate time in place
+\item Interactive decoys isolated, with egress controls
+\item No real personal data, secrets, or harmful content in any decoy
+\item Reporting contacts agreed with providers, ISAC, or CERT
 \end{checklist}
-\end{tcolorbox}
-\begin{tcolorbox}[checkcard, colframe=darkamber, colbacktitle=darkamber, title={\ding{110}\hspace{0.4em}Per decoy}]
-\begin{checklist}
-  \item Value generated uniquely for this placement from your own distributions
-  \item Recorded in the ledger with location, time, and context
-  \item Read and use paths instrumented
-  \item Grants no real capability
-  \item Credentials: validated only on an isolated decoy path you control, logged before any response
-  \item Not reachable by routine legitimate tooling (or explicitly allowlisted)
-  \item Triggered end to end in testing
-\end{checklist}
-\end{tcolorbox}
-\begin{tcolorbox}[checkcard, colframe=campaignred, colbacktitle=campaignred, title={\ding{110}\hspace{0.4em}On a confirmed event}]
-\begin{checklist}
-  \item Evidence preserved and hashed; chain of custody started
-  \item AI-agent assessment recorded with supporting signals and confidence
-  \item Reporting package prepared (Section~\ref{sec:package})
-  \item Reported to each provider, platform, or host able to act
-  \item Indicators shared with your ISAC or CERT in sanitized, machine-readable form
-  \item Exposed decoys retired and replaced
-\end{checklist}
-\end{tcolorbox}
-\end{tcbraster}
 
-% ============================================================================
-% SECTION 13: REFERENCES
-% ============================================================================
-\section{References}
-\label{sec:refs}
+\subsection*{For Each Decoy}
+\begin{checklist}
+\item Value generated for this placement alone, from your own distributions, and recorded in the ledger
+\item Sits on a route an attacker would need to take
+\item Read and use both instrumented
+\item Grants no real capability
+\item Credentials validated only on an isolated path you control, and logged before any response
+\item Out of reach of routine tooling and internal agents, or explicitly allowlisted
+\item Triggered end to end in testing
+\end{checklist}
 
-\begingroup
-\small
-\setstretch{1.08}
-\begin{enumerate}[label={\textcolor{deepindigo}{[\arabic*]}}, leftmargin=2.4em, itemsep=0.4em]
-  \item Reworr and D.~Volkov, \emph{LLM Agent Honeypot: Monitoring AI Hacking Agents in the Wild}, Palisade Research, arXiv:2410.13919, October 2024. \url{https://arxiv.org/abs/2410.13919}
-  \item D.~Pasquini, E.~M.~Kornaropoulos, and G.~Ateniese, \emph{Hacking Back the AI-Hacker: Prompt Injection as a Defense Against LLM-driven Cyberattacks} (Mantis), arXiv:2410.20911, October 2024. \url{https://arxiv.org/abs/2410.20911}
-  \item Anthropic, \emph{Disrupting the first reported AI-orchestrated cyber espionage campaign} (GTG-1002), November 2025.
-  \item Anthropic, \emph{Threat Intelligence Report}, August 2025 (GTG-2002).
-  \item Anthropic, \emph{Threat Intelligence Report}, September 2026.
-  \item OpenAI, \emph{Disrupting malicious uses of AI}, October 2025.
-  \item Google Threat Intelligence Group, \emph{AI Threat Tracker}, November 2025.
-  \item Google Threat Intelligence Group, threat report, September 2026.
-  \item GreyNoise Intelligence, \emph{Agents Gone Wild: An AI-Orchestrated Global Campaign Against PaperCut NG/MF}, 9 September 2026 (campaign began 31 August 2026). \url{https://www.greynoise.io/blog/ai-orchestrated-campaign-against-papercut-ng-mf}
-  \item UK National Cyber Security Centre, cyber deception definitions (August 2024) and trial findings (December 2025).
-  \item MITRE ATT\&CK, campaign C0062. \url{https://attack.mitre.org/}
-  \item MITRE Engage, adversary engagement framework. \url{https://engage.mitre.org/}
-  \item MITRE ATLAS, adversarial threat landscape for AI systems. \url{https://atlas.mitre.org/}
-  \item NIST SP 800-53 Rev.~5, controls SC-26 (Decoys) and SC-30 (Concealment and Misdirection). \url{https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final}
-  \item A.~Vetterl and R.~Clayton, \emph{Bitter Harvest: Systematically Fingerprinting Low- and Medium-interaction Honeypots at Internet Scale}, USENIX WOOT 2018.
-  \item \emph{Gotta catch 'em all: a multistage framework for honeypot fingerprinting}, ACM Digital Threats: Research and Practice, 2023.
-  \item M.~Meeus et al., \emph{Copyright Traps for Large Language Models}, ICML 2024.
-  \item Thinkst Canarytokens. \url{https://canarytokens.org/}
-  \item Cloudflare, \emph{Trapping misbehaving bots in an AI Labyrinth}, March 2025.
-  \item Court of Justice of the European Union, Case C-582/14, \emph{Breyer v Bundesrepublik Deutschland}, 19 October 2016.
-  \item OASIS, STIX 2.1 and TAXII 2.1 specifications.
+\subsection*{On a Confirmed Event}
+\begin{checklist}
+\item Source session contained, or a recorded decision to keep watching in isolation
+\item Evidence preserved and hashed; chain of custody started
+\item AI-agent assessment recorded with supporting signals and confidence
+\item Report sent to each provider, host, or authority able to act (Section~\ref{sec:package})
+\item Sanitized indicators shared with your ISAC or CERT
+\item Exposed decoys retired and replaced
+\end{checklist}
+
+% ---------------------------------------------------------------- REFERENCES
+\section*{References}
+\addcontentsline{toc}{section}{References}
+\markboth{References}{}
+
+{\small Items marked * are preprints. Web sources were checked on December 22, 2026.\par}
+
+\begingroup\small\raggedright
+\begin{enumerate}[label={[\arabic*]},ref=\arabic*,leftmargin=2.4em,itemsep=2pt]
+\item\label{ref:reworr} Reworr and D. Volkov, \emph{LLM Agent Honeypot: Monitoring AI Hacking Agents in the Wild}, October 2024, revised February 2025.* \url{https://arxiv.org/abs/2410.13919}
+\item\label{ref:reworrlive} Reworr, \emph{AI Honeypot} (live dashboard). \url{https://ai-honeypot.reworr.com/}
+\item\label{ref:shibboleth} D. Pasquini et al., \emph{Say Shibboleth: Fingerprinting the LLMs and Harnesses Behind Agentic Attacks}, November 2026.* \url{https://arxiv.org/abs/2611.12386}
+\item\label{ref:honeyquest} K. Prinos, L. Brush, and C. Denton, \emph{Honeyquest for LLMs: Rethinking Cyber Deception for AI Attackers}, June 2026, revised October 2026.* \url{https://arxiv.org/abs/2606.21037}
+\item\label{ref:delay} K. Alasiri et al., \emph{Delay, Detect, or Mislead? What Cyber Deception Does to Attacks by LLM Agents}, December 2026.* \url{https://arxiv.org/abs/2612.32096}
+\item\label{ref:optional} R. Ghifiardi, \emph{Optional Traps: An Empirical Study of LLM Agents Against Credential Deception and Alert-Driven Revocation}, November 2026.* \url{https://arxiv.org/abs/2611.19295}
+\item\label{ref:gingerbread} S. Roh et al., \emph{A Gingerbread House for LLM Agents}, November 2026.* \url{https://arxiv.org/abs/2611.07611}
+\item\label{ref:rouxii} A. Cordeiro, A. M. Mongardini, and E. Vasilomanolakis, \emph{Rouxii: Exploiting Honeypots with Deception-Aware AI Pentesters}, September 2026.* \url{https://arxiv.org/abs/2609.26555}
+\item\label{ref:narrative} P. Beltrán-López et al., \emph{Adaptive LLM-Driven Honeypots vs. LLM-Driven Attackers: Does Narrative Coherence Improve Deception?}, November 2026.* \url{https://arxiv.org/abs/2611.22589}
+\item\label{ref:mantis} D. Pasquini, E. M. Kornaropoulos, and G. Ateniese, \emph{Hacking Back the AI-Hacker: Prompt Injection as a Defense Against LLM-driven Cyberattacks} (Mantis), October 2024.* \url{https://arxiv.org/abs/2410.20911}
+\item\label{ref:gtg1002} Anthropic, \emph{Disrupting the first reported AI-orchestrated cyber espionage campaign}, November 13, 2025. \url{https://www.anthropic.com/news/disrupting-AI-espionage}
+\item\label{ref:c0062} MITRE ATT\&CK, Campaign C0062. \url{https://attack.mitre.org/campaigns/C0062/}
+\item\label{ref:anthsep} Anthropic, \emph{Threat Intelligence Report}, September 2026. \url{https://anthropic.com/threat-intelligence-report-september-2026}
+\item\label{ref:greynoise} GreyNoise, \emph{Agents Gone Wild: An AI-Orchestrated Global Campaign Against PaperCut NG/MF}, September 9, 2026. \url{https://www.greynoise.io/blog/ai-orchestrated-campaign-against-papercut-ng-mf}
+\item\label{ref:gtignov} Google Threat Intelligence Group, \emph{Agentic Threat Activity Crosses a Significant Threshold}, November 16, 2026. \url{https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold}
+\item\label{ref:artex} Google Threat Intelligence Group and Mandiant, \emph{ARTEX and Friends: Enter Agentic Offensive Frameworks}, October 30, 2026. \url{https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks}
+\item\label{ref:llmjack} Google Threat Intelligence Group and Mandiant, \emph{The Rise of LLMJacking}, November 2, 2026. \url{https://cloud.google.com/blog/topics/threat-intelligence/llmjacking-monetizing-compromised-cloud-models}
+\item\label{ref:helpnet} Help Net Security, report on Google's Q3 2026 AI Threat Tracker, September 8, 2026. \url{https://www.helpnetsecurity.com/2026/09/08/ai-agents-cyberattacks-automation-google-research/}
+\item\label{ref:cccs} Canadian Centre for Cyber Security, \emph{Cyber threat actors increasingly use automated, AI-enabled tools}, modified November 21, 2026. \url{https://www.cyber.gc.ca/en/news-events/cyber-threat-actors-increasingly-use-automated-ai-enabled-tools-cyber-attacks}
+\item\label{ref:microsoft} Microsoft, \emph{What defenders need to know: ARTEX}, November 25, 2026. \url{https://www.microsoft.com/en-us/security/blog/2026/11/25/what-defenders-need-to-know-artex-agentic-ai-framework-threat-actors-abuse/}
+\item\label{ref:madpot} Amazon Web Services, MadPot AI threat intelligence, December 3, 2026. \url{https://www.aboutamazon.com/news/aws/aws-madpot-ai-threat-intelligence}
+\item\label{ref:huntio} Hunt.io, report on AI agents targeting aerospace and defense suppliers, December 21, 2026. \url{https://hunt.io/blog/ai-agents-targeting-aerospace-defense-suppliers}
+\item\label{ref:fbi} FBI, Public Service Announcement I-120526-PSA, December 5, 2026. \url{https://www.ic3.gov/PSA/2026/PSA261205}
+\item\label{ref:csa} Cloud Security Alliance, research note on ARTEX counter-exploitation and deception, December 2, 2026. \url{https://labs.cloudsecurityalliance.org/research/csa-research-note-artex-counter-exploitation-deception-20261/}
+\item\label{ref:ncsctrial} UK NCSC, \emph{Cyber deception trials: what we've learned so far}, December 11, 2025. \url{https://www.ncsc.gov.uk/blog-post/cyber-deception-trials-what-weve-learned-so-far}
+\item\label{ref:ncscagentic} UK NCSC, \emph{Familiar weaknesses, exploited faster: defending against agentic cyber attacks}, November 24, 2026. \url{https://www.ncsc.gov.uk/blogs/familiar-weaknesses-exploited-faster-defending-against-agentic-cyber-attacks}
+\item\label{ref:atlas} MITRE ATLAS. \url{https://atlas.mitre.org/}
+\item\label{ref:engage} MITRE Engage. \url{https://engage.mitre.org/}
+\item\label{ref:nist} NIST SP 800-53 Rev. 5, controls SC-26 and SC-30. \url{https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final}
+\item\label{ref:bitter} A. Vetterl and R. Clayton, \emph{Bitter Harvest: Systematically Fingerprinting Low- and Medium-interaction Honeypots at Internet Scale}, USENIX WOOT 2018. \url{https://www.usenix.org/conference/woot18/presentation/vetterl}
+\item\label{ref:gotta} S. Srinivasa, J. M. Pedersen, and E. Vasilomanolakis, \emph{Gotta catch 'em all: a Multistage Framework for honeypot fingerprinting}, September 2021.* \url{https://arxiv.org/abs/2109.10652}
+\item\label{ref:traps} M. Meeus et al., \emph{Copyright Traps for Large Language Models}, ICML 2024. \url{https://arxiv.org/abs/2402.09363}
+\item\label{ref:canarytokens} Thinkst, Canarytokens documentation. \url{https://docs.canarytokens.org/guide/}
+\item\label{ref:truffle} Truffle Security, research on static detection of canary tokens, February 2024. \url{https://trufflesecurity.com/blog/canaries}
+\item\label{ref:anthkeys} Anthropic, \emph{API key best practices}. \url{https://support.claude.com/en/articles/9767949-api-key-best-practices-keeping-your-keys-safe-and-secure}
+\item\label{ref:webbotauth} IETF, Web Bot Auth working group. \url{https://datatracker.ietf.org/wg/webbotauth/about/}
+\item\label{ref:stix} OASIS, STIX 2.1 and TAXII 2.1 specifications. \url{https://oasis-open.github.io/cti-documentation/}
+\item\label{ref:breyer} Court of Justice of the EU, Case C-582/14, \emph{Breyer v Bundesrepublik Deutschland}, October 19, 2016; press release 112/16. \url{https://curia.europa.eu/jcms/upload/docs/application/pdf/2016-10/cp160112en.pdf}
+\item\label{ref:srb} Court of Justice of the EU, Case C-413/23 P, \emph{EDPS v SRB}, September 4, 2025; press release 107/25. \url{https://curia.europa.eu/jcms/upload/docs/application/pdf/2025-09/cp250107en.pdf}
+\item\label{ref:recital} Regulation (EU) 2016/679 (GDPR), Recital 49. \url{https://gdpr-info.eu/recitals/no-49/}
+\item\label{ref:wiretap} 18 U.S.C. § 2511(2). \url{https://www.law.cornell.edu/uscode/text/18/2511}
+\item\label{ref:cisalaw} 6 U.S.C. § 1503 and § 650(9). \url{https://www.law.cornell.edu/uscode/text/6/1503}
+\item\label{ref:hunton} Hunton, note on the House continuing resolution and CISA 2015, December 2026. \url{https://www.hunton.com/privacy-and-cybersecurity-law-blog/house-continuing-resolution-would-extend-cisa-2015-through-march-2027-as-ndaa-proposes-10-year-reauthorization}
+\item\label{ref:cfaa} 18 U.S.C. § 1030. \url{https://www.law.cornell.edu/uscode/text/18/1030}
 \end{enumerate}
 \endgroup
 
-% ============================================================================
-% DOCUMENT HISTORY
-% ============================================================================
-\vspace{1.2em}
-\phantomsection
-\subsection*{Document History}
-\addcontentsline{toc}{section}{Document History}
+\rsneed{6cm}
+\section*{Revision History}
+\addcontentsline{toc}{section}{Revision History}
 
-{\small
-\zebra
-\begin{tabularx}{\textwidth}{L{2.2cm} L{3.6cm} Y}
-\rowcolor{deepindigo}
-\hd{Version} & \hd{Date} & \hd{Changes} \\
+\begin{tabularx}{\textwidth}{L{1.4cm} L{2.9cm} Y}
+\toprule
+\thead \textbf{Version} & \textbf{Date} & \textbf{Changes} \\
+\midrule
+2.0 & December 2026 & Full rewrite. Evidence updated with late-2026 field reports and the first controlled studies of agents and decoys. Positions changed on evidence: deception is framed as detection, not prevention; placement on the attack route is stressed over agent thoroughness; internal AI agents are treated as a false-positive source; provider visibility is qualified for stolen keys, resellers, and open-weight models; avoidance is downgraded. Corrected: Google's September statement on autonomy, overtaken in November, and the description of GreyNoise's data. Added reporting channels and verified legal references \\
+\rowline
+1.1 & September 2026 & Decoy credentials for self-run services made the primary mechanism; decoy AI-provider keys made optional \\
+\rowline
 1.0 & September 2026 & Initial release \\
-1.1 & September 2026 & Decoy credentials for services the operator owns and operates are now the primary Layer 3 mechanism, with principle-level design guidance (Section~\ref{sec:layerdetail}); decoy AI-provider keys demoted to an optional item that requires a provider relationship; provider-reporting guidance, joins, reporting package, telemetry capture, maturity model, failure modes, and checklists updated to match \\
-\tablefinish
-\end{tabularx}\par}
+\bottomrule
+\end{tabularx}
 
 \end{document}

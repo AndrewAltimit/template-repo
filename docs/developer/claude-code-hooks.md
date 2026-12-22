@@ -2,7 +2,7 @@
 
 **This repository configures no Claude Code hooks.** The project-level `.claude/settings.json` is intentionally `{}` (see `.claude/README.md`). Any hooks you use live in your user-level Claude Code config (`~/.claude/settings.json`) and are not part of the repo.
 
-The guardrails that would otherwise be hooks are enforced by wrapper binaries on `PATH` instead, so they apply to every agent and not just Claude Code:
+The guardrails that would otherwise be hooks are wrapper binaries on `PATH`. They apply to any program that finds `git` or `gh` through `PATH`, not just Claude Code. Calling the real binary by its full path skips them unless the host is [hardened](../infrastructure/wrapper-guard.md):
 
 - **gh-validator** (documented below): shadows `gh` and validates content-posting commands.
 - **git-guard**: shadows `git`; see [wrapper-guard.md](../infrastructure/wrapper-guard.md).
@@ -68,11 +68,12 @@ auto_detection:
   exclude_patterns: ["PUBLIC_*"]
 ```
 
-The validator searches for config in:
-1. Current directory (up to git root)
-2. Binary directory (up to git root)
-3. `~/.secrets.yaml`
-4. `~/.config/gh-validator/.secrets.yaml`
+The validator uses the first file it finds:
+1. `/etc/wrapper-guard/.secrets.yaml`
+2. Current directory (up to git root)
+3. Binary directory (up to git root)
+4. `~/.secrets.yaml`
+5. `~/.config/gh-validator/.secrets.yaml`
 
 ### Correct GitHub Comment Method
 
@@ -103,18 +104,11 @@ gh --version
 # Should show the real gh version (validator passes through)
 ```
 
-#### Test emoji blocking
-```bash
-gh pr comment 1 --body "Test with emoji (celebration)"
-# Should be blocked with error about Unicode emoji
-```
-
 #### Test secret masking
 ```bash
-export TEST_SECRET="super-secret-value"
-# Add TEST_SECRET to .secrets.yaml environment_variables
-gh pr comment 1 --body "Secret is super-secret-value"
-# Should mask the secret before posting
+export TEST_SECRET="super-secret-value"   # matches the *_SECRET auto-detection pattern
+gh pr comment PR_NUMBER --body "Secret is super-secret-value"
+# Posts a real comment, with the value masked
 ```
 
 ### Benefits
@@ -122,8 +116,12 @@ gh pr comment 1 --body "Secret is super-secret-value"
 - **No Python Runtime**: Single binary with no dependencies
 - **Cross-Platform**: Builds for Linux, macOS, and Windows
 - **Fast**: Rust implementation with minimal overhead
-- **Fail-Closed**: Blocks commands if config missing or URLs unverifiable
+- **Fail-Closed**: Blocks content commands if config is missing or URLs cannot be verified
 - **SSRF Protection**: Only allows whitelisted hostnames for reaction images
+
+### Limits
+
+It masks only values and formats it knows, and only in `gh` commands. It does not see secrets committed in code, encoded secrets, or anything sent with another tool.
 
 ### Troubleshooting
 

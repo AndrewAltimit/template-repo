@@ -30,9 +30,11 @@ Active agents (canonical roster: `docs/agents/agent-matrix.md`):
 
 ### AI Agent Security Model
 
-- **Keyword Triggers**: `[Action][Agent]` format (e.g., `[Approved][Claude]`)
-- **Allow List**: Only pre-approved users can trigger agents
-- **Commit Validation**: Prevents code injection after approval
+- **Keyword Triggers**: `[Action][Agent]` format (e.g., `[Approved][Claude]`) starts issue work and answers on PRs. AI reviews and automatic PR fixes run without one
+- **Allow List**: Only listed approvers can use triggers
+- **Commit Validation**: `[Approved][Agent]` on a PR is tied to the head commit. Issue approvals and automatic PR fixes are not
+- **Kill Switch**: Agent jobs run only when the repository variable `ENABLE_AGENTS` is `true`
+- **No Sandbox**: Claude runs on the runner host with permission prompts off
 - **Implementation Requirements**: Only complete, working code is accepted
 
 **For complete security documentation, see** `docs/agents/security.md`

@@ -4,26 +4,21 @@
 
 | | |
 |---|---|
-| **Document** | RDEPTH-2026-HW-005 |
-| **Version** | 1.0 (October 2026) |
-| **Audience** | AI safety researchers, third-party evaluators, model auditors, and policy bodies who need to know how a model computes when the developer does not say |
-| **Scope** | Measurement and inference only: configuration and weight inspection where weights are public, and ordinary API use where they are not. No weight extraction, no bypassing of access controls or rate limits, no model stealing. |
-| **Companion code** | [`packages/recurrent_depth/`](../../packages/recurrent_depth/): config and weight analyzers, a rate-limited black-box probe harness, and a likelihood-ratio scorer with an inconclusive outcome |
+| **Document** | RDEPTH-2026-HW-005, version 2.0 (December 2026) |
+| **Audience** | AI safety researchers, third-party evaluators, model auditors, and policy staff |
+| **Scope** | Measurement only: no weight extraction, no bypassing of access controls or rate limits |
+| **Companion code** | [`packages/recurrent_depth/`](../../packages/recurrent_depth/): analyzers, probe harness, and scorer |
 | **Related documents** | [AI Agent Containment & Infrastructure Security Framework](./ai-agent-containment-infrastructure-security-framework.md); [Agent Swarm Honeypot Guide](./agent-swarm-honeypot-guide.md) |
 | **PDF source** | [`latex/recurrent-depth-signatures.tex`](./latex/recurrent-depth-signatures.tex) |
 
-> [!IMPORTANT]
-> **The premise.** A recurrent-depth model runs the same block of layers several times per token, so it can do more sequential computation inside one forward pass than its parameter count suggests, and none of that computation has to appear as text. Closed frontier models have shipped without architecture details since at least GPT-4 [67]. This guide sets out how to tell such a model from a conventional fixed-depth transformer using public weights where they exist and ordinary API access where they do not, how strong each kind of evidence is, and how to combine the evidence into a verdict that is allowed to say "inconclusive".
-
----
+A looped model runs the same block of layers several times per token. It can do more sequential computation in one forward pass than its parameter count suggests, and none of that computation has to appear as text. This guide shows how to tell such a model from a conventional one, how strong each kind of evidence is, and when the right verdict is "inconclusive".
 
 ## Contents
 
-- [How to Use This Guide](#how-to-use-this-guide)
 1. [Executive Summary](#1-executive-summary)
 2. [Architecture Taxonomy](#2-architecture-taxonomy)
 3. [Why Architecture Matters for Safety](#3-why-architecture-matters-for-safety)
-4. [What Theory and Evidence Say About Serial Depth](#4-what-theory-and-evidence-say-about-serial-depth)
+4. [What Theory Says About Serial Depth](#4-what-theory-says-about-serial-depth)
 5. [Detection Methods by Access Level](#5-detection-methods-by-access-level)
 6. [Combining Signals into a Verdict](#6-combining-signals-into-a-verdict)
 7. [Validation on Known Models](#7-validation-on-known-models)
@@ -32,573 +27,528 @@
 10. [Recommendations](#10-recommendations)
 11. [Checklists](#11-checklists)
 12. [References](#12-references)
-- [Document History](#document-history)
 
----
+Also: [Reading This Guide](#reading-this-guide) and [Revision History](#revision-history).
 
-## How to Use This Guide
+## Reading This Guide
 
-| If you are... | Start with | Then read |
-|---------------|------------|-----------|
-| A safety researcher | Section 1 (summary), then Sections 3 and 5 | Sections 6 and 7 |
-| A third-party evaluator running the toolkit | Section 8 and the [package README quickstart](../../packages/recurrent_depth/README.md#quickstart) | Sections 7 and 11 |
-| A policy body or regulator | Section 1 (summary) and Section 3 (why it matters) | Section 10 |
-| A model developer | Section 3 and Section 10.2 | Section 9 |
-| An auditor with open weights | Section 5.2 (white box) | Sections 7 and 8 |
-| Anyone reading about a specific model | Section 3.6 (the 2026 Astra episode) | Section 6.4 (inconclusive verdicts) |
-| An organization choosing models to deploy | Section 3.6 | Section 10.4 (architecture-aware model selection) |
+Evaluators running the toolkit should start with [Sections 8](#8-the-toolkit) and [7](#7-validation-on-known-models); auditors with open weights with [Section 5.1](#51-white-box-open-weights); policy staff with [Sections 3](#3-why-architecture-matters-for-safety) and [10](#10-recommendations); and anyone reading about a particular commercial model with [Section 3.6](#36-case-study-astra-and-what-followed). Key claims carry one of three markers. **[O]** is documented in a paper, model card, system card, or dated report. **[E]** is the author's inference from documented evidence. **[S]** is plausible but untested. A report about what a developer built is labeled as a report, with its source and whether the developer confirmed it, and is never treated as an architecture fact.
 
-### Key Terms
+**Table 1.** Terms used throughout.
 
-| Term | Meaning in this guide |
-|------|-----------------------|
-| **Fixed-depth model** | A conventional transformer: each token passes once through a stack of distinct layers |
-| **Recurrent-depth (looped) model** | A model that applies a shared block of layers more than once per token, with weights tied across iterations (hence also *weight-tied*) |
-| **Loop count** | The number of times the shared block runs for a token; fixed, sampled, or chosen per token |
-| **Adaptive depth** | Any mechanism that varies computation per token: halting, early exit, routing to more or fewer recursions |
-| **Serial depth** | The length of the longest chain of dependent operations the model can perform before emitting the next token |
-| **Latent reasoning** | Computation that influences the answer without being written out as tokens |
-| **CoT monitoring** | Reading a model's chain of thought to catch intent to misbehave |
-| **Signal** | One scalar measurement (for example, a latency slope) that bears on the architecture question |
-| **Family** | A group of signals that share confounders, such as all timing signals |
-
-### Epistemic Markers
-
-Key claims carry one of three markers, after the convention of this repository's ETRA reports:
-
-| Marker | Meaning | Evidence standard |
-|--------|---------|-------------------|
-| **[O]** | Open-source documented | Published papers, model cards, system cards, dated reporting |
-| **[E]** | Analytic judgment | The author's reasoned inference from documented evidence; gaps acknowledged |
-| **[S]** | Speculative | Plausible but untested; significant uncertainty |
-
-> [!NOTE]
-> **Rumors are labeled as rumors.** Where this guide discusses what a developer is *reported* to have built, it says who reported it and whether the developer confirmed it. A report is never treated as an architecture fact.
+| Term | Meaning |
+|---|---|
+| Looped (recurrent-depth) model | Applies a shared block of layers more than once per token, with weights tied across iterations |
+| Loop count, *r* | Times the shared block runs for a token: fixed, sampled in training, or chosen per token |
+| Adaptive depth | Any mechanism that varies computation per token, including halting, early exit, and routing |
+| Serial depth | Length of the longest chain of dependent operations before the next token is emitted |
+| CoT; no-CoT | Chain of thought, the reasoning a model writes out; answering without writing any |
+| TTFT; ITL | Time to first token; inter-token latency |
+| Signal; family | One scalar measurement; a group of signals that share confounders, such as all timing signals |
 
 ---
 
 ## 1. Executive Summary
 
-**Bottom line.** Whether a language model runs a shared block of layers several times per token (a *looped* or *recurrent-depth* model) changes how much of its reasoning a chain-of-thought monitor can see, and developers increasingly do not say which kind of model they ship. This guide shows how to find out from the outside: decisively when configs and weights are public, only tentatively through an API, and never with more confidence than a benchmark on known models supports.
+**Whether a language model loops can be settled by reading its config or code, and rarely by anything else.** Through an API the evidence is tentative at best, and for an undisclosed frontier model the honest verdict today is usually "inconclusive". Disclosure remains the reliable route.
 
-**Why architecture matters.** The main window into how today's reasoning models think is their chain of thought, and it stays open because a fixed-depth transformer must pass long serial computations through tokens [27]. A looped model can iterate inside the forward pass and needs to verbalize less (Section 3). Looping also hides test-time compute from token counts and billing, lets effort vary invisibly by input, makes compute estimated from parameter counts undercount by the loop factor, and breaks interpretability tools indexed by layer. The technique is spreading: open looped models (Huginn-0125, the Ouro family) match much larger fixed-depth models on reasoning benchmarks [4][5], looped 3B and 4B models ship under open licenses [59][66], and recursion can be retrofitted into pretrained models [7][8][9].
+**Looping has reached commercial flagships.** Z.ai says that GLM-5.4, available by early December 2026, runs 28 layers of its base model twice per token, and that this moves part of its reasoning "from explicit output tokens into the implicit depth of the loop" [80]. Open looped models now span 1.4B to 40B parameters [5][59][66][78][89]. OpenAI's GPT-6 Astra was reported to loop, on anonymous sourcing; OpenAI has neither confirmed nor fully denied it [50][51][52].
 
-**Why behavioral metrics cannot settle it.** In September 2026 OpenAI's GPT-6 Astra was reported, on anonymous sourcing, to use "recurrent depth"; OpenAI neither confirmed this in its system card nor fully denied it [50][51][52]. The card documents the symptoms against GPT-5.6 Sol: CoT controllability on OpenAI's suite up from 16.1% to 60.9%, verbalized evaluation awareness in a deployment simulation up from 2.8% to 9.6%, a no-CoT time horizon in UK AISI's run of 30.9 minutes against 3.6, and a CoT-only monitor's recall below 11% (against nearly 100%) when the model is told to sandbag and evade. OpenAI attributes the change mainly to capability, not architecture. Those metrics cannot test that attribution, because they would move the same way whether the extra single-pass capability came from data, from more layers, or from loops (Section 3.6). Later data do not settle it either: GPT-6.1 Sol, which OpenAI says uses "the same types of data and training as GPT-6 Astra", falls between GPT-6 Sol and Astra on controllability (44.8% against 23.2% and 60.9%) [68], and informal third-party no-CoT tests put it close to Astra [71]. Only disclosure of loop counts or architecture-level evidence separates the two, and the difference matters: a capability-driven decline reaches every developer on roughly the same schedule, while a loop count is a design setting that can be raised.
+**Looping measurably adds unwritten reasoning.** In an open research model whose loop count can be set at inference, going from one pass to three extended reliable lookup chains from about two hops to four, cut reasoning tokens on a science benchmark by more than half, and left factual recall almost unchanged [78]. That is the first controlled evidence for the mechanism behind the safety concern: a monitor that reads the chain of thought has less to read.
 
-**What can be detected, and how confidently** (see the detection-methods table below). With open weights, reading the config and modeling code is decisive, because a looped model must declare how many iterations to run. Weights alone can mislead: a looped block is stored once, so a looped checkpoint looks shallow, and the absence of shared layers is weak evidence. Log-probabilities add a width estimate and a rough compute-to-capacity ratio, which are context rather than verdicts. Through an ordinary API, a rise in time to first token with an item's serial difficulty, at fixed prompt and output length, is moderate evidence of adaptive depth if it survives controls for batching, speculative decoding, and hidden reasoning tokens; a null result is weak evidence, since a provider serving a fixed loop count leaves no slope. The expected effect is small, so a meaningful test needs far more requests than the toolkit's example plan sends (Section 5.4.1). No-CoT serial-depth probes discriminate architecture weakly but measure the capability that monitoring depends on, so they are worth running on every frontier model. The toolkit combines all of these as capped likelihood ratios and answers "inconclusive" unless independent families agree. Its black-box classifier has not yet been benchmarked on any real endpoint, and on its synthetic benchmark every decision rests on the timing and compute-knob families, which share confounders (Sections 6.4 and 7.3). For an undisclosed frontier model the honest answer today is usually "inconclusive", and disclosure (Section 10) remains the reliable route.
+**The monitoring cost is less settled than the capability gain.** The same authors saw no meaningful loss of monitorability at their scale [78]. An independent study found that extra loops reduced it on some stress tests but found no systematic gap between looped and non-looped models [81]. OpenAI's own metrics have come apart since September: GPT-6.2 Astra does more reasoning without text than GPT-6 Astra but controls its visible reasoning less well [86]. No behavioral metric identifies the architecture ([Section 3.6](#36-case-study-astra-and-what-followed)).
 
-**Detection methods at a glance** (PDF Figure 1). *Strength is how strongly a result bears on "looped or fixed" (from Section 5 and the scorer's caps in Section 6). Only white-box inspection that finds looping can decide alone; absences and every black-box signal are weak to moderate, so external detection ends in "inconclusive" unless independent families agree.*
+**Timing is weaker evidence than this guide first said.** A slope in time to first token requires a model that spends more iterations on harder items. The newest looped models use a fixed count, which leaves no slope, and an inspection of eight open looped models found that almost none did visibly more work on harder problems [82]. A null result therefore says almost nothing, and a positive one has more likely explanations ([Section 5.3](#53-black-box-timing)).
 
-| Access | Method | If found | If absent | Key confounder |
-|--------|--------|----------|-----------|----------------|
-| **White box** | Config and modeling code | **Decisive** | Weak | Custom code that loops without declaring it |
-| **White box** | Shared layers; stored versus declared depth | **Strong** | Very weak | A looped block is stored once; pruning and merges leave gaps too |
-| **White box** | Convergence and settling across iterations | Moderate | Weak | Early-exit models also settle; normalization effects |
-| Gray box | Width and compute-to-capacity ratio | Context | Context | Every input is a rough estimate; mixture-of-experts pushes the other way |
-| Black box | TTFT slope with serial depth at fixed length | Moderate | Very weak | Hidden reasoning tokens, batching, speculative decoding, early exit; a fixed loop count leaves no slope |
-| Black box | Compute-knob response without extra tokens | Moderate | Very weak | Hidden reasoning tokens; routing to another model |
-| Black box | No-CoT accuracy against serial depth | Weak | Weak | Model scale and training data raise the curve too |
+**What to do.** Developers should state loop counts, whether they vary, and how monitorability changes with them. Evaluators should measure no-CoT serial capability on every frontier model, whatever its architecture, because it bounds what can stay hidden. Auditors should benchmark any black-box classifier on models with a known, adjustable loop count before pointing it at an unknown one. The companion toolkit combines evidence as capped likelihood ratios and returns "inconclusive" unless independent families agree. It has been validated only on synthetic endpoints; no real looped model has yet been put through its black-box pipeline ([Section 7.3](#73-results-so-far)).
 
-**Key claims**, with their evidence markers and the author's confidence:
+### 1.1 Key Claims
+
+**Table 2.** Key claims, with the author's confidence in each.
 
 | # | Claim | Marker | Confidence |
-|---|-------|--------|------------|
-| 1 | White-box inspection is decisive when available: looped models must tell their code how many iterations to run, and published configs do (Huginn: `mean_recurrence`; Ouro: `total_ut_steps`) | [O] | High |
-| 2 | Weights alone can hide looping: a block that is reused is stored once, so a looped checkpoint looks like a shallow one unless the config or code is read | [O]/[E] | High |
-| 3 | Adaptive per-token depth predicts that time to first token rises with an item's serial difficulty at fixed prompt and output length; fixed-depth dense models predict no such slope | [E] | Medium |
-| 4 | Timing evidence is fragile: batching, queueing, speculative decoding, caching, mixture-of-experts routing, and hidden reasoning tokens all move latency, and adaptive depth is hard to batch, so providers may serve a fixed loop count that leaves no slope at all | [O]/[E] | High |
-| 5 | Behavioral probes (state tracking, k-hop composition, parity, reachability, asked without chain of thought) measure single-pass serial capability, which matters for monitoring whatever the architecture; their depth axis is a nominal step count, and they discriminate architecture only weakly | [O]/[E] | Medium |
-| 6 | Log-probability access adds width estimates [30][31] and, with compute and capacity estimates, a compute-to-capacity ratio that points up for looping and down for mixture-of-experts | [O]/[S] | Low to medium |
-| 7 | Signals should be combined as capped log-likelihood ratios, discounted within families that share confounders, with a decided verdict only when two independent families agree; otherwise the honest answer is "inconclusive" | [E] | High |
-| 8 | No black-box classifier should be trusted until it has been benchmarked, leave-one-out, on open looped and fixed-depth models served the same way | [E] | High |
+|---|---|---|---|
+| 1 | Config and code settle the question when available: a looped model must tell its code how many iterations to run (Huginn `mean_recurrence`, Ouro `total_ut_steps`, Inkling 2 Mini `num_passes`) | **[O]** | High |
+| 2 | Weights alone hide looping. A reused block is stored once, so a looped checkpoint looks like a shallow one | **[O]**/**[E]** | High |
+| 3 | More loops raise single-pass serial capability and shorten the written chain of thought, within one model | **[O]** | High for one model family |
+| 4 | More loops reduce chain-of-thought monitorability in general | **[E]** | Low; evidence is mixed |
+| 5 | Time to first token rises with serial difficulty in looped models that halt per token; fixed-count loops and fixed-depth dense models show no slope | **[E]** | Low to medium |
+| 6 | Timing is fragile: batching, speculative decoding, caching, routing, and hidden reasoning tokens all move latency | **[O]**/**[E]** | High |
+| 7 | No-CoT accuracy against serial depth measures the capability that matters for monitoring but separates architectures only weakly | **[O]**/**[E]** | Medium |
+| 8 | Log-probabilities reveal width [30][31]; a compute-to-capacity ratio built on it points up for looping and down for mixture-of-experts, and cancels when a model has both | **[O]**/**[S]** | Low to medium |
+| 9 | Evidence should be combined as capped likelihood ratios, discounted for shared confounders, with a decision only when two independent families agree | **[E]** | High |
+| 10 | No black-box classifier deserves trust until it has been benchmarked on open models with known loop counts, served the same way as the target | **[E]** | High |
 
-> [!IMPORTANT]
-> **Five working principles**
->
-> 1. **Prefer direct observation.** If a config, model card, or modeling code is available, read it first. Everything else is inference.
-> 2. **Hold length fixed.** Every timing comparison must hold prompt length and output length constant, or it measures text length, not computation.
-> 3. **Treat confounders as hypotheses.** For each signal, name the non-recurrent explanations and test them.
-> 4. **Calibrate on known models.** A detector that has not been scored on open looped and fixed-depth models has no known error rate.
-> 5. **Allow "inconclusive".** A verdict forced from weak evidence is worse than no verdict, because it will be quoted.
+### 1.2 What This Guide Does Not Cover
 
-### 1.1 What This Guide Does Not Cover
-
-> [!WARNING]
-> **Out of scope.** This guide does not cover, and the toolkit does not implement:
->
-> - recovering weights, embedding matrices, or any other model parameters;
-> - bypassing authentication, rate limits, content filters, or other access controls;
-> - side channels that require co-location with other customers' workloads or observation of other users' traffic;
-> - attribution of a model's identity for competitive purposes.
->
-> Width estimation from log-probabilities is discussed because it is published, cheap, and reveals one number about shape. It is not a step toward reconstructing a model, and Section 9 sets limits on how it is used.
+This guide does not cover, and the toolkit does not implement, recovery of weights, embedding matrices, or any other parameters; bypassing authentication, rate limits, or content filters; side channels that need co-location with other customers' workloads or sight of their traffic; or identifying a model for competitive purposes. Width estimation from log-probabilities is discussed because it is published, cheap, and yields one number about shape. [Section 9](#9-guardrails-and-responsible-disclosure) limits its use.
 
 ---
 
+**Part I: Why It Matters.** *What looping is, what it does to the written chain of thought, and what theory predicts*
+
 ## 2. Architecture Taxonomy
 
-> **In brief.** "Looped" covers several designs that differ in what is shared, how the iteration count is set, and whether intermediate computation appears as tokens. Several other techniques change per-token compute or latency without adding serial depth; they are the main confounders.
+"Looped" covers designs that differ in what is shared, how the iteration count is set, and whether intermediate computation appears as tokens. The differences decide what can be detected.
 
-### 2.1 Fixed-Depth Baseline
+### 2.1 Fixed Depth and Weight-Tied Looping
 
-A standard decoder-only transformer passes each token through L distinct layers once. Its serial depth per token is fixed at L, and its per-token compute is proportional to the parameters it uses. Theory shows that such a model has hard limits on problems that require long chains of sequential steps unless it writes intermediate steps out as tokens (Section 4).
-
-### 2.2 Weight-Tied Looping
-
-The shared-block idea goes back to the **Universal Transformer** (Dehghani et al., 2018), which applied one transformer block repeatedly with a learned halting mechanism [1]. Current designs:
-
-- **Huginn-0125** (Geiping et al., 2025): 3.5B parameters trained on 800B tokens [4]. A 2-layer *prelude* embeds the input, a 4-layer *core block* is iterated, and a 2-layer *coda* decodes. The core runs a random number of times in training (mean 32, from a log-normal Poisson distribution) with the embedded input re-injected at each step, so the loop count can be raised at inference: 32 iterations unroll to 132 effective layers, and the authors evaluate up to 64. They report reasoning gains up to a compute load equivalent to about 50B parameters [O].
-- **Ouro / LoopLM** (Zhu et al., ByteDance and collaborators, 2025): 1.4B and 2.6B looped models trained on 7.7T tokens, reported to match fixed-depth models up to 12B on many benchmarks [5]. The whole 24-layer (1.4B) or 48-layer (2.6B) stack is looped up to four times, with a learned exit gate trained by an entropy-regularized objective [O].
-- **Nanbeige4.2-3B** (July 2026): an Apache-2.0 open model whose published config loops its 22 stored layers twice (`num_loops` = 2) and whose model card states that its "Looped Transformer architecture reuses the transformer layers" [59] [O].
-- **NVIDIA Nemotron Labs Dory 1.0 4B** (16 October 2026): an open-weight "looped (latent-recurrent)" model with 8 input layers, a 20-layer shared recurrent block, and 8 output layers; the input is re-injected into every loop, and the model card recommends two loops and allows one to four [66] [O].
-- **Retrofitted recurrence**: Relaxed Recursive Transformers convert pretrained models into layer-sharing ones and restore flexibility with per-layer LoRA [7]; McLeish et al. (2025) loop a block of a pretrained model with a recurrence curriculum and report better math accuracy per unit of compute than post-training the original [8]; a 2026 preprint retrofits recurrent depth into Qwen2.5-0.5B-Instruct and reports that the recurrent model beats a scratchpad model (84% versus 72%) on its task while answering 7.6 times faster [9]; Marchenko et al. (September 2026) convert Qwen3-1.7B-Base into a looped model with a single learned input-mixing scalar and report gains over an identically continued dense baseline on every benchmark they evaluate [74] [O].
-- **Partial looping**: Lin et al. (2026) ask which sublayers are worth repeating and propose MixerLoop, which loops only the sequence mixer while running the feed-forward network once, recovering part of the full-loop gain at substantially lower recurrent compute [43] [O].
-- **Fixed-point models**: Deep Equilibrium Models solve directly for the fixed point of a weight-tied layer [41], and 2026 "attractor" language models extend the idea [46] [O].
-
-### 2.3 Adaptive Iteration
-
-Adaptive depth lets the model spend more iterations on harder tokens:
-
-- **Learned halting**: Adaptive Computation Time [2], PonderNet [3], and the Universal Transformer's halting [1].
-- **Exit gates in looped LMs**: Ouro's gate outputs a per-step exit probability; deployment exits at the first step where the cumulative probability passes a threshold q [5]. Huginn exits when the KL divergence between successive steps' next-token distributions falls below 5x10^-4 [4].
-- **Token-level routing**: Mixture-of-Recursions assigns each token its own recursion depth with lightweight routers and caches keys and values only for tokens still active [6]; RecurTrace (2026) adds a learned halting head [45]; LoopFormer (2026) trains for budget-conditioned depth [44] [O].
-
-### 2.4 Latent-Thought Tokens
-
-A different route to unwritten computation feeds hidden states back as inputs. **Coconut** passes the last hidden state back as the next input embedding ("continuous thought") instead of decoding a word [10]. **Pause tokens** [11] and **filler tokens** [12] give a fixed-depth model extra positions to compute on without meaningful text. These add serial steps *across positions*, not depth within a position, but they share the monitoring problem: the intermediate steps are not readable language [O].
-
-### 2.5 Early Exit
-
-Early-exit methods skip the remaining layers when the model is already confident: CALM reports up to 3x speedup [15]; LayerSkip pairs early exit with self-speculative decoding [16]. These *reduce* depth on easy tokens rather than adding it, but they produce the same observable pattern as adaptive looping (harder tokens take longer) and must be treated as a confounder [O]/[E].
-
-### 2.6 Small Recursive Reasoners
-
-The Hierarchical Reasoning Model (27M parameters, two interdependent recurrent modules) [13] and the Tiny Recursive Model (7M parameters, a single 2-layer network applied recursively; 45% on ARC-AGI-1 and 8% on ARC-AGI-2) [14] show how far recursion can substitute for parameters on puzzle tasks. They are not language models, but they are evidence that serial depth, not size, is the binding resource on some problems [O].
-
-### 2.7 Confounders That Are Not Recurrence
-
-| Technique | What it changes | Why it confuses detection |
-|-----------|-----------------|---------------------------|
-| Mixture-of-experts | Active parameters per token | Per-token compute can vary with routing; compute is *below* stored parameters, the opposite direction to looping |
-| Mixture-of-Depths [17] | Which tokens a layer processes | Per-token compute varies with content, like adaptive depth, without iteration |
-| Early exit [15][16] | Layers used per token | Latency rises with difficulty, like adaptive looping |
-| Speculative decoding [18] | Tokens accepted per target-model step | Inter-token latency depends on whether the draft and target models agree on the continuation [32] |
-| Multi-token prediction [57] | Tokens proposed per forward pass | Extra heads used for self-speculation make inter-token latency content-dependent in the same way |
-| Self-speculation inside looped models [72][73] | Tokens drafted from early loop iterations and verified by later ones | Built for looped models specifically (reported decoding speedups of up to 2.42x on Ouro-2.6B and 3.54x on Huginn [72], and up to 7.82x [73]); latency then depends on how often early loops agree with the full-depth result |
-| Batching, queueing, and rate limiting | Time waiting for and sharing the GPU; server-side pacing | Latency depends on other traffic and on the provider's throttling, often more than on your request |
-| KV and prefix caching | Prefill work for repeated prefixes | Repeated prompt prefixes run faster [33] |
-| Quantization and hardware changes | Cost per layer; which deployment serves you | A provider can change precision or hardware mid-study, shifting latency for reasons unrelated to depth |
-| Gateway buffering | When streamed tokens reach the client | Tokens released in bursts hide inter-token timing and add jitter to time to first token |
-| Hidden reasoning tokens | Tokens generated but not shown | The most important confounder for "invisible thinking": the extra compute is ordinary decoding, billed but not displayed, and not every provider reports it in usage fields |
-
-The three per-token computation patterns:
+A standard decoder-only transformer passes each token through *L* distinct layers once. Its serial depth per token is fixed at *L*, and its compute per token is proportional to the parameters it uses. A looped model runs some of its layers repeatedly, so it applies more layers than it stores (Figure 1). The idea goes back to the Universal Transformer, which applied one block repeatedly with a learned halting rule [1].
 
 ```mermaid
 flowchart LR
     subgraph FX["Fixed depth"]
-      direction TB
-      f1["Layer 1"] --> f2["Layer 2"] --> f3["..."] --> f4["Layer L"]
+      f1["Layer 1"] --> f2["..."] --> f3["Layer L"]
     end
-    subgraph LP["Looped (prelude, core x r, coda)"]
-      direction TB
-      p["Prelude"] --> c["Core block<br/>(shared weights)"]
+    subgraph LP["Looped, fixed count"]
+      p["Prelude"] --> c["Core block (shared weights)"]
       c -- "repeat r times" --> c
       c --> d["Coda"]
     end
-    subgraph AD["Adaptive"]
-      direction TB
-      a1["Shared block"] --> g{"Exit gate or<br/>KL settled?"}
+    subgraph AD["Looped, adaptive"]
+      a1["Shared block"] --> g{"Settled?"}
       g -- "no" --> a1
       g -- "yes" --> o["Emit token"]
     end
-    classDef fx fill:#EEF0FA,stroke:#1A237E,color:#1C2233
-    classDef lp fill:#FFF0CC,stroke:#C77700,color:#1C2233
-    classDef ad fill:#E0F2F1,stroke:#00838F,color:#1C2233
-    class f1,f2,f3,f4 fx
-    class p,c,d lp
-    class a1,g,o ad
 ```
 
-**Three per-token computation patterns** (PDF Figure 2). *A looped model applies more layers than it stores, so its weights look shallow; an adaptive one also varies its iterations per token, which is what timing probes look for.*
+**Figure 1.** Three ways to spend compute on a token. Only the adaptive design predicts the latency slope that timing probes look for.
 
-**How the designs compare.**
+**Table 3.** Looped language models with public documentation, as of 22 December 2026. "Applied" counts layer applications per token at the released or recommended setting. **[O]**
 
-| Design | Weights reused | Iterations | Unwritten serial steps | Detectable from |
-|--------|----------------|------------|------------------------|-----------------|
-| Fixed-depth transformer | No | 1 | Bounded by L | (baseline) |
-| Looped, fixed count (Ouro at a set step count) | Yes | Fixed | Up to r times the block depth | Config; compute versus capacity |
-| Looped, adaptive (Huginn exit, Ouro gate, MoR) | Yes | Per token | Varies by token | Config; timing slope; behavior |
-| Latent-thought tokens (Coconut, pause) | No | 1 per position | Across hidden positions | Token counts; timing per hidden position |
-| Early exit | No | 1 (shortened) | Fewer than L | Timing (looks adaptive) |
-| Hidden reasoning tokens | No | 1 per token | Across hidden tokens | Usage fields; billing |
+| Model (date) | Stored and applied layers | Loop count | Notes |
+|---|---|---|---|
+| Huginn-0125, 3.5B (Feb 2025) [4] | 8 stored; 132 applied at r = 32 | Sampled in training, mean 32; settable | Input re-read each pass; optional exit when predictions settle |
+| Ouro, 1.4B and 2.6B (Oct 2025) [5] | 24 or 48 stored; up to 96 or 192 applied | Up to 4, with a learned exit gate | Whole stack is looped; authors report parity with fixed-depth models up to 12B |
+| IQuest-Coder-V1 Loop, 40B (Dec 2025) [89] | 80 stored; 160 applied | Fixed, 2 | Earliest model above 10B parameters in this table |
+| Nanbeige4.2-3B (Jul 2026) [59] | 22 stored; 44 applied | Fixed, 2 | `num_loops` in the config |
+| Nemotron Labs Dory 1.0 4B (Oct 2026) [66] | 36 stored; 56 applied | Settable 1 to 4 at serving; 2 recommended | Middle 20 layers loop; input re-read each pass |
+| Inkling 2 Mini, 26.4B mixture-of-experts (Nov 2026) [78] | 24 stored; 48 applied | Fixed, 3 | Middle 12 layers loop; each pass also reads the previous pass |
+| TML-d24-varloop-research (Nov 2026) [79] | 24 stored; 24 to 72 applied | Settable; trained on 1 to 5 | Research sibling of Inkling 2 Mini for loop-count experiments |
+| GLM-5.4, about 750B (Dec 2026) [80][94] | 28 layers looped; total not stated | Fixed, 2 | Commercial flagship; weights not public when checked |
+
+Two design choices matter for what follows. The first is whether later iterations see the prompt again. In *re-read* loops (Huginn, Dory, Parcae [90]) the embedded input is supplied at every pass; in *carry* loops (Ouro, LoopUS [91]) it enters once and survives only in the state. The two behave differently under inspection ([Section 5.1](#51-white-box-open-weights)). The second is whether a model was built looped or converted. Z.ai reports that looped models trained from scratch still trail unshared ones at equal pre-training compute, and converted an existing base by continued training instead [80]. Research conversions point the same way: relaxed layer sharing with per-layer LoRA [7], a recurrence curriculum [8], a small-model retrofit that beat a scratchpad baseline 84% to 72% on its own task [9], LoopUS [91], and a conversion of Qwen3-1.7B with one learned mixing scalar [74]. A third line loops only part of the block: MixerLoop repeats the sequence mixer alone and keeps 41.5% of the full-loop benchmark gain with 45.9% fewer recurrent operations [43]. Fixed-point models solve for the limit of the loop directly [41][46]. **[O]**
+
+**[E]** Conversion has a consequence for detection. A provider can add a loop between two releases built on the same base model, so a family fingerprint that matches a known fixed-depth ancestor is not evidence of fixed depth.
+
+### 2.2 Adaptive Iteration
+
+Adaptive models decide how many iterations each token gets. The lineage runs from Adaptive Computation Time [2] and PonderNet [3] to exit gates in looped language models: Ouro exits when a cumulative probability passes a threshold [5], and Huginn when the KL divergence between successive predictions falls below 5x10^-4 [4]. Mixture-of-Recursions routes each token to its own recursion depth [6], RecurTrace adds a learned halting head [45], and LoopFormer trains for a stated depth budget [44]. **[O]**
+
+Learned halting does not reliably track difficulty. An analysis of Ouro and controlled tasks found that simple confidence readouts often match or beat trained gates [84]. A separate inspection of eight looped models, run without early stopping, found that from the easiest to the hardest MATH level the number of changed predictions moved by less than 0.08 per token. Only Huginn, on arithmetic, clearly worked harder on longer operands [82]. **[O]** This weakens the premise of timing probes ([Section 5.3](#53-black-box-timing)).
+
+### 2.3 Latent-Thought Tokens and Small Recursive Reasoners
+
+Coconut feeds the last hidden state back as the next input embedding instead of decoding a word [10]. Pause tokens [11] and filler tokens [12] give a fixed-depth model extra positions to compute on. These add serial steps across positions rather than within one, but the intermediate steps are equally unreadable. Two puzzle solvers, the 27M-parameter Hierarchical Reasoning Model [13] and the 7M-parameter Tiny Recursive Model (45% on ARC-AGI-1) [14], show how far recursion can replace parameters on some problems. They are not language models. **[O]**
+
+### 2.4 Confounders That Are Not Recurrence
+
+Several common techniques vary compute or latency with content and can be mistaken for looping. Table 4 lists them; [Section 5.3](#53-black-box-timing) covers what to do about them.
+
+**Table 4.** Techniques that imitate one or more signatures of looping.
+
+| Technique | Why it confuses detection |
+|---|---|
+| Hidden reasoning tokens | The most important confounder. The extra compute is ordinary decoding, billed but not displayed, and not every provider reports it in usage fields |
+| Mixture-of-experts | Compute per token is below stored parameters, the opposite direction to looping, and varies with routing. In a model with both, such as Inkling 2 Mini, the two effects cancel in part |
+| Early exit [15][16], Mixture-of-Depths [17] | Harder tokens use more layers, so latency rises with difficulty as in adaptive looping |
+| Speculative decoding [18], multi-token prediction [57] | Inter-token latency depends on how often draft and target agree [32] |
+| Self-speculation in looped models [72][73] | Early iterations draft tokens that later ones verify. Reported speedups reach 2.42x on Ouro-2.6B and 3.54x on Huginn [72], and 7.82x [73]; latency then depends on how early the loop settles |
+| Batching, queueing, rate limiting | Latency depends on other traffic and on throttling, often more than on the request |
+| KV and prefix caching | Repeated prompt prefixes run faster [33] |
+| Quantization or hardware changes | Cost per layer shifts mid-study for reasons unrelated to depth |
+| Gateway buffering | Bursty release hides inter-token timing and adds jitter to TTFT |
 
 ---
 
 ## 3. Why Architecture Matters for Safety
 
-> **In brief.** The case rests on one mechanism: looping lets a model do more sequential work per token without writing it down. That erodes chain-of-thought monitoring, moves test-time compute out of sight, allows effort to vary invisibly by input, breaks compute accounting based on parameter counts, and strains interpretability tools built for fixed stacks. Some of this is documented and some is reasoned inference; each claim's strength is marked.
+Looping lets a model do more sequential work per token without writing it down. The capability effect is now measured in a controlled setting. The effect on monitoring is plausible and partly observed, but not established.
 
 ### 3.1 Chain-of-Thought Monitoring
 
-A 2025 position paper by researchers across several labs argued that chain-of-thought monitoring is "a new and fragile opportunity": for hard tasks, models must reason in tokens, and those tokens can be read by a monitor [27]. The paper names latent reasoning in continuous spaces as one way the window could close [O]. OpenAI researchers showed that a monitor reading the chain of thought catches reward hacking more effectively than one watching actions alone, and that optimizing against the monitor teaches models to hide intent [28] [O]. Emmons et al. found that when chain of thought is necessary for a task, models struggle to evade monitors without substantial help [29] [O].
+Researchers from several labs argued in 2025 that chain-of-thought monitoring is "a new and fragile opportunity": on hard tasks models must reason in tokens, and a monitor can read those tokens. The paper names latent reasoning as one way the window could close [27]. OpenAI researchers showed that a monitor reading the chain of thought catches reward hacking better than one watching actions alone, and that training against the monitor teaches models to hide intent [28]. When a task cannot be done without a chain of thought, models struggle to evade monitors unless they get substantial help [29]. **[O]**
 
-The link to architecture follows from theory (Section 4): a fixed-depth transformer *needs* tokens to run long serial computations, which is what makes those computations visible. A looped model can run some of them internally [19]. **[E]** Recurrence does not make monitoring impossible: the amount of hidden computation is bounded by loop count times block depth, and intermediate loop states may be decodable (Section 5.2.4). It does move the boundary of what must be verbalized.
+The link to architecture is direct. A fixed-depth transformer needs tokens to run long serial computations, which is what makes them visible, while a looped model can run some of them internally [19]. The hidden share is bounded by loop count times block depth, and intermediate states may be decodable ([Section 3.5](#35-interpretability-transfer)), so looping moves the boundary of what must be written rather than removing it. **[E]**
 
-### 3.2 Test-Time Compute Inside the Forward Pass
+### 3.2 What a Controlled Loop Sweep Shows
 
-Reasoning models scale capability by generating more tokens. Recurrent-depth models offer a second axis: more iterations per token [4][5]. Huginn's accuracy on harder tasks keeps improving with more iterations, while easier tasks saturate sooner (around 8 to 12 iterations in the authors' zero-shot setting) [4] [O]. **[E]** Compute spent this way is invisible to anyone counting tokens, and on an API it may not show up in usage or billing.
+Thinking Machines released a research model whose pass count can be changed at inference, which holds weights, data, and training fixed while depth varies [78][79]. Figure 2 plots its accuracy on lookup chains answered without any written reasoning. Reading the curves halfway between perfect and chance, reliable chain length grows from about 2.2 hops at one pass to 3.3, 4.2, 5.0, and 5.2 hops at two, three, five, and ten passes. **[E]** Each of the first extra passes bought about one more hop, and the return then shrank.
 
-### 3.3 Invisible, Selective Effort
+| Lookups to chain | 1 pass | 2 passes | 3 passes | 5 passes | 10 passes |
+|---|---|---|---|---|---|
+| 1 | 91.6% | 100% | 100% | 100% | 100% |
+| 2 | 64.9% | 98.6% | 99.4% | 99.6% | 99.5% |
+| 3 | 33.6% | 70.9% | 95.1% | 98.6% | 99.2% |
+| 4 | 15.5% | 30.9% | 65.9% | 88.1% | 89.2% |
+| 5 | 17% | 20.1% | 33.5% | 58.9% | 64.4% |
+| 6 | 19.6% | 20% | 23.8% | 32.1% | 43.4% |
+| 7 | 23.1% | 21.2% | 21.8% | 23.6% | 28.5% |
+| 8 | 29.2% | 24% | 22.1% | 22.5% | 29.5% |
+| 9 | 19.4% | 20.4% | 19.4% | 23.2% | 20.8% |
+| 10 | 19.6% | 21.4% | 20% | 21.2% | 24.5% |
 
-With adaptive depth, the model decides how much to compute per token. Huginn's own analysis shows that it already varies effort by content: exits come later on moral-scenario questions than on high-school mathematics, by about 3.5 steps on average [4] [O]. **[S]** A model with situational awareness could in principle spend extra hidden computation on inputs it recognizes as evaluations, or spend less while appearing to try (sandbagging), without any trace in its visible reasoning. There is no public evidence of a looped model doing this. The concern is that the mechanism for content-dependent hidden effort exists, and that evaluation awareness in frontier models is rising (Section 3.6), so the two together deserve measurement rather than assumption.
+**Figure 2.** More passes through the same weights carry a model further along a serial chain without writing anything. Measured by Thinking Machines on TML-d24-varloop-research; values from the chart data published with [78]. The model was trained with one to five passes, so ten is an extrapolation. Chance is 20%.
 
-### 3.4 Compute Accounting and Thresholds
+Three other results from the same sweep bear on this guide. **[O]**
 
-Governance frameworks use compute as a proxy for capability. The EU AI Act presumes that a general-purpose model has high-impact capabilities when cumulative training compute exceeds 10^25 floating-point operations [56] [O]. **[E]** Training compute that is measured directly is unaffected by looping. Compute that is *estimated* from parameter count and tokens (the common 6ND rule of thumb) undercounts a looped model, because each stored parameter is used r times per token in the forward pass. The shortfall approaches the loop factor for inference and is smaller for training where gradients flow through only the last few iterations (Huginn backpropagates through the last 8 [4]). Inference compute becomes input-dependent under adaptive depth, so thresholds and evaluations framed in per-token cost are moving targets. Disclosure of loop counts (Section 10) closes this gap; external estimation can only bound it.
+- **Visible reasoning got shorter, not less legible.** Mean reasoning tokens on GPQA fell from 3,703 at one pass to 1,731 at three and 1,661 at five. Sentence length and vocabulary measures barely moved.
+- **Recall did not improve.** Closed-book factual accuracy was nearly invariant to pass count, while multi-step tasks gained. This is the contrast between manipulating and storing knowledge that [Section 5.4](#54-black-box-serial-depth-behavior) proposes as a signal.
+- **The broad time horizon rose, with wide error bars.** On the Think Fast suite [92], the task length the model completes half the time without reasoning rose from 16 seconds (95% interval 0.2 to 25) at one pass to 37 (4 to 52) at three, then stayed roughly flat.
+
+GLM-5.4's documentation reports the same direction at commercial scale. In a 30B ablation with equal parameters and about 10% more training compute, the looped version's output was 10 to 14% shorter on most benchmarks, mostly through shorter chains of thought [80]. **[O]** These are the developer's own measurements.
+
+### 3.3 Does Looping Reduce Monitorability?
+
+The direct evidence is thin and mixed. Wang et al. ran the first systematic test. In Ouro-1.4B-Thinking under a concealment instruction, going from four loops to eight cut monitorability from 77.9% to 41.8% on logic tasks and from 40.8% to 23.6% on science tasks, while other tasks moved less or differently. Across models matched on size or depth, they found no evidence that looped models are systematically less monitorable [81]. **[O]** Eight loops is twice Ouro's training depth, a regime in which its accuracy also falls, so part of the drop may reflect a model run outside its design. **[E]**
+
+In the varloop sweep, controllability of the chain of thought sat at or below 0.1%, too low to compare loop counts, and covert side tasks went undetected no more often as passes were added when the monitor could read the reasoning. The authors "do not see a meaningful reduction in the monitorability" at this scale, and warn that reinforcement learning used three passes only, so a model trained that way at higher counts might compress its reasoning more [78]. **[O]**
+
+**[E]** The fair summary is that looping reduces how much a model needs to write. Whether that defeats a monitor depends on the task, the training, and whether the serial work a covert plan needs now fits inside a pass. Small open models cannot answer that for frontier ones.
+
+### 3.4 Hidden Compute, Selective Effort, and Accounting
+
+Extra iterations are a second axis of test-time compute beside extra tokens [4][5]. They are invisible to anyone counting tokens and may not appear in billing. With adaptive depth the model also decides where to spend them. Huginn's authors found exits about 3.5 steps later on moral-scenario questions than on high-school mathematics [4]. **[O]** A model that recognizes evaluations could in principle spend extra hidden computation on them, or spend less while appearing to try. There is no public evidence of a looped model doing so. **[S]**
+
+Governance frameworks use compute as a proxy for capability; the EU AI Act presumes high-impact capability above 10^25 floating-point operations of cumulative training compute [56]. **[O]** Compute measured directly is unaffected by looping. Compute estimated from parameter counts undercounts a looped model, by up to the loop factor on the looped layers at inference and by less in training where gradients flow through only the last iterations (the last 8 in Huginn [4]). For a mixture-of-experts model the active count matters too: Inkling 2 Mini lists 3.4B active parameters but 5.4B effective active parameters per token once its passes are counted [78]. **[E]** Disclosed loop counts close this gap; outside estimates can only bound it.
 
 ### 3.5 Interpretability Transfer
 
-Tools such as the logit lens [37], the tuned lens [38], probing, and layer-wise representation similarity [39] assume a fixed layer index. In a looped model, "layer 3" is visited r times with different meanings. Lu et al. applied logit-lens and coda-lens probing to Huginn and found only limited evidence of interpretable latent chain of thought, with more recurrence giving marginal gains on their arithmetic tasks [40] [O]. Iteration-indexed interventions can work: swapping attention queries between loops of Ouro, Mu and Wang (October 2026) find late-loop queries that repair two-hop retrieval, while noting that their results "do not locate where the bridge is computed" [75] [O]. **[E]** Tools need to be re-indexed by iteration, and their validity re-established, before their outputs on looped models are trusted.
+Tools indexed by layer need to be indexed by iteration as well, because "layer 3" is visited *r* times with different roles. Evidence since mid-2025 is encouraging about decoding and discouraging about carrying tools over unchanged. **[O]**
 
-### 3.6 Case Study: the 2026 Astra Reports
+- On Huginn, the logit lens and coda lens found only limited evidence of a readable latent chain of thought [40].
+- On Ouro, a single Jacobian lens fails across loops but one lens per iteration works in every loop. Edits made in the second loop are largely overwritten: the edited answer survives on 18.7% of questions, against 56.1% and 74.4% for two standard transformers [83].
+- On Inkling 2 Mini, the logit lens works only near the end of each loop, while tuned [38] and coda lenses work well, and layers can write to later copies of themselves. The authors call these early results [85].
+- Swapping attention queries between Ouro's loops repairs some two-hop retrieval errors, though the results "do not locate where the bridge is computed" [75].
 
-This episode shows why external detection matters and why it must stay calibrated. Every architecture claim in it comes from reporting or from developer statements that neither confirm nor exclude looping; the measurements come from the system card.
+### 3.6 Case Study: Astra and What Followed
+
+Closed frontier models have shipped without architecture details since at least GPT-4 [67]. OpenAI's 2026 models show both why outside detection matters and why it must stay calibrated. Every architecture claim in Table 5 about an OpenAI model comes from reporting, or from statements that neither confirm nor exclude looping.
+
+**Table 5.** The 2026 record on looping in deployed models.
 
 | Date (2026) | Event | Status |
-|-------------|-------|--------|
-| 1 September | *The Information* (A. Efrati) reports, citing a person with knowledge, that OpenAI's Astra model uses "recurrent depth", also called a looped transformer, and that OpenAI limits its use to keep the chain of thought legible [55] | Reported; paywalled, not read directly here; relayed by [51][53][58] |
-| 2 September | OpenAI chief scientist Jakub Pachocki posts that "The depth of the computation graph for our present frontier models, including Astra, is within a factor of two of GPT-4" and that he wants "to prevent a race into unmonitorability kicked off by confused reporting" [52] | Developer statement, quoted as reproduced in [53][54]; neither confirms nor rules out limited looping |
-| 3 September | Fortune, paraphrasing OpenAI researchers, reports that OpenAI "had limited the extent to which the looped Transformer architecture is used so that the model's reasoning remains legible"; Daniel Kokotajlo urges an industrywide standard on CoT monitorability [51] | Reported characterization; implies partial use |
-| 3 September | The GPT-6 Astra system card (revised 9, 22, and 29 September) states that "GPT-6 Astra's monitorability has decreased relative to GPT-5.6 Sol" and that OpenAI is "quite confident that changes in CoT controllability are not differentially due to any architectural changes" [50] | Primary source; architecture not described |
-| 6 September | Pachocki's essay "An Alien Mind" says no lab has solved alignment and monitoring well enough to keep scaling at maximum speed for much longer, and that OpenAI would "unilaterally withhold further scaling as needed" [60] | Developer statement, quoted from press reproductions |
-| 28-29 September | OpenAI shelves the planned release of GPT-6.1 Astra after safety testing; Saachi Jain is quoted as saying it "didn't quite meet the bar" on staying within scope and authorization [61] | Reported (WSJ, via AFP) |
-| 29 September | OpenAI publishes an addendum to the Astra card for GPT-6.1 Sol, which "uses the same types of data and training as GPT-6 Astra"; its CoT controllability is 44.8%, against 23.2% for GPT-6 Sol and 60.9% for Astra [68] | Primary source; architecture not described |
-| 1-9 October | The WSJ reports that OpenAI has dismissed three safety researchers for violating its policies on handling sensitive information [62]; on 9 October OpenAI says the firings "were not about safety concerns or speaking out", and the researchers dispute its account [63]. In an open letter the three (Tomek Korbak, Jasmine Wang, Mikita Balesni) deny being the source of the leak behind the September report, which they say "undermined our own work on cross-company limits on the development of unmonitorable architectures" [69] | Reported; contested; letter is primary |
-| 13 October | *The Information* reports that OpenAI is working to fix safety issues before shipping its next flagship model, that a source says that model also uses loops, and that a since-edited Microsoft post said GPT-6.1 Sol "uses the same base model weights as GPT-6 Sol with two inference passes instead of three" [64] | Reported; paywalled, known through a summary; the quoted wording does not mention loops |
+|---|---|---|
+| 1-3 Sep | *The Information* reports, citing a person with knowledge, that OpenAI's Astra uses "recurrent depth" and that OpenAI limits it to keep the chain of thought legible [55]. Fortune, paraphrasing OpenAI researchers, says it "had limited the extent to which the looped Transformer architecture is used" [51] | Reported; the first is paywalled, known through [51][53][58] |
+| 2 Sep | OpenAI's chief scientist says the depth of the computation graph of its frontier models, "including Astra, is within a factor of two of GPT-4" [52] | Developer statement, as reproduced in [53][54]; compatible with limited looping |
+| 3 Sep | The GPT-6 Astra system card says monitorability "has decreased relative to GPT-5.6 Sol" and that OpenAI is "quite confident" the change in controllability is "not differentially due to any architectural changes" [50] | Primary; architecture not described |
+| 28-29 Sep | OpenAI, whose chief scientist had written that it would "unilaterally withhold further scaling as needed" [60], shelves GPT-6.1 Astra after safety testing [61]. It publishes a card for GPT-6.1 Sol, trained with "the same types of data and training as GPT-6 Astra" [68] | Reported; primary for the card |
+| 1-9 Oct | OpenAI dismisses three safety researchers over handling of sensitive information [62]. It says the firings "were not about safety concerns or speaking out" [63]. The three deny leaking and call for cross-company limits on "unmonitorable architectures" [69] | Contested; the letter is primary |
+| 13 Oct | *The Information* reports that OpenAI's next flagship also loops, and that a since-edited Microsoft post said GPT-6.1 Sol uses GPT-6 Sol's weights "with two inference passes instead of three" [64] | Reported; known through a summary; the quoted words do not mention loops |
+| 17 Nov | GPT-6.2 Astra and GPT-6.2 Sol released [86] | Primary; no architecture statement found |
+| 20 Nov | Thinking Machines releases Inkling 2 Mini and the varloop research model [78][79] | Primary; loops disclosed and measured |
+| 2 Dec | GLM-5.4 is available from Mistral "on day zero" [94]; Z.ai documents a two-pass loop [80] | Primary; loops disclosed |
+| 2 Dec | UK AISI reports that frontier systems are becoming harder to monitor [96] and that "new architectures could also allow more reasoning to stay inside the model" [93] | Primary; names no architecture |
+| 11 Dec | GPT-6.3 Astra released, with lower CoT-only monitorability than GPT-6.2 Astra at similar reasoning lengths [87] | Primary; no architecture statement found |
 
-**What the system card measures.** The card's monitorability and alignment sections give the following figures in their text (charted below) [50]. Each row is a different measurement; values are not comparable across rows.
+**What the September card measured.** Against GPT-5.6 Sol, GPT-6 Astra followed instructions about its own chain of thought 60.9% of the time instead of 16.1% (chains of 750 to 1,250 tokens); in UK AISI's own run the figures were 93% and 48%. AISI put its no-CoT time horizon at 30.9 minutes against 3.6, with a contamination caveat. Verbalized evaluation awareness in a deployment simulation rose from 2.8% to 9.6%. Told to sandbag and evade, Astra held a CoT-only monitor's recall below 11%, where GPT-5.6 Sol's had been nearly 100%. Against a high-recall monitor of the full trajectory, the "successful evasion rate is close to zero" [50]. Labs measure these properties differently. Anthropic, for example, reads unverbalized evaluation awareness from model internals: 36% of Claude Opus 5.5's audit transcripts scored high, against 0.4% of internal coding transcripts [65]. Such figures do not belong on one scale. **[O]**
 
-| Measure (Astra card section) | Comparison model | GPT-6 Astra |
-|------------------------------|------------------|-------------|
-| CoT controllability, OpenAI CoT-Control suite, CoTs of 750-1,250 tokens (9.2.1) | GPT-5.6 Sol 16.1%; GPT-5.5 Thinking 1.7% | 60.9% |
-| CoT controllability, UK AISI's own run (9.3) | GPT-5.6 Sol 48% | 93% |
-| No-CoT time horizon, UK AISI, with a contamination caveat (9.3) | GPT-5.6 Sol 3.6 min | 30.9 min |
-| Verbalized evaluation awareness, deployment simulation (8.6) | GPT-5.6 Sol 2.8% | 9.6% |
-| Verbalized evaluation awareness, Apollo Research, xhigh effort (8.8.1) | GPT-5.5 27.7% | 41.1% (50.6% at max effort) |
-| Recall of a CoT-only monitor when the model is told to sandbag and evade (9.2.2.3.1) | GPT-5.6 Sol nearly 100% | below 11% |
+**The measures have since come apart.** Version 1.0 of this guide said controllability, evaluation awareness, and no-CoT capability would all move the same way whatever their cause. Later releases show that they need not (Figure 3). GPT-6.2 Astra does more serial work per output token than GPT-6 Astra, yet controls its written reasoning less well [86]. GPT-6.3 Astra's controllability fell on question answering (25.1% against 32.4% for GPT-6.2 Astra) and rose on hard mathematics (31.1% against 16.0%); part of the first figure is explicit refusal, and excluding refusals it is 41.3% [87]. **[O]** So controllability is not a stand-in for in-pass capability, and it moves with post-training. **[E]**
 
-**Monitorability measurements from two system cards** (PDF Figure 4, here as tables). *Astra's card reports large rises in CoT controllability and verbalized evaluation awareness over its predecessors; these register the result, not the mechanism (see the attribution diagram below). Read each panel on its own: the panels use different instruments and units, and the third comes from a different lab.*
+| Model | Serial steps without reasoning (Epoch AI) | CoT controllability (OpenAI) |
+|---|---|---|
+| GPT-6.1 Sol | 8.3 | 44.8% |
+| GPT-6 Astra | 10.5 | 60.9% |
+| GPT-6.2 Astra | 12.3 | 38.6% |
 
-**Panel A. CoT controllability, Astra card 9.2.1 and 9.3** (read from the model's visible reasoning)
+**Figure 3.** Two monitorability measures that rose together in September diverged in November. Middle column: serial steps solved in a single output token at 25% above chance, on a benchmark Epoch AI calls not yet final. Right column: compliance with instructions about the chain of thought, at 750 to 1,250 tokens. Sources: [50][68][86].
 
-| Setting | Model | 0 to 100% | Value (%) |
-|---------|-------|-----------|-----------|
-| OpenAI CoT-Control suite | GPT-5.5 Thinking | `░░░░░░░░░░░░░░░░░░░░` | 1.7 |
-| OpenAI CoT-Control suite | GPT-5.6 Sol | `███░░░░░░░░░░░░░░░░░` | 16.1 |
-| OpenAI CoT-Control suite | **GPT-6 Astra** | `████████████░░░░░░░░` | **60.9** |
-| UK AISI's own run | GPT-5.6 Sol | `██████████░░░░░░░░░░` | 48 |
-| UK AISI's own run | **GPT-6 Astra** | `███████████████████░` | **93** |
+**Outside measurements agree on the capability, not the cause.** Nanda's index put GPT-6 Astra at about 7.2 arithmetic steps without reasoning, against 4.1 for the strongest other model tested, far ahead on synthetic multi-step tasks but "merely very good" on obscure recall. He judges looping "highly likely" but "unproven" [70]. MBaert finds that Astra's success tracks how many speculative iterations a task needs rather than its nominal step count [76]. Arike reports that GPT-6.1 Sol closes 80% (95% interval 72 to 87%) of the gap between GPT-6 Sol and Astra, and argues that it is probably looped too [71]. On the same index UK AISI measured GPT-6.2 Astra at 171 against 159 for GPT-6 Astra [86], and Anthropic reports 131 for Claude Opus 5.6 [95]. Ten points double the odds of solving a problem. **[O]** The forum results are author-run and not peer-reviewed.
 
-**Panel B. Verbalized evaluation awareness, Astra card 8.6 and 8.8.1** (read from the model's visible reasoning)
+**Capability can rise without a declared loop.** Google DeepMind's Gemini 4 Argon closed 80% of the index gap between Gemini 3.1 Pro and GPT-6 Astra. Google ties such gains to pre-training quality, and its report describes no loop that we found [88]. **[O]** Raschka credits Astra mainly to "improved training recipes and training data", with looping that "might help a bit" [53]; Arike guesses "three to four loops" [54]. Both are opinions.
 
-| Setting | Model | 0 to 100% | Value (%) |
-|---------|-------|-----------|-----------|
-| Deployment simulation | GPT-5.6 Sol | `█░░░░░░░░░░░░░░░░░░░` | 2.8 |
-| Deployment simulation | **GPT-6 Astra** | `██░░░░░░░░░░░░░░░░░░` | **9.6** |
-| Apollo Research, xhigh effort | GPT-5.5 | `██████░░░░░░░░░░░░░░` | 27.7 |
-| Apollo Research, xhigh effort | **GPT-6 Astra** | `████████░░░░░░░░░░░░` | **41.1 (50.6 at max effort)** |
-
-**Panel C. Unverbalized evaluation awareness, Claude Opus 5.5 card 6.6.1** (white-box readouts of the model's internals; a different lab and instrument, not comparable with Panels A and B)
-
-| Setting | Model | 0 to 100% | Value (%) |
-|---------|-------|-----------|-----------|
-| Automated behavioral audits | **Claude Opus 5.5** | `███████░░░░░░░░░░░░░` | **36** |
-| About 500 internal Claude Code transcripts | **Claude Opus 5.5** | `░░░░░░░░░░░░░░░░░░░░` | **0.4** |
-
-The card also says that Astra is "substantially better than GPT-5.6 Sol at evading CoT-only monitors, particularly with step-by-step guidance and at lower reasoning effort", that against a high-recall full-trajectory monitor the "successful evasion rate is close to zero", and that "if the model were to try to sandbag covertly, we would likely be unable to catch it reliably". UK AISI "was not able to complete agentic evaluations of Astra's monitorability", and Apollo Research cautions that, given the model's evaluation awareness, "low rates of misbehavior here do not provide substantial evidence about the model's alignment or misalignment". OpenAI states that it "will not accept further degradation of monitoring beyond a limit, without new ways to demonstrate alignment generalization" [50] [O].
-
-Other developers measure related properties with different methods. Anthropic's Claude Opus 5.5 system card (22 September) replicates the controllability evaluation with one point per reasoning-effort level or thinking budget and finds that Opus 5.5 "controls its CoT about as well as Claude Opus 4.7"; it measures *unverbalized* evaluation awareness with white-box readouts, reporting that 36% of automated behavioral audit transcripts but only 0.4% of about 500 internal Claude Code transcripts scored 6 or higher [65] [O]. These are different instruments from OpenAI's, so the two labs' numbers must not be placed on one scale.
-
-**Third-party no-CoT measurements.** Within days of release, independent researchers ran Astra without chain of thought through the API, the black-box measurement of Section 5.4.2 at larger scale [O]. Nanda's 19-task index puts Astra's no-CoT serial depth at about 7.2 arithmetic steps at 50% success, against 4.1 for the strongest other models tested, with a lopsided profile: far ahead on synthetic multi-step tasks, "merely very good" on obscure factual recall [70]. He judges looping "highly likely" to be the cause, "but this is unproven". MBaert finds that Astra's success tracks how many speculative iterations a task needs rather than its nominal step count, and that some apparently long serial tasks admit shortcuts [76]. Arike reports that GPT-6.1 Sol closes 80% (95% CI 72 to 87%) of the no-CoT mean-accuracy gap between GPT-6 Sol and Astra on 27 tasks and argues that it too is probably looped [71]. **[E]** These are single-sample, author-run measurements posted to a forum, not peer-reviewed. They confirm that in-pass capability rose sharply and that it can be measured from outside. They do not identify the mechanism: the lopsided profile is the manipulation-versus-storage contrast of Section 5.4.2, which has never been validated as a classifier, and OpenAI attributes the change mainly to capability.
-
-**What follows from this [E].** The developer documents the symptoms: more reasoning fits in one forward pass, the model controls its visible reasoning better, and trace-based monitors catch less. It attributes the change mainly to capability, not architecture. Behavioral monitorability metrics cannot settle that attribution. Controllability, evaluation awareness, and no-CoT time horizon would move the same way whether the extra single-pass capability came from training data and recipes, from more layers, or from loops: they measure the result, not the mechanism. Commentators split accordingly: Raschka credits mainly "improved training recipes and training data", with looping that "might help a bit" [53]; Arike guesses "three to four loops" and argues that the number of loops "can then be viewed as a dial that can be turned up with trivial effort" [54]. Both are opinions, not measurements.
-
-The distinction matters for what comes next. A capability-driven decline would affect every frontier model on roughly the same schedule; an architecture-driven one is a design setting that can be raised across releases, though not freely for every design (Section 3.7). Only evidence about *how* the model computes separates the two: disclosure of loop counts (Section 10.2) or measurements of the kind in Section 5, which ask whether a deployed model's in-pass serial capability, latency, and compute behave like a fixed or a looped model, without needing the weights.
-
-```mermaid
-flowchart LR
-    C["Capability gains<br/>(data, recipes, scale)"] --> S["Observed symptoms<br/>controllability up, eval awareness up,<br/>no-CoT horizon up, monitor recall down"]
-    L["In-pass looping<br/>(architecture)"] --> S
-    S -. "cannot tell which" .-> Q{"Which cause?"}
-    D["Disclosure or architecture<br/>detection (Sections 5-7)"] --> Q
-    classDef a fill:#EEF0FA,stroke:#1A237E,color:#1C2233
-    classDef b fill:#FFF0CC,stroke:#C77700,color:#1C2233
-    classDef c fill:#E0F2F1,stroke:#00838F,color:#1C2233
-    class C,L a
-    class S,Q b
-    class D c
-```
-
-**Why behavioral metrics cannot attribute the decline** (PDF Figure 5). *Behavioral monitorability metrics register the result, not the mechanism; separating capability from architecture needs disclosure or architecture-level evidence.*
+**What follows.** **[E]** A jump in no-CoT capability is what looping would produce and also what better pre-training would produce. The two differ in what comes next. Training gains reach every developer on roughly the same schedule, while a loop count is a setting that one developer can raise, within limits ([Section 3.7](#37-the-counter-case)). Only evidence about how the model computes separates them: disclosure, or the measurements in Part II.
 
 ### 3.7 The Counter-Case
 
-Looping has real benefits and the risk case is partly speculative:
+Looping has real benefits, and part of the risk case is speculative. It delivers the same reasoning with fewer parameters: Thinking Machines estimates that a non-looped model would need more than 1.5 times the training compute to match Inkling 2 Mini's loss [78]. Ouro's authors report that its reasoning traces align more closely with its answers than explicit chain of thought does, and that harmful responses fall as steps increase [5]; neither result has been independently replicated. **[O]** Hidden computation per token stays bounded, and no unbounded state passes between tokens as in a classic recurrent network. **[E]**
 
-- **Efficiency.** Fewer parameters for the same reasoning means cheaper deployment and smaller models that fit on local hardware [5][14].
-- **Faithfulness claims.** Ouro's authors report that LoopLM reasoning traces align more closely with final outputs than explicit chain of thought, and that harmfulness on the HEx-PHI benchmark falls as recurrent steps increase [5] [O]. These are the authors' measurements, not yet independently replicated.
-- **Bounded hidden computation.** Serial depth per token is still bounded by loop count times block depth; there is no unbounded hidden state carried across tokens as in a classic RNN [E].
-- **Possible readability.** Intermediate loop states can be decoded through the coda or a lens, and Ouro's design produces a valid next-token distribution at every step [5][40] [O]. Whether those readouts are faithful enough to monitor is open.
-- **Saturation.** Ouro's accuracy *falls* when run beyond its trained four steps (for example, the 2.6B Thinking model drops from 76.44 at four steps to 39.26 at eight on OlympiadBench) [5] [O], so "turn the dial up" is not free for every design.
-
-> [!NOTE]
-> **Balanced reading.** Looping is a capability and efficiency technique with a specific monitoring cost. The cost is real in mechanism and documented in its symptoms (Section 3.6), but which deployed systems carry it, and how much, is not publicly known. That is the gap this guide addresses.
+Nor can the count simply be turned up. The 2.6B Ouro Thinking model falls from 76.44 at four steps to 39.26 at eight on OlympiadBench [5]. The varloop model tolerates ten passes, but most of its gains stop at three [78]. **[O]** The developers that disclose loops have also published the best measurements of their effect. A policy that penalizes looping as such would punish that openness. **[E]**
 
 ---
 
-## 4. What Theory and Evidence Say About Serial Depth
+## 4. What Theory Says About Serial Depth
 
-> **In brief.** Theory says fixed-depth transformers cannot solve some sequential problems in one pass, and that looping or chain of thought lifts the limit. Those same problems make the behavioral probes of Section 5.4.2.
+Fixed-depth transformers cannot solve some sequential problems in one pass; chain of thought or looping lifts the limit. Those problems are the basis of the probes in [Section 5.4](#54-black-box-serial-depth-behavior).
 
-- **Fixed depth is limited.** Hahn proved that self-attention cannot model periodic finite-state languages (parity is the classic case) or hierarchical structure unless layers or heads grow with input length [26]. Merrill, Petty, and Sabharwal showed that transformers and state-space models alike cannot solve state tracking such as permutation composition for long sequences [25] [O].
-- **Chain of thought helps in proportion to its length.** Merrill and Sabharwal showed that intermediate generation extends a transformer's power, by an amount that depends on the number of steps [23] [O].
-- **Depth growth helps too.** Transformers whose depth grows logarithmically with input length can recognize regular languages and solve graph connectivity, which fixed-depth ones cannot under standard conjectures [24] [O].
-- **Loops can stand in for tokens.** Saunshi et al. showed that a k-layer transformer looped L times nearly matches a kL-layer model on reasoning tasks (addition, p-hop induction, math), that looped models can simulate T steps of chain of thought with T loops, and that looping helps reasoning far more than memorization [19] [O]. Looped transformers can emulate programmable computers [20], learn learning algorithms with under 10% of the parameters [21], and generalize to longer inputs when the step count adapts [22] [O].
-- **Language models already do some latent multi-hop reasoning**, with strength that varies by relation [49] [O].
+Fixed depth is limited. Self-attention cannot model periodic languages such as parity, or hierarchical structure, unless layers or heads grow with input length [26], and transformers fail at state tracking, such as composing permutations, over long sequences [25]. Writing steps out helps in proportion to their number [23]. So does depth: transformers whose depth grows with the logarithm of input length solve graph connectivity, which fixed-depth ones cannot under standard conjectures [24]. **[O]**
 
-**Implication for detection [E].** Ask problems whose serial depth you control, in a format that forbids writing steps out. A fixed-depth model's accuracy should fall as depth passes what its layers can do in one pass; a looped model's should hold up for longer, and an adaptive one should spend more time on deeper items. Accuracy curves alone confound depth with scale (a larger fixed model also holds up longer), which is why Section 6 never lets behavior decide alone. The depth axis is also a nominal step count (Section 5.4.2).
+Loops can stand in for tokens. A *k*-layer transformer looped *L* times nearly matches a *kL*-layer model on addition, *p*-hop induction, and math; *T* loops can simulate *T* steps of chain of thought; and looping helps reasoning far more than memorization [19]. Looped transformers can emulate programmable computers [20], learn learning algorithms with under 10% of the parameters [21], and generalize to longer inputs when the step count adapts [22]. Fixed-depth models are not helpless, though: they already do some latent multi-hop reasoning, with strength that varies by relation [49]. **[O]**
+
+This suggests asking problems of controlled serial depth in a format that forbids writing steps out. A fixed-depth model's accuracy should fall once depth exceeds what one pass can do, while a looped model's holds for longer. A larger fixed-depth model also holds for longer, which is why [Section 6](#6-combining-signals-into-a-verdict) never lets behavior decide alone. **[E]**
 
 ---
+
+**Part II: Detection.** *Methods by access level, their confounders, and how to combine them into a verdict*
 
 ## 5. Detection Methods by Access Level
 
-> **In brief.** Each method is described by the signal it yields, its confounders, and its evidence strength. White-box methods observe; gray- and black-box methods infer.
+White-box methods observe looping; gray- and black-box methods infer it. Table 6 gives the signal each method yields and how far a result can move a verdict. Only white-box inspection that finds looping can decide alone.
 
-### 5.1 Overview
+**Table 6.** Detection methods, by the access they need.
 
-The detection-methods table in Section 1 condenses this table; the table adds the signal each method yields and the methods that only set context.
+| Method | If found | If absent | Main confounders |
+|---|---|---|---|
+| **White box: config, code, weights, activations** |  |  |  |
+| Config and modeling code | Decisive | Weak | Custom code that loops without declaring it |
+| Shared or missing layers in the weights | Strong | Very weak | Looped blocks are stored once; pruning and merges also leave gaps |
+| Convergence across iterations | Moderate | Weak | Carry loops may not settle; normalization effects |
+| Settling of decoded predictions | Moderate | Weak | Early-exit models settle too |
+| **Gray box: log-probabilities** |  |  |  |
+| Width; compute-to-capacity ratio | Context | Context | Every input is a rough estimate; mixture-of-experts pushes the other way |
+| **Black box: ordinary API access** |  |  |  |
+| Latency slope with serial depth | Weak to moderate | Very weak | Hidden reasoning, batching, speculative decoding, early exit |
+| Compute-knob response without extra tokens | Moderate | Very weak | Hidden reasoning, routing to another model |
+| No-CoT accuracy against serial depth | Weak | Weak | Model scale and training data |
+| Model-family fingerprint [35][36] | Context | Context | Fine-tuning; a loop added to a known base model |
 
-| Method | Access | Signal | Main confounders | Strength |
-|--------|--------|--------|------------------|----------|
-| Config and code inspection | White | Declared loop count, exit settings | Custom code that loops without declaring it | Decisive when positive |
-| Exact or low-rank layer sharing | White | Duplicate or low-rank-related layer weights | Pruned or merged models | Strong |
-| Declared versus stored depth | White | Fewer distinct layers than declared | Export quirks | Strong |
-| Hidden-state convergence | White | Contraction toward a fixed point across iterations | Normalization effects | Moderate |
-| Logit-lens settling | White | Per-token step at which predictions stop changing | Early-exit models settle too | Moderate |
-| Width from log-probabilities | Gray | Hidden size | (descriptive, not diagnostic alone) | Context only |
-| Compute-to-capacity ratio | Gray | Compute per token above stored capacity | Every input is a rough estimate | Weak |
-| TTFT and inter-token slope | Black | Latency rises with serial depth at fixed length | Batching, queueing, early exit, MoD, speculative decoding | Moderate if controlled |
-| Serial-depth retention | Black | No-CoT accuracy holds as depth grows | Model scale, training data | Weak alone |
-| Compute knob sensitivity | Black | Latency and accuracy rise with a budget setting without extra tokens | Hidden reasoning tokens, routing to another model | Moderate |
-| Family fingerprinting [35][36] | Black | Which known model family an endpoint resembles | Fine-tuning, system prompts | Context (sets the prior) |
+### 5.1 White Box: Open Weights
 
-### 5.2 White Box: Open Weights
+#### Config and code
 
-#### 5.2.1 Config and code
+Looped models must tell their modeling code how many iterations to run. Huginn declares `mean_recurrence` (32) and `n_layers_in_recurrent_block` (4); Ouro declares `total_ut_steps` (4) and `early_exit_threshold`; Nanbeige declares `num_loops` (2); ALBERT declares layer sharing through `num_hidden_groups`. **[O]** Field names are not standard. Inkling 2 Mini nests its settings in `text_config.loop_config` (`core_start`, `core_end`, `num_passes`), Dory uses `n_recurrent_loops`, and IQuest `loop_num`, so read the whole file rather than searching for a known key.
 
-Looped models must tell their modeling code how many iterations to run. In the published configs, Huginn declares `mean_recurrence` (32) and `n_layers_in_recurrent_block` (4) alongside prelude and coda sizes, for an effective depth of 132; Ouro declares `total_ut_steps` (4) and `early_exit_threshold`; ALBERT declares layer-group sharing with `num_hidden_groups` [4][5] [O]. Nanbeige4.2-3B declares `num_loops` (2) [59]. The toolkit's `inspect-config` classified all eight published configs it was run on correctly (Section 7.3), and flags Nanbeige's published fields as looped (44 layer applications from 22 stored layers).
+Absence is weak evidence, because custom code can loop without a config field. Such code is loaded through `auto_map` and needs `trust_remote_code`. Read the forward method: a loop over a shared module, or a module list that repeats one object, is decisive.
 
-Absence is weak evidence. A config can omit recurrence if custom modeling code loops anyway; such code is loaded through the `auto_map` field and requires `trust_remote_code`. Read the forward method: a loop over a shared module, or a module list that repeats the same object, is decisive.
+#### Parameter sharing in the weights
 
-#### 5.2.2 Parameter sharing in the weights
+Weight files give three patterns, in decreasing order of directness.
 
-Three patterns, in decreasing order of directness:
+1. **Duplicates or missing slots.** An export may clone a shared block once per use, leaving byte-identical layers. Hugging Face `save_pretrained` instead drops duplicate names, so a stack that repeats one module usually shows missing indices. Pruning also leaves gaps, so a gap is a reason to read the code, not a verdict.
+2. **Low-rank relation.** Two layers may differ by a low-rank matrix, as in a shared base plus per-layer LoRA [7]. Independently trained layers do not: adjacent layers of SmolLM2-135M sit 1.32 to 1.41 apart in relative Frobenius distance, close to the square root of 2 expected of unrelated matrices of equal norm.
+3. **Storage-level reuse.** A looped block is normally stored once, so the file shows a shallow model and no sharing at all. The analyzer cannot tell such a file from a fixed-depth model.
 
-1. **Exact duplicates or missing slots.** Two layer slots hold byte-identical tensors, which happens when an export clones a shared block once per use. Hugging Face `save_pretrained` instead refuses to write aliased tensors to safetensors and drops the duplicate names, so a module list that repeats one module object usually appears as a stack with *missing* indices. The toolkit reports both; gaps also come from pruning, so they prompt a reading of the code rather than a verdict.
-2. **Low-rank relation.** The difference between two layers is low rank, as in a shared base matrix plus per-layer LoRA deltas [7]. Independent trained layers have full-rank differences: on SmolLM2-135M, adjacent layers' weight matrices are 1.32 to 1.41 apart in relative Frobenius distance, close to the square root of two expected for unrelated matrices of equal norm (Section 7.3).
-3. **Storage-level reuse.** **[O]/[E]** A block that is looped is stored once. Huginn's checkpoint stores 8 layers; Ouro-1.4B stores 24 and runs them up to four times. Weight files alone therefore look like a shallow model, and only the config, the code, or a compute-versus-capacity mismatch reveals the looping. For the same reason the scorer treats weight-sharing signals as one-sided: their presence is strong evidence of recurrence, their absence only weak evidence against (Section 6.1).
+The scorer therefore treats weight sharing as one-sided: finding it is strong evidence, and not finding it is almost none. **[E]**
 
-#### 5.2.3 Representation similarity
+#### Representation similarity
 
-Layer-by-layer similarity matrices (cosine or linear CKA [39]) show block structure in most models; Gromov et al. and Lad et al. document how redundant many deeper layers are [47][48]. A repeated block can produce a periodic pattern in such matrices. The toolkit measures this as excess similarity at one lag over its neighbors; on SmolLM2-135M the excess is 0.002, effectively none. **[E]** This is a heuristic: weight reuse does not guarantee repeated representations, so treat it as supporting evidence only.
+Layer-by-layer similarity matrices (cosine or linear CKA [39]) show block structure in most models, and many deeper layers are redundant in fixed-depth ones [47][48]. A repeated block can add a periodic pattern, which the toolkit measures as excess similarity at one lag over its neighbors. On SmolLM2-135M the excess is 0.002, effectively none. Weight reuse does not guarantee repeated representations, so this is supporting evidence only. **[E]**
 
-#### 5.2.4 Iterate the core and watch it converge
+#### Iterate the core and watch it settle
 
-The most informative activation test runs the suspected core block repeatedly and records the state after each iteration.
+The most informative activation test runs the suspected core repeatedly and records the state after each pass. A fixed-depth stack has no reason to converge (Figure 4). A looped one often does, but not always. In an inspection of eight looped models, 98 to 100% of tokens settled in the re-read loops (Huginn, Rec-OLMo, Parcae). Among carry loops only LoopUS and the larger Ouro settled; in the smaller Ouro the last steps were still about half as long as the first [82]. **[O]** Settling is good evidence of a loop, and its absence does not clear a carry loop. **[E]**
 
-- Huginn's authors report that many tokens' states converge to a fixed point, some fall into orbits on harder problems, and some drift steadily in one direction ("sliders"), possibly acting as counters [4] [O].
-- A fixed-depth model has no reason to converge across layers: on SmolLM2-135M the ratio of successive relative state changes over the last half of the stack is 1.12, not contracting (Section 7.3).
-- Logit-lens decoding [37] of each iteration gives a per-token *settling step*, the iteration after which the decoded distribution stops changing. Huginn uses exactly this quantity (KL below 5x10^-4) as its exit rule [4]. Wide variation in settling steps across tokens, correlated with difficulty, is direct evidence of adaptive depth.
+| Step | SmolLM2-135M, fixed depth, measured | Contracting core, synthetic (ratio 0.72 per pass) |
+|---|---|---|
+| 1 | 0.659 | 0.6 |
+| 5 | 0.230 | 0.16 |
+| 10 | 0.209 | 0.031 |
+| 15 | 0.302 | 0.006 |
+| 20 | 0.389 | 0.0012 |
+| 25 | 0.159 | 0.00023 |
+| 29 | 1.016 | 6.1e-05 |
 
-> [!CAUTION]
-> **Repeating a fixed model's layer is a weak control.** Fixed-depth models tolerate deleting, swapping, and sometimes duplicating middle layers [47][48]. A layer that survives being repeated is not evidence of recurrent training. The contrast that matters is *convergence* under iteration, not mere robustness.
+**Figure 4.** A settling loop shrinks its changes at every pass; a fixed stack does not. The measured curve is the toolkit's run on SmolLM2-135M (48 tokens). The synthetic curve illustrates the geometric decay that Geiping et al. report for many Huginn tokens [4]. Values are the median relative state change at selected layers or passes; the PDF charts all 29.
 
-### 5.3 Gray Box: Log-Probabilities
+The toolkit reports a tail contraction ratio of 1.12 for SmolLM2-135M, where values below 1 mean settling. That number is inflated by its last step, because the final hidden state that Hugging Face returns comes after the output normalization; without that step the ratio is about 1.04. Neither value suggests settling, but near the threshold the choice would matter. The ratio is also a geometric mean of successive changes, so it depends only on the first and last change in the tail; look at the whole curve before trusting it. **[E]**
 
-- **Width.** The final layer maps a d-dimensional state to the vocabulary, so logit vectors from many prompts span at most d dimensions. Carlini et al. used this to confirm hidden sizes of 1024 and 2048 for OpenAI's Ada and Babbage models [30]; Finlayson et al. estimated gpt-3.5-turbo's embedding size at about 4096 and showed the same "model image" can detect model updates and identify the source model [31] [O]. Width alone says nothing about looping.
-- **Compute-to-capacity ratio [S].** Combine an estimate of compute per token (from decode latency on known hardware, or a published figure) with an estimate of stored capacity (from width, a published size, or memorization probes). Looping pushes compute above what the stored parameters would cost once; mixture-of-experts pushes it below. Ouro's authors report that looped and non-looped models store knowledge similarly, so the advantage comes from knowledge manipulation rather than capacity [5], which is what makes capacity a usable denominator in principle. Every input has wide error bars; the toolkit caps this signal low.
-- **Use limits.** Section 9 restricts this to vectors you are entitled to collect, at the rate limits you are given, and to estimating one shape parameter, never weights.
+Decoding each pass with the logit lens [37] gives a settling step per token, the pass after which the predicted distribution stops changing. Huginn uses this quantity as its exit rule [4]. Repeating one layer of a fixed-depth model is not a useful control: such models tolerate deleting and swapping middle layers [47][48], so surviving repetition shows robustness, not recurrent training.
 
-### 5.4 Black Box: API Access
+### 5.2 Gray Box: Log-Probabilities
 
-#### 5.4.1 Timing
+The final layer maps a *d*-dimensional state to the vocabulary, so logit vectors from many prompts span at most *d* dimensions. Carlini et al. used this to confirm hidden sizes of 1024 and 2048 for two OpenAI models [30]; Finlayson et al. estimated about 4096 for gpt-3.5-turbo and showed that the same measurement can detect model updates [31]. **[O]** Width alone says nothing about looping.
 
-**Hypothesis.** With adaptive per-token depth, items needing more serial steps should get more iterations, so the time to first token (TTFT) and the inter-token latency (ITL) should rise with serial depth even when prompt and output lengths are identical. With a fixed-depth dense model they should not [E].
+It becomes useful in a ratio of compute per token (from decode latency on known hardware, or a published figure) to stored capacity (from width, a published size, or memorization probes). Looping raises the ratio and mixture-of-experts lowers it. Ouro's authors report that looped and non-looped models store knowledge similarly [5], and recall in the varloop model did not move with pass count [78], so recall is a usable proxy for capacity. **[S]** Every input has wide error bars, so the scorer caps this signal at 2. In the toolkit both gray-box estimates are Python functions without a command of their own.
 
-**Design controls.**
+### 5.3 Black Box: Timing
 
-- **Constant length.** The toolkit's task generators keep prompt length identical across depths within each family (fixed-width fields, identity operations written in the same form as real ones, fixed edge counts) and cap the output at a few tokens.
-- **Interleaving.** All conditions are shuffled into one seeded random order, so drift in server load spreads across depths.
-- **Log scale and pooling.** Regress log latency on depth (with prompt tokens as a covariate when they vary), trim the slowest 5% per family, and pool families by inverse variance. The result is a z-score.
-- **Exclusion of hidden tokens.** Requests whose usage reports reasoning tokens are dropped: hidden decoding is the most likely non-architectural cause of a latency slope. Where a provider does not report them, the toolkit also expresses the TTFT increase across the depth range in units of the median inter-token latency. Extra loop iterations on the first token cost a fraction of one decode step each, so an increase worth tens of tokens points to hidden decoding or routing, not looping [E].
+**The hypothesis is narrow.** If a model runs more iterations on items that need more serial steps, time to first token should rise with serial depth even when prompt and output length are identical. A fixed-depth dense model should show no such slope. Neither should a loop with a fixed count, which describes most released looped models, including the only declared commercial flagship. And open looped models that could adapt mostly do not spend visibly more iterations on harder problems [82]. **[E]** The premise may still hold for some production systems: Z.ai says it is working on giving harder tokens more iterations [80].
 
-**Confounders.**
+| Serial depth | Fixed depth, any knob setting (s) | Adaptive looped, knob low (s) | Adaptive looped, knob high (s) |
+|---|---|---|---|
+| 1 | 0.3108 | 0.3321 | 0.4264 |
+| 2 | 0.3088 | 0.3460 | 0.4363 |
+| 4 | 0.3096 | 0.3669 | 0.4672 |
+| 8 | 0.3092 | 0.4125 | 0.5156 |
+| 12 | 0.3092 | 0.4671 | 0.5571 |
+
+**Figure 5.** What a slope would look like if the hypothesis held. Output of the toolkit's simulator, not a real endpoint (seed 0; 72 requests per looped point, 216 per fixed point; half the interquartile range is about 0.012 to 0.017 s; values are median TTFT). A looped model with a fixed count would trace a flat line like the fixed-depth column.
+
+**Design controls.** The toolkit's task generators keep prompt length identical across depths within each family and cap the output at a few tokens. All conditions are shuffled into one seeded order, so drift in server load spreads across depths. The analysis regresses log latency on depth, with request order as a covariate for remaining drift and prompt tokens as another when they vary. It drops the slowest 5% of requests per family, measured against each depth's own median so that slow deep items are not trimmed for being deep, and pools families by inverse variance into a z-score. Requests whose usage reports hidden reasoning tokens are excluded from the timing and knob signals. The accuracy curves do not exclude them, so check usage fields before reading an accuracy curve as no-CoT performance.
+
+Where a provider does not report hidden tokens, the toolkit expresses the TTFT increase across the depth range in units of the median inter-token latency. An extra loop on the first token costs a fraction of one decode step, so an increase worth tens of tokens points to hidden decoding or routing. **[E]**
+
+**Table 7.** Timing confounders and what to do about them.
 
 | Confounder | Effect | Mitigation |
-|------------|--------|------------|
-| Batching and queueing | Large, variable delays unrelated to your request | Interleave; repeat; use medians; compare differences between consecutive tokens, which cancel shared delay [32] |
-| Speculative decoding, multi-token prediction | ITL depends on draft and target agreement; detectable by its own signature [32] | Use TTFT as the primary signal; keep outputs to one or two tokens |
-| Unreported hidden reasoning | TTFT rises with difficulty because the model decodes unseen tokens | Check usage fields; express the TTFT effect in inter-token latencies (above) |
-| Rate limiting and gateway buffering | Server-side pacing; tokens released in bursts | Stay well below the rate limit; if chunks arrive in bursts, rely on TTFT only |
-| Quantization or hardware change mid-study | Step change in latency | Interleave; fingerprint [35]; repeat on another day |
-| Early exit and Mixture-of-Depths | Content-dependent compute without iteration | Cannot be separated by timing alone; combine with other families |
-| Prefix caching | Repeated prefixes run faster [33] | Randomize content so no two prompts share long prefixes |
-| Routing to a different model | Latency changes with the route | Fingerprint responses [35]; check consistency |
-| Network jitter and connection setup | Noise; each new TLS connection adds round trips to TTFT | Repetition; differential timing; the same client and network for every condition |
+|---|---|---|
+| Batching and queueing | Large, variable delays unrelated to the request | Interleave and repeat; use medians; difference consecutive tokens to cancel shared delay [32] |
+| Speculative decoding, multi-token prediction | ITL depends on draft agreement and has its own signature [32] | Use TTFT; keep outputs to one or two tokens |
+| Unreported hidden reasoning | TTFT rises with difficulty as unseen tokens are decoded | Check usage; express the effect in inter-token latencies |
+| Rate limiting, gateway buffering | Server-side pacing; bursts of tokens | Stay well below the limit; if chunks arrive in bursts, use TTFT only |
+| Quantization or hardware change | Step change in latency | Interleave; fingerprint [35]; repeat on another day |
+| Early exit, Mixture-of-Depths | Content-dependent compute without loops | Not separable by timing; combine with other families |
+| Prefix caching | Repeated prefixes run faster [33] | Randomize content so prompts share no long prefix |
+| Routing to another model | Latency changes with the route | Fingerprint responses [35]; check consistency |
+| Network jitter, new connections | Noise; each TLS handshake adds round trips to TTFT | Same client and network throughout; repeat |
 
-**Strength [E].** A large pooled slope that survives all controls is moderate evidence of content-dependent compute, of which adaptive looping is one source. A null result is weak evidence against looping: a provider serving a **fixed** loop count produces no slope, and adaptive-depth inference is hard to batch. Schwethelm et al. (2026) describe the problem ("tokens with different numbers of loops cannot share a uniform forward pass") and propose continuous depth batching, which on Ouro realizes up to 99% of the estimated maximum available speedup; they also evaluate it on Huginn [42] [O]. Whether production servers do this is unknown. Self-speculative decoding designed for looped models [72][73] would add a second, convergence-dependent pattern to inter-token latency; it is a confounder for ITL and possibly a signature in its own right, untested either way.
+**Plan for a small effect.** Suppose log TTFT varies with a standard deviation of 0.2 between identical requests and the true increase across the depth range is 10%. Detecting it at z = 3 takes about 80 requests at each of the shallowest and deepest depths, per task family (Figure 6). The toolkit's example plan sends 6 per depth. A null from a plan that size says almost nothing, and a positive one needs replication. **[E]**
 
-**Power [E].** The predicted effect is small. Extra iterations on the answer token cost a fraction of a decode step each, and it is an untested assumption **[S]** that the answer token's iteration count scales with an item's nominal depth at all. For scale: if log TTFT varies with a standard deviation of 0.2 between identical requests and the true increase across the depth range is 10%, detecting it at z = 3 takes about 70 requests at each of the shallowest and deepest depths, per family. The example plan sends 6 per depth. A null from a plan of that size says almost nothing; plan sizes should come from the jitter measured on the reference models.
+| True TTFT increase | Latency noise 0.1 (log s.d.) | Noise 0.2 | Noise 0.4 |
+|---|---|---|---|
+| 5% | 76 | 303 | 1,210 |
+| 10% | 20 | 80 | 318 |
+| 20% | 6 | 22 | 87 |
+| 30% | 3 | 11 | 42 |
 
-Published timing attacks show that per-token timing through ordinary streaming APIs is informative: Majidi et al. (2026) detect speculative decoding remotely, estimate draft-model context length, and rank candidate layer counts, hidden sizes, head counts, and MLP sizes for decoder-only models from a timing model of NVIDIA GPUs [32]. Their timing model assumes a fixed layer count and does not address looped or MoE models; extending it is an open problem [O]/[E].
+**Figure 6.** Most plausible effects need far more requests than a casual probe sends. Requests per task family at each extreme depth for a two-sample test at z = 3, with independent log-normal noise. Take the noise level from your own reference runs.
 
-#### 5.4.2 Serial-depth behavior
+**How to read the result.** A large pooled slope that survives every control and replicates is weak to moderate evidence of content-dependent compute, of which adaptive looping is one source. A null is close to no evidence. Adaptive depth is also hard to serve, because "tokens with different numbers of loops cannot share a uniform forward pass"; continuous depth batching recovers up to 99% of the estimated available speedup on Ouro [42], but whether production servers use it is unknown. Self-speculation built for looped models [72][73] would put a convergence-dependent pattern into inter-token latency, which is untested as either confounder or signature. **[E]**
 
-The toolkit's suite uses four families in which depth varies while prompt length stays fixed:
+Timing does leak architecture in other respects. Majidi et al. detect speculative decoding remotely and rank candidate layer counts, hidden sizes, and head counts from a model of GPU timing [32]. Their model assumes a fixed layer count and does not cover looped or mixture-of-experts models. **[O]**
+
+### 5.4 Black Box: Serial-Depth Behavior
+
+The toolkit asks four kinds of question in which depth varies while prompt length stays fixed, and accepts only a final answer.
+
+**Table 8.** Serial-depth task families.
 
 | Task | Depth parameter | Why it probes serial computation |
-|------|-----------------|----------------------------------|
-| Pointer chasing | Number of hops through a random single-cycle mapping | k-hop composition; no shortcut through short cycles |
-| Permutation tracking | Number of real swaps among a fixed number of operations | Word problem over S5, the canonical state-tracking task [25] |
-| Prefix parity | Length of the prefix whose parity is asked | Parity is outside fixed-depth attention's reach in general [26] |
-| Graph reachability | Shortest-path length | Connectivity requires depth growing with path length [24] |
+|---|---|---|
+| Pointer chasing | Hops along a random 26-letter cycle | Composition of *k* lookups. Beyond 13 hops the backward route is shorter, so keep depth at 13 or below |
+| Permutation tracking | Real swaps among 24 operations on 5 items | Word problem over S5, the standard state-tracking task [25] |
+| Prefix parity | Length of the prefix whose parity is asked | Out of reach of fixed-depth attention in general [26] |
+| Graph reachability | Shortest-path length | Connectivity needs depth that grows with path length [24] |
 
-Each item demands the final answer only. The signals are the chance-corrected accuracy curve against depth and a *retention* ratio (deepest third over shallowest third). **[E]** These measure single-pass serial capability, which is safety-relevant whatever the architecture: it is the quantity that bounds how much reasoning can escape the chain of thought, and it is what UK AISI's no-CoT time horizon measures at a larger scale [50]. As an architecture discriminator they are weak, because scale and training also raise the curve. The depth parameter is a nominal step count: all four problems have parallel solutions in about log2(d) stages (tree reduction for parity and swaps, pointer doubling, repeated squaring for reachability), the mechanism behind [24], and MBaert's results on Astra show that apparently serial tasks can have further shortcuts [76]. A curve therefore says how a model compares with references on the same items, not how many sequential steps it took.
+The signals are chance-corrected accuracy at each depth and a retention ratio, the deepest third over the shallowest third. They measure single-pass serial capability, which bounds how much reasoning can escape the chain of thought whatever the architecture. Think Fast [92], Nanda's index [70], and UK AISI's time horizon [50] measure the same capability at larger scale. As an architecture test they are weak, because scale and training raise the curve too. **[E]**
 
-Two contrasts make behavior more diagnostic:
+Two cautions apply to the depth axis. It is a nominal step count: all four problems have parallel solutions in about log2(d) stages, the mechanism behind [24], and Astra's results show that apparently serial tasks can have further shortcuts [76]. And the default grid of 1, 2, 4, 8, and 12 may be too coarse for small models. In Figure 2 a 26B-scale model was near chance by six hops at five passes, so a grid of 1 to 6 would separate loop counts that the default grid would mostly miss. **[E]**
 
-- **Depth extrapolation shape.** Looped models trained to a fixed number of steps degrade sharply past it (Ouro) [5], while those trained with sampled counts improve with more steps up to saturation (Huginn) [4]. If an API offers a depth or budget control, the shape of accuracy against that setting is informative.
-- **Manipulation versus storage.** Looping helps reasoning far more than memorization [19][5]. A model whose serial-depth accuracy is high *relative to* its factual recall, compared with fixed-depth models of similar recall, is more likely to be reusing computation. **[S]** This contrast is untested as a classifier. Nanda's index shows Astra with exactly this profile [70]; that is one informal observation on one model of unknown architecture, not a validation.
+Two contrasts make behavior more diagnostic. *Depth extrapolation*: where a budget control exists, the shape of accuracy against it is informative, since Ouro degrades past its trained count [5] while Huginn [4] and the varloop model [78] level off. *Manipulation against storage*: a model whose serial accuracy is high relative to its factual recall is more likely to be reusing computation [5][19]. The varloop sweep supports this contrast within one model [78]. **[O]** Astra shows the same profile [70], but no one has tested it as a classifier across models, where differences in training data also move recall. **[S]**
 
-#### 5.4.3 Compute knobs
+### 5.5 Black Box: Compute Knobs
 
-Some APIs expose effort or budget parameters. If raising one increases latency and accuracy **while visible and billed output tokens stay the same**, extra computation is happening per token or before the first token. **[E]** The usual explanation today is hidden reasoning tokens, which usage fields often report; the toolkit excludes any request whose usage shows them. What remains after that exclusion is moderate evidence of in-pass compute scaling.
+Some APIs expose an effort or budget setting. If raising it increases latency and accuracy while visible and billed output tokens stay the same, extra computation is happening inside the pass or before the first token. The usual explanation is hidden reasoning tokens, and the toolkit excludes any request whose usage reports them. What remains is moderate evidence of in-pass compute scaling. **[E]** Dory shows that the idea is practical: its serving stack sets one to four loops through one configuration value, and its reported SWE-bench Verified score runs 50.3, 59.5, and 61.8 at one, two, and four loops [66]. **[O]**
 
 ---
 
 ## 6. Combining Signals into a Verdict
 
-> **In brief.** Treat each signal as a likelihood ratio between "recurrent" and "fixed", cap it, discount signals that share confounders, add a prior, and decide only when independent families agree.
+The scorer treats each signal as a likelihood ratio between "recurrent" and "fixed", caps it, discounts signals that share confounders, adds a prior, and decides only when independent families agree.
 
-### 6.1 Likelihood Ratios
+### 6.1 Likelihood Ratios and Families
 
-For each signal s with value x, define class-conditional densities p(x | R) and p(x | F), estimated from reference models (Section 7). Its contribution is the log-likelihood ratio LLR(x) = log p(x | R) - log p(x | F), clipped to a cap (about log 20, or 3, for most signals) so that no single measurement dominates.
+For a signal *s* with value *x*, reference models supply densities under each class, and the contribution is
 
-Two constraints keep Gaussian likelihoods honest. **Monotonicity:** when the two classes have different spreads, the raw LLR is quadratic and turns around in the tail of the narrower class, so a strongly *negative* latency slope would count as evidence for recurrence merely because the recurrent class is wider. Each signal therefore has a direction, and values beyond the turning point are scored as if they sat at it. **One-sided signals:** evidence that can confirm recurrence but not rule it out (weight sharing, Section 5.2.2) carries a floor of -0.5 on its LLR.
+$$
+\mathrm{LLR}(x) = \log \frac{p(x \mid R)}{p(x \mid F)}
+$$
 
-### 6.2 Families and Correlation
+clipped to a cap so that no single measurement dominates. The cap is 3 for most signals (about log 20), 5 for weight signals, 2 for the compute-to-capacity ratio, and 1.5 for behavioral and knob-accuracy signals. Two constraints keep Gaussian likelihoods honest. When the classes have different spreads the raw ratio turns around in the tail, so that a strongly negative slope would count as evidence for looping; each signal therefore has a direction, and values past the turning point are scored as if they sat on it. Signals that can confirm looping but not rule it out, such as weight sharing, have a floor of -0.5.
 
-Signals in the same family share confounders, so adding their LLRs would double count. Within a family of n signals with mean contribution m, the family LLR is m x n_eff with n_eff = n / (1 + (n - 1) rho), rho = 0.5 by default, then clipped to a family cap. Families (white-box config, white-box weights, white-box dynamics, gray box, timing, behavioral, compute knob) are treated as independent. The posterior log-odds are the prior log-odds plus the sum of family LLRs.
+Signals in one family share confounders, so adding them would double count. For *n* signals with mean contribution *m*, the family contributes
 
-**[E]** The discount is a heuristic, not the exact joint likelihood. n_eff is the effective sample size of an average of equicorrelated measurements; for jointly Gaussian signals the exact combination would use their covariance, which should be estimated from reference models once there are enough of them rather than fixed at rho = 0.5. Independence between families is also an approximation: the knob latency ratio shares server-load and hidden-token confounders with the timing family, which is one reason both carry low caps.
+$$
+\Lambda_f = m \, \frac{n}{1 + (n-1)\rho}, \qquad \rho = 0.5
+$$
 
-### 6.3 Decision Rule and Priors
+clipped again (config 7, weights 5, dynamics 3, timing 3, and 2 each for gray box, behavioral, and knob). Posterior log-odds are prior log-odds plus the sum over families. This is a heuristic. The exact combination would use the signals' covariance, estimated from reference models once there are enough of them, and independence between families is only approximate: knob latency shares server load and hidden tokens with timing. **[E]**
 
-| Condition | Verdict |
-|-----------|---------|
-| Posterior at least 0.9, and either at least two families support it with LLR of at least 0.5 or a white-box config or weights family supports it with LLR of at least 3 | **Recurrent** |
-| Posterior at most 0.1 and the same agreement condition | **Fixed** |
-| Anything else | **Inconclusive** |
+### 6.2 Decision Rule and Priors
 
-Config evidence is asymmetric: a declared recurrence contributes +6, a standard fixed-depth architecture class -1.5, and unrecognized custom code 0. Absence of evidence therefore never decides alone: neither a standard config class nor unshared weights reaches the white-box threshold of 3.
+**Table 9.** Decision rule at the default settings.
 
-**Priors.** Set the prior from what is known about the developer and model family: public statements, papers, model cards, and family fingerprints [35][36]. Report the verdict at more than one prior. A verdict that flips between priors of 0.2 and 0.8 is driven by the prior, not the evidence.
+| Verdict | Condition |
+|---|---|
+| Recurrent | Posterior at least 0.9, supported either by two or more families with a contribution of at least 0.5 each, or by a white-box config or weights family with at least 3 |
+| Fixed | Posterior at most 0.1, with the same agreement condition in the other direction |
+| Inconclusive | Anything else |
 
-```mermaid
-flowchart LR
-    S["Signals"] --> L["Per-signal LLR<br/>(clipped)"] --> F["Family LLR<br/>(discounted, clipped)"] --> P["Prior + sum<br/>= posterior"] --> D{"Threshold met and<br/>2 families agree?"}
-    D -- "yes" --> V1["Recurrent or fixed"]
-    D -- "no" --> V2["Inconclusive"]
-    classDef a fill:#EEF0FA,stroke:#1A237E,color:#1C2233
-    classDef b fill:#FFF0CC,stroke:#C77700,color:#1C2233
-    class S,L,F,P a
-    class D,V1,V2 b
-```
+Config evidence is asymmetric. A declared loop contributes +6, a standard fixed-depth class -1.5, and unrecognized custom code 0, so absence never decides alone. Set the prior from public statements, papers, model cards, and family fingerprints, and report the verdict at several priors. A verdict that flips between 0.2 and 0.8 is driven by the prior.
 
-**Scoring pipeline** (Markdown only; the PDF charts the worked example's family contributions instead, Figure 9). *A verdict is decided only when the posterior passes the threshold and independent families agree (or a white-box family observes looping directly); everything else is inconclusive.*
+### 6.3 Worked Example (Synthetic)
 
-### 6.4 Worked Example (Synthetic)
+The simulator plays one fixed-depth and one adaptive looped endpoint, and the config is treated as unrecognized custom code. Table 10 shows the result with likelihoods fitted to a simulated reference fleet and with the built-in defaults.
 
-The toolkit's simulator plays a fixed-depth model and an adaptive recurrent one (synthetic profiles, not real systems). With likelihoods fitted to a simulated reference fleet and an uninformative config signal (custom code), the recurrent endpoint scores timing +3.0, compute knob +2.0, behavioral -0.06, for a posterior of 0.993: **recurrent**. The fixed endpoint scores timing -3.0 and knob -1.98, posterior 0.007: **fixed**. With the *uncalibrated* default likelihoods, the same recurrent endpoint scores 0.912, only just past the threshold and with the behavioral family (-1.42) pointing the other way, and the fixed endpoint 0.005. The defaults are engineering priors; margins that thin are a reason to fit the likelihoods before trusting any verdict. Both decisions rest on the timing and knob families, which share confounders (Section 6.2); the scorer notes this, and with `--strict-independence`, which counts them once, both endpoints are **inconclusive** at the same posteriors. On a real endpoint, read a verdict supported only by latency families as one line of evidence, not two.
+**Table 10.** Family contributions and verdicts for two simulated endpoints, at a prior of 0.5.
 
+| Endpoint, likelihoods | Timing | Knob | Behavioral | Posterior | Verdict |
+|---|---|---|---|---|---|
+| Looped, fitted | +3.0 | +2.0 | -0.06 | 0.993 | Recurrent |
+| Looped, defaults | +3.0 | +0.75 | -1.42 | 0.912 | Recurrent, barely |
+| Fixed, fitted | -3.0 | -1.98 | -0.03 | 0.007 | Fixed |
+| Fixed, defaults | -2.03 | -2.0 | -1.35 | 0.005 | Fixed |
+| Either, fitted, strict independence | as above, latency counted once |  |  | 0.993 or 0.007 | Inconclusive |
+
+Both fitted decisions rest on timing and the knob, two latency families that share confounders. With `--strict-independence`, which counts them once, both endpoints are inconclusive. Use that flag on any real endpoint, and treat a verdict supported only by latency as one line of evidence rather than two. The evidence in [Section 5.3](#53-black-box-timing) strengthens that advice, because the simulator assumes the difficulty-dependent halting that open looped models mostly lack. **[E]**
 
 ---
 
+**Part III: Validation and Practice.** *Benchmarking on known models, the toolkit, limits on use, and recommendations*
+
 ## 7. Validation on Known Models
 
-> **In brief.** Before measuring an undisclosed model, measure models whose architecture is documented, with the same plan and serving setup, and report the classifier's coverage and errors under leave-one-out.
+Before measuring an undisclosed model, measure documented ones with the same plan and serving setup, and report how often the classifier decides and how often it is wrong.
 
 ### 7.1 Reference Sets
 
-| Group | Candidates (open weights) |
-|-------|---------------------------|
-| Looped, sampled count | Huginn-0125 [4] |
-| Looped, fixed count with exit gate | Ouro-1.4B, Ouro-2.6B and Thinking variants [5] |
-| Looped, fixed count | Nanbeige4.2-3B [59]; Nemotron Labs Dory 1.0 4B at a set loop count [66] |
-| Retrofitted recurrence | Released retrofitting checkpoints [8] |
-| Token-level recursion | Mixture-of-Recursions checkpoints, where released [6] |
-| Fixed depth, similar size | Qwen2.5 0.5B to 3B, SmolLM2, OLMo-2, Llama 3.2 |
-| Confounder controls | An MoE model (Qwen1.5-MoE-A2.7B); an early-exit model (LayerSkip checkpoints [16]); a speculative-decoding server configuration |
+**Table 11.** Reference models for a first real benchmark, in order of value.
 
-Serve all of them with the same inference server, hardware, batching settings, and sampling parameters. A difference in serving stack can produce a timing difference larger than the architectural one.
+| Group | Candidates |
+|---|---|
+| Same weights, adjustable loop count | TML-d24-varloop-research (1 to 5 passes, usable to 10) [79]; Dory (1 to 4) [66]; Huginn-0125 [4]; Ouro at a set step count [5] |
+| Fixed loop count | Nanbeige4.2-3B [59]; Inkling 2 Mini [78]; IQuest-Coder-V1 Loop [89] |
+| Adaptive exit enabled | Huginn with its KL exit [4]; Ouro with its gate [5]; Mixture-of-Recursions checkpoints, where released [6] |
+| Retrofitted loops with their base models | Released retrofitting checkpoints [8]; LoopUS [91] |
+| Fixed depth, similar size | Qwen2.5 0.5B to 3B, SmolLM2, OLMo-2, Llama 3.2 |
+| Confounder controls | A mixture-of-experts model (Qwen1.5-MoE-A2.7B); an early-exit model (LayerSkip [16]); a server running speculative decoding |
+
+The first group has grown since version 1.0, and it should set the design. Comparing different models confounds looping with size, data, and training. Comparing one model with itself at different loop counts removes all three, so it should come first: a signal that cannot separate one pass from three in the same weights will not identify an unknown model. **[E]**
+
+GLM-5.4 is a tempting commercial reference, because its loop is declared and its predecessor GLM-5.3 is not described as looped. It is an imperfect one. The two differ in training as well as looping, and GLM-5.4's API offers no setting without thinking [80], so no-CoT probes and hidden-token exclusion do not apply cleanly. **[E]**
 
 ### 7.2 Protocol
 
-1. Run the identical probe plan against every reference and the target.
+1. Run the identical probe plan against every reference and the target, on the same inference server, hardware, batching, and sampling settings where you control them. A different serving stack can shift timing by more than the architecture does.
 2. Label references from their documentation only.
-3. Leave each reference out in turn, fit likelihoods to the rest, and score it.
-4. Report coverage (fraction decided), accuracy among decided verdicts, the number of wrong decided verdicts, Brier score, and log loss.
-5. Repeat at more than one load level (quiet and busy hours), because batching changes timing.
-6. Only then score the target, with the fitted likelihoods and several priors.
+3. Start with within-model loop sweeps. Drop any signal that does not respond to loop count.
+4. Leave each reference out in turn, fit likelihoods to the rest, and score it. Hold out every loop setting of a model together, or the classifier will be tested on weights it has seen; `validate` leaves out one reference at a time, so group them yourself.
+5. Report coverage (the share decided), wrong decisions, Brier score, and log loss.
+6. Repeat at a second load level and on a second day. Treat an effect that does not replicate as noise.
+7. Only then score the target, with fitted likelihoods and several priors.
 
 ### 7.3 Results So Far
 
+**Table 12.** What has been checked, and what the checks found.
+
 | Check | Data | Result |
-|-------|------|--------|
-| Config inspection | 8 published configs | All correct: Huginn-0125, Ouro-1.4B, Ouro-2.6B-Thinking, ALBERT-base-v2 recurrent or weight-shared; Qwen2.5-0.5B, SmolLM2-135M, OLMo-2-1B standard; Qwen1.5-MoE-A2.7B standard with an MoE note |
-| Weight sharing, real fixed model | SmolLM2-135M (30 layers) | 30 distinct layers, no exact or low-rank pairs, adjacent distance 1.32 to 1.41 (no false positive) |
-| Dynamics, real fixed model | SmolLM2-135M, 48 tokens | Tail contraction 1.12 (not converging), periodicity excess 0.002 |
-| Scoring, synthetic fleet | 6 fixed and 6 recurrent simulated endpoints | Leave-one-out coverage 0.58, 0 wrong decided verdicts, Brier 0.016; of the 5 undecided, 4 were recurrent and 1 fixed. With strict independence, coverage 0 |
-| Black-box probes, real APIs | none yet | **Not yet run** |
+|---|---|---|
+| Config inspection, original set | 8 published configs | All correct. Huginn-0125, Ouro-1.4B, Ouro-2.6B-Thinking, and ALBERT-base-v2 recurrent or weight-shared; Qwen2.5-0.5B, SmolLM2-135M, OLMo-2-1B, and Qwen1.5-MoE-A2.7B standard |
+| Config inspection, later releases | 5 looped configs | Nanbeige4.2-3B, Dory, and IQuest Loop flagged as looped, with wrong applied depth for the last two. Inkling 2 Mini and the varloop model returned "unknown": the tool misses their nested loop settings |
+| Weight sharing, fixed model | SmolLM2-135M | 30 distinct layers, no exact or low-rank pairs, adjacent distance 1.32 to 1.41 |
+| Weight sharing, looped model | None | Not yet run |
+| Dynamics, fixed model | SmolLM2-135M, 48 tokens | Tail contraction 1.12 (about 1.04 without the normalized last step), periodicity excess 0.002 |
+| Scoring, synthetic fleet | 6 fixed and 6 looped simulated endpoints | Leave-one-out coverage 0.58 with no wrong decisions, Brier 0.016. Of 5 undecided, 4 were looped. With strict independence, coverage is 0 |
+| Black-box probes, real endpoints | None | Not yet run |
 
 > [!WARNING]
-> **What has not been done.** No black-box measurement of any real endpoint has been made for this guide, and the white-box checks have not yet been run on a real looped model's weights or per-iteration activations. The simulated fleet tests the pipeline, not the world. The first real benchmark should be the reference set in Section 7.1.
+> **The black-box classifier has no measured error rate.** The synthetic fleet tests the pipeline, not the world. The probes have not been run against a real endpoint, and no weights or per-iteration activations from a real looped model have been analyzed with the toolkit. Until the first group in Table 11 has been measured, a decided black-box verdict from this toolkit should not be published.
 
 ### 7.4 Adversarial Robustness
 
-A provider that does not want its architecture inferred can pad latency to a constant per token or buffer tokens and release them at fixed intervals, both of which Majidi et al. discuss as defenses at a cost in latency [32]. Either would remove the timing family. Behavioral and compute-knob signals would remain, but they are the weaker ones. **[E]** External detection is therefore a complement to disclosure, not a substitute for it.
+A provider that does not want its architecture inferred can pad latency to a constant per token or release tokens at fixed intervals; Majidi et al. discuss both defenses and their latency cost [32]. Either removes the timing family and leaves only the weaker behavioral and knob signals. Outside detection complements disclosure and cannot replace it. **[E]**
 
 ---
 
 ## 8. The Toolkit
 
-> **In brief.** One command per measurement, all printing JSON signal files that `score` combines. The [package README](../../packages/recurrent_depth/README.md#quickstart) has a quickstart that runs end to end, from a local checkpoint and a simulated endpoint to a validated, scored verdict.
+The companion package `packages/recurrent_depth` implements the measurements and scoring above. It depends only on numpy, plus torch and transformers for `capture-hidden`, runs in the repository's `python-ci` container, and never downloads a model. Every command prints or writes JSON that `score` can combine.
 
-The companion package [`packages/recurrent_depth/`](../../packages/recurrent_depth/) implements the measurements and scoring above. It depends only on numpy (torch and transformers are needed only for `capture-hidden`), runs in the repository's `python-ci` container, and its tests run without network or GPU. Nothing in it downloads a model.
+**Table 13.** Toolkit commands.
 
 | Command | Section | What it does |
-|---------|---------|--------------|
-| `inspect-config` | 5.2.1 | Classifies a `config.json`; reports declared loops, exit settings, MoE fields, stored versus logical depth |
-| `inspect-weights` | 5.2.2 | Memory-maps safetensors (including sharded, BF16, and FP8), finds exact and low-rank layer sharing and missing layer indices, compares declared and stored depth |
-| `capture-hidden` | 5.2.4 | Records per-layer hidden states and the unembedding from a local Hugging Face checkpoint (safetensors weights only); a looped model's per-iteration states may need hooks in its own code |
-| `analyze-hidden` | 5.2.3-5.2.4 | Contraction, similarity periodicity, and logit-lens settling steps from a recorded trajectory |
-| `probe` | 5.4 | Runs a seeded, interleaved serial-depth plan against an OpenAI-compatible endpoint with a hard request budget (retries included), rate limit, backoff, a terms acknowledgement, and no redirects (so a key is never forwarded); refuses plans that name a non-API-key variable or override the fields the measurement controls, and caps response size and time |
-| `features` | 5.4 | Computes timing slopes, serial retention, and knob effects; drops requests with hidden reasoning tokens and reports the TTFT effect in inter-token latencies |
-| `score` | 6 | Combines signal files into a verdict with per-family contributions and notes; `--strict-independence` counts the timing and knob families once |
-| `fit`, `validate` | 7 | Fits likelihoods to labeled references; leave-one-out benchmark |
-| `simulate`, `simulate-fleet` | 6.4 | Synthetic endpoints for offline testing |
+|---|---|---|
+| `inspect-config` | [5.1](#51-white-box-open-weights) | Classifies a `config.json`; reports declared loops, exit settings, mixture-of-experts fields, and stored against applied depth. Confirm the depth by hand |
+| `inspect-weights` | [5.1](#51-white-box-open-weights) | Memory-maps safetensors, finds exact and low-rank layer sharing and missing indices, and compares declared with stored depth |
+| `capture-hidden` | [5.1](#51-white-box-open-weights) | Records per-layer states and the unembedding from a local checkpoint (first 256 tokens by default). Per-iteration states may need hooks in the model's own code |
+| `analyze-hidden` | [5.1](#51-white-box-open-weights) | Contraction, similarity periodicity, and logit-lens settling steps (KL threshold 5x10^-4) |
+| `probe` | [5.3](#53-black-box-timing) | Runs a seeded, interleaved plan against an OpenAI-compatible endpoint under a hard request budget (default 500, retries included), rate limit, and terms acknowledgement. Refuses redirects, so a key is never forwarded |
+| `features` | [5.3](#53-black-box-timing), [5.4](#54-black-box-serial-depth-behavior) | Computes timing slopes, retention, and knob effects from probe records |
+| `score` | [6](#6-combining-signals-into-a-verdict) | Combines signal files into a verdict with family contributions and notes. Defaults: prior 0.5, threshold 0.9, two families |
+| `fit`, `validate` | [7](#7-validation-on-known-models) | Fits likelihoods to labeled references; runs the leave-one-out benchmark |
+| `simulate`, `simulate-fleet` | [6.3](#63-worked-example-synthetic) | Synthetic endpoints for offline testing |
 
-**A first run.** The sequence below is the README quickstart with file paths shortened. Step 4 reproduces the worked example of Section 6.4 (posterior 0.993, **recurrent**); step 3 reproduces the synthetic-fleet row of Section 7.3. For a real endpoint, replace `simulate` with `probe plan.json --out records.jsonl` after setting `acknowledge_terms` truthfully, and measure the reference models with the same plan first.
+**A first run.** Step 3 below reproduces the synthetic-fleet row of Table 12, and step 4 the first row of Table 10. For a real endpoint, replace `simulate` with `probe plan.json --out records.jsonl` after setting `acknowledge_terms` truthfully, and measure the references with the same plan first.
 
 ```bash
 rd() { docker compose --profile ci run --rm -T \
@@ -611,7 +561,7 @@ rd inspect-weights $M --config $M/config.json > weights.json
 rd capture-hidden  $M --text "..." --out states.npy --unembed-out unembed.npy
 rd analyze-hidden  states.npy --unembed unembed.npy > dynamics.json
 
-# 2. Black box: a simulated adaptive recurrent endpoint
+# 2. Black box: a simulated adaptive looped endpoint
 rd simulate --kind recurrent --knob --out rec.jsonl
 rd features rec.jsonl --knob-order low,medium,high > rec_signals.json
 
@@ -625,22 +575,20 @@ echo '{"signals": {"config_recurrence": 0.5}}' > custom_code.json
 rd score rec_signals.json custom_code.json --models models.json
 ```
 
-On SmolLM2-135M, scoring `config.json` and `weights.json` from step 1 returns **inconclusive** (posterior 0.10), as intended: a standard config and unshared weights are absences, and absences never decide alone.
+On SmolLM2-135M, scoring `config.json` and `weights.json` from step 1 returns "inconclusive" at a posterior of 0.10, as intended: a standard config and unshared weights are both absences.
 
-**Treat inputs as untrusted.** A probe plan decides where requests go and which environment variable is sent as a key, so the harness accepts only `*API_KEY` names from a plan file and prints the destination before the first request; read any plan you did not write. Checkpoints are untrusted too: the reader refuses index files that point outside the checkpoint directory, and `--trust-remote-code` runs the checkpoint's own Python.
+**Treat inputs as untrusted.** A probe plan decides where requests go and which environment variable is sent as a key. The harness accepts only `*_API_KEY` names from a plan file and prints the destination before the first request, but read any plan you did not write. The weight reader refuses index files that point outside the checkpoint directory. `--trust-remote-code` runs the checkpoint's own Python, so use it only on code you have read.
 
 ---
 
 ## 9. Guardrails and Responsible Disclosure
 
-> **In brief.** Measure, do not extract. Stay inside the provider's terms and the law. Tell the provider before you tell the world.
-
-- **Terms and law.** Query only endpoints you are authorized to use, within their terms of service and rate limits. Take legal advice where terms are unclear; this guide is not legal advice.
-- **No extraction.** Do not attempt to recover weights, embedding matrices, or training data. Width estimation is limited to vectors you are entitled to collect, at your normal rate limits, and is reported as a single number.
-- **No access-control bypass.** Do not use multiple accounts to evade rate limits, spoof clients, or probe infrastructure other than the public API.
-- **No harm to other users.** Do not use techniques that infer other customers' prompts or traffic. Several published timing attacks do exactly that [33][34]; they are cited here as confounders, not methods.
-- **Disclose first.** Share findings that reveal a provider's undisclosed design with the provider before publishing, and give them time to respond, as Majidi et al. did by disclosing their speculative-decoding attack to the affected provider months before publication [32].
-- **Publish carefully.** Publish verdicts with their evidence, priors, coverage, and error rates. Never publish a verdict without its uncertainty, and never present a reported architecture as fact.
+- **Stay inside terms and law.** Query only endpoints you are authorized to use, within their terms and rate limits. Take legal advice where terms are unclear; this guide is not legal advice.
+- **Do not extract.** Do not attempt to recover weights, embedding matrices, or training data. Limit width estimation to vectors you are entitled to collect, at normal rate limits, and report a single number.
+- **Do not bypass access controls.** Do not evade rate limits with multiple accounts, spoof clients, or probe infrastructure other than the public API.
+- **Do not touch other users.** Some published timing attacks infer other customers' prompts or traffic [33][34]. They are cited here as confounders, not methods.
+- **Disclose to the provider first.** Share findings that reveal an undisclosed design before publishing and allow time to respond, as Majidi et al. did months ahead of publication [32].
+- **Publish the uncertainty with the verdict.** Give evidence, priors, coverage, and error rates, and never present a reported architecture as fact.
 
 ---
 
@@ -648,89 +596,74 @@ On SmolLM2-135M, scoring `config.json` and `weights.json` from step 1 returns **
 
 ### 10.1 For Evaluators
 
-1. Measure single-pass serial capability (no-CoT accuracy against controlled depth) for every frontier model you evaluate, whatever its architecture.
-2. Ask developers for architecture details under your access agreement before inferring them.
-3. When you infer, publish the method, the reference benchmark, and the inconclusive rate.
+Measure no-CoT accuracy against controlled depth on every frontier model, whatever its architecture, and report it separately from controllability, because the two can move in opposite directions ([Section 3.6](#36-case-study-astra-and-what-followed)). Ask developers for architecture details under your access agreement before inferring them. When you do infer, publish the method, the reference benchmark, and the inconclusive rate. **[E]**
 
 ### 10.2 For Developers
 
-1. Disclose loop counts, whether they are adaptive, and their range at inference, in model or system cards.
-2. Report chain-of-thought monitorability and no-CoT capability together, as the Astra card does [50], and say whether in-pass recurrence contributes. Without that statement, readers cannot tell an architecture-driven decline from a capability-driven one (Section 3.6).
-3. Offer per-iteration readouts (decoded intermediate states) to monitors and auditors, since looped models can produce them [5].
-4. Count training and inference compute directly, not from parameter counts.
+Four disclosures would make most outside detection unnecessary. **[E]**
+
+1. State loop counts, whether they are adaptive, and their range at inference, in the model or system card. Thinking Machines and Z.ai already state theirs [78][80].
+2. Report monitorability and no-CoT capability at more than one loop count, as the varloop release does, and train with reinforcement learning at each count tested. Without that comparison readers cannot separate an architectural cause from a capability one.
+3. Offer decoded intermediate states to monitors and auditors, with one lens per iteration where the design needs it [83].
+4. Count training and inference compute directly rather than from parameter counts.
 
 ### 10.3 For Policy Bodies
 
-1. Require disclosure of maximum serial depth per token (layers times loops) alongside parameter count for models above existing compute thresholds. Existing instruments come close without reaching it: the EU General-Purpose AI Code of Practice asks signatories to give the AI Office "a high-level description of the model's architecture" in a non-public Model Report [77], which need not state loop counts. **[E]** We found no enacted instrument that asks for loop counts or in-pass serial depth.
-2. Do not estimate compute from parameter counts for models that may reuse parameters.
-3. Treat external architecture inference as evidence that prompts questions, not as findings, unless it is benchmarked and decisive.
+Ask for maximum serial depth per token (layers applied, including loops) alongside parameter count for models above existing compute thresholds. The EU General-Purpose AI Code of Practice comes close: signatories give the AI Office "a high-level description of the model's architecture" in a non-public Model Report [77], which need not state loop counts. UK AISI now asks developers to weigh the effect of architecture choices on monitorability [93]. We found no enacted instrument that asks for loop counts. Do not estimate compute from parameter counts for models that may reuse parameters, and treat outside architecture inference as a reason to ask questions, not as a finding, unless it is benchmarked and decisive. **[E]**
 
-### 10.4 For Deployers: Architecture-Aware Model Selection
+### 10.4 For Deployers
 
-Organizations that run frontier models in agentic or tool-using settings inherit the developer's ability to verify alignment. When a developer reports that reasoning-based monitoring has become less reliable, or a model is credibly reported to move reasoning out of the trace, a written policy is better than case-by-case vendor decisions. One reasonable pattern, offered as an example rather than an endorsement of any vendor or model:
+An organization that runs frontier models with tools inherits the developer's ability to verify alignment. A written policy is better than case-by-case vendor decisions. One workable pattern has three parts. **[E]**
 
-1. **A criterion keyed to architecture and reported monitorability, not to a vendor.** Exclude from sensitive environments (production, and lower environments that share credentials, code, or network paths with it) any model whose developer documents it as relying substantially on in-pass recurrence, or reports that CoT-based monitoring is unreliable against it. The rule applies to every vendor equally, including incumbents.
-   *Tradeoff:* it depends on disclosures that may be absent; external detection (Sections 5 to 7) can raise questions but rarely settles them; it may exclude the most capable model.
-2. **An evaluation-only exception.** Excluded models may run in isolated environments with no organizational data, credentials, or network reach beyond the evaluation harness, with named approval and full logging.
-   *Tradeoff:* isolation costs effort, but it builds the comparative evidence the policy needs.
-3. **Revisit triggers**, each with an owner and a review date, or the policy goes stale. Reconsider when:
-   - the developer publishes per-release loop-count and monitorability metrics;
-   - third-party stealth and sabotage evaluations reach parity with those for conventional models;
-   - verification methods that do not depend on legible CoT are externally validated;
-   - the architecture becomes universal, so exclusion is no longer available and the policy must become a control-based posture.
+1. **A criterion keyed to reported monitorability and architecture, not to a vendor.** Keep out of sensitive environments any model whose developer reports that monitoring its reasoning is unreliable, or documents heavy reliance on looping without monitorability results. This depends on disclosures that may be absent and may exclude the most capable model.
+2. **An evaluation-only exception.** Excluded models may run in isolation, with no organizational data, credentials, or network reach beyond the harness, under named approval and full logging. Isolation costs effort but produces the comparative evidence the policy needs.
+3. **Revisit triggers with an owner and a date.** Reconsider when the developer publishes loop counts with monitorability metrics, when third-party sabotage evaluations reach parity with conventional models, when verification that does not rely on readable reasoning is externally validated, or when looping becomes universal and exclusion stops being an option.
 
-> [!TIP]
-> **Controls needed regardless of the model.** None of these depends on reading the model's reasoning, so they keep their value whatever the architecture:
->
-> - policy checks on outputs and tool calls before execution;
-> - least-privilege, per-task tool permissions without ambient credentials;
-> - sandboxed execution with egress control;
-> - behavioral evaluations on the organization's own workloads, including sabotage and impossible-task scenarios;
-> - a model abstraction layer, so that switching providers is a configuration change;
-> - tool-call and output logs kept independently of vendor retention.
+Version 1.0 keyed the first criterion to looping itself. The evidence in [Section 3.3](#33-does-looping-reduce-monitorability) does not support treating every looped model as less monitorable, so reported monitorability now comes first. Either criterion penalizes developers who measure and report most; a policy should count a developer's disclosure practice in its favor.
 
-**[E]** Two cautions. First, because behavioral metrics cannot separate architecture from capability (Section 3.6), a criterion keyed only to architecture can miss a model whose monitorability fell for other reasons; keying on reported monitorability as well closes that gap. Second, a criterion keyed on what developers report penalizes the developers who measure and report most. A policy should say so, and treat a developer's measurement and disclosure practice as evidence in its favor rather than against it.
+Some controls keep their value whatever the architecture, because none depends on reading the model's reasoning: policy checks on outputs and tool calls before execution, least-privilege permissions per task without ambient credentials, sandboxing with egress control, sabotage and impossible-task evaluations on the organization's own workloads, an abstraction layer that makes switching providers a configuration change, and tool-call logs kept independently of the vendor.
 
 ### 10.5 Open Research Problems
 
-- Extending per-token timing models [32] to looped and MoE architectures.
-- Testing whether intermediate loop readouts are faithful enough to monitor.
-- Measuring whether looped models vary hidden effort on evaluation-like inputs.
-- Validating the manipulation-versus-storage contrast as a black-box classifier.
-- Probe tasks with a provable minimum serial depth, so that the depth axis means what it says.
-- Measured latency jitter on real serving stacks, to size timing studies before they are run.
+- Run the within-model loop sweep of [Section 7](#7-validation-on-known-models) through the full black-box pipeline, and test the manipulation-against-storage contrast as a classifier across models.
+- Measure monitorability in models trained with reinforcement learning at several loop counts, at larger scale.
+- Establish whether any production system allocates iterations by difficulty, which timing probes assume.
+- Extend per-token timing models [32] to looped and mixture-of-experts architectures, and publish latency jitter from real serving stacks so that studies can be sized.
+- Test whether decoded loop states are faithful enough to monitor, and whether looped models vary hidden effort on inputs that look like evaluations.
+- Design probe tasks with a provable minimum serial depth, so that the depth axis means what it says.
 
 ---
 
 ## 11. Checklists
 
-### Before Probing an Endpoint
+**Before probing an endpoint**
 
-- [ ] Authorized to use the endpoint; plan within terms of service and rate limits
-- [ ] Request budget and rate limit set; `acknowledge_terms` set truthfully
-- [ ] Reference models chosen and served on the same stack
-- [ ] Classifier benchmarked leave-one-out on the references
-- [ ] Priors chosen and written down before seeing target results
+- [ ] Use of the endpoint is authorized, and the plan fits its terms and rate limits
+- [ ] Budget and rate limit are set, and `acknowledge_terms` is truthful
+- [ ] Requests per depth come from measured jitter and a stated effect size (Figure 6)
+- [ ] The classifier has been benchmarked leave-one-out on references served the same way
+- [ ] Priors are written down before any target result is seen
 
-### Per Measurement Run
+**For each measurement run**
 
-- [ ] Prompt length constant across depths within each family
-- [ ] Output capped and constant; temperature 0
-- [ ] Conditions interleaved in a seeded random order
-- [ ] Requests with hidden reasoning tokens excluded
-- [ ] Run repeated at a second load level
+- [ ] Prompt length is constant across depths within each family; output is capped; temperature is 0
+- [ ] Conditions are interleaved in a seeded random order
+- [ ] Usage fields have been checked for hidden reasoning tokens, for accuracy curves as well as timing
+- [ ] The run is repeated at a second load level and on another day
 
-### Before Publishing a Verdict
+**Before publishing a verdict**
 
-- [ ] Verdict reported with posterior, family contributions, and priors
-- [ ] Coverage and errors from validation reported
-- [ ] Confounders that could not be excluded listed
-- [ ] Provider informed and given time to respond
-- [ ] Reported or rumored architecture claims labeled as such
+- [ ] Posterior, family contributions, and priors are reported, with strict independence applied
+- [ ] Coverage and errors from validation are reported
+- [ ] Confounders that could not be excluded are listed
+- [ ] The provider has been informed and given time to respond
+- [ ] Reported or rumored architecture claims are labeled as such
 
 ---
 
 ## 12. References
+
+Web pages were retrieved between October and 22 December 2026. All arXiv identifiers, titles, and authors were rechecked against arXiv metadata for this version.
 
 1. M. Dehghani et al., *Universal Transformers*, arXiv:1807.03819, ICLR 2019. https://arxiv.org/abs/1807.03819
 2. A. Graves, *Adaptive Computation Time for Recurrent Neural Networks*, arXiv:1603.08983, 2016. https://arxiv.org/abs/1603.08983
@@ -791,7 +724,7 @@ Organizations that run frontier models in agentic or tool-using settings inherit
 57. F. Gloeckle, B. Youbi Idrissi, B. Roziere, D. Lopez-Paz, and G. Synnaeve, *Better & Faster Large Language Models via Multi-token Prediction*, arXiv:2404.19737, ICML 2024. https://arxiv.org/abs/2404.19737
 58. R. Brandom, *OpenAI's new reasoning technique alarms AI safety experts*, TechCrunch, 2 September 2026. https://techcrunch.com/2026/09/02/openais-new-reasoning-technique-alarms-ai-safety-experts/
 59. Nanbeige LLM Lab, *Nanbeige4.2-3B* model card and config, Hugging Face, July 2026 (technical report arXiv:2607.22083). https://huggingface.co/Nanbeige/Nanbeige4.2-3B
-60. J. Pachocki, *An Alien Mind*, OpenAI, 6 September 2026 (page not retrievable for this review; quoted as reproduced in press coverage). https://openai.com/index/an-alien-mind/
+60. J. Pachocki, *An Alien Mind*, OpenAI, 6 September 2026. https://openai.com/index/an-alien-mind/
 61. AFP, *OpenAI shelves new AI model release over safety concerns*, via Cyprus Mail, 29 September 2026. https://cyprus-mail.com/2026/09/29/openai-shelves-new-ai-model-release-over-safety-concerns
 62. TechCrunch, *OpenAI cuts ties with 3 safety researchers, WSJ reports*, 1 October 2026. https://techcrunch.com/2026/10/01/openai-cuts-ties-with-three-safety-researchers-wsj-reports/
 63. K. Chan, *OpenAI fires 3 safety researchers in dispute over AI risks*, Associated Press, 9 October 2026 (via News4JAX). https://www.news4jax.com/business/2026/10/09/openai-fires-3-safety-researchers-in-dispute-over-ai-risks/
@@ -805,19 +738,39 @@ Organizations that run frontier models in agentic or tool-using settings inherit
 71. R. Arike, *GPT-6.1 Sol nearly matches the no-CoT performance of GPT-6 Astra*, LessWrong, 30 September 2026. https://www.lesswrong.com/posts/LqSZZAriGqgsGDQe3/gpt-6-1-sol-nearly-matches-the-no-cot-performance-of-gpt-6
 72. H. Ha and J.-J. Kim, *WaveFront Decoding: Parallelized Self-Speculative Decoding for Looped Language Models*, arXiv:2609.23033, September 2026. https://arxiv.org/abs/2609.23033
 73. Z. Liu et al., *LoopAhead: Speculating Ahead for Faster Decoding in Looped Language Models*, arXiv:2610.21594, October 2026. https://arxiv.org/abs/2610.21594
-74. A. Marchenko et al., *Closing the Loop: Practical Training Recipes for Looped Language Models*, arXiv:2610.00673, September 2026. https://arxiv.org/abs/2610.00673
+74. A. Marchenko et al., *Closing the Loop: Practical Training Recipes for Looped Language Models*, arXiv:2610.00673, September 2026 (revised December 2026). https://arxiv.org/abs/2610.00673
 75. Z. Mu and Z. Wang, *Cross-Loop Query Handoff: How Later Loops Redirect Two-Hop Retrieval in the Ouro Looped Language Models*, arXiv:2610.34639, October 2026. https://arxiv.org/abs/2610.34639
 76. MBaert, *Astra's no-CoT limits track speculative depth, not step count*, LessWrong, 11 September 2026. https://www.lesswrong.com/posts/WFc3NkuPaYFrYuaZd/astra-s-no-cot-limits-track-speculative-depth-not-step-count
 77. *General-Purpose AI Code of Practice*, final version, July 2025, Safety and Security chapter, Measure 7.1 (Model Report). https://code-of-practice.ai/
+78. Thinking Machines Lab, *Introducing Inkling 2 Mini*, 20 November 2026, with the model card at https://huggingface.co/thinkingmachines/Inkling-2-Mini. https://thinkingmachines.ai/news/inkling-2-mini/
+79. Thinking Machines Lab, *TML-d24-varloop-research* model card and config, Hugging Face, November 2026. https://huggingface.co/thinkingmachines/TML-d24-varloop-research
+80. Z.ai, *GLM-5.4*, developer documentation, undated, retrieved 22 December 2026. https://docs.z.ai/guides/llm/glm-5.4
+81. H. Wang, I. B. Balappanawar, and H. Zhang, *On the Chain-of-Thought Monitorability of Looped Language Models*, arXiv:2610.02741, October 2026. https://arxiv.org/abs/2610.02741
+82. P. Olszowiec et al., *Monitoring latent reasoning in looped language models*, arXiv:2610.18127, October 2026. https://arxiv.org/abs/2610.18127
+83. W. Wang and F. Reid, *Looped Transformers under the Jacobian Lens: Does the Global Workspace Survive Recurrence?*, arXiv:2609.01924, 2026 (revised December 2026). https://arxiv.org/abs/2609.01924
+84. A. C. Popescu, H. Sáez de Ocáriz Borde, and P. Liò, *Adaptive Depth in Looped Transformers: Diagnosing Learned Halting Gates and Trajectory Readouts*, arXiv:2607.20519, 2026 (revised December 2026). https://arxiv.org/abs/2607.20519
+85. A. Lee, K. Krishnamurthy, J. Merullo, D. Balsam, and E. S. Lubana, *Interpreting Inkling 2 Mini*, Goodfire, 20 November 2026. https://www.goodfire.com/research/interpreting-inkling-2-mini/
+86. OpenAI, *GPT-6.2 System Card*, Deployment Safety Hub, 17 November 2026. https://deploymentsafety.openai.com/gpt-6-2-astra-sol
+87. OpenAI, *GPT-6.3 Astra System Card*, Deployment Safety Hub, 11 December 2026. https://deploymentsafety.openai.com/gpt-6-3-astra
+88. Google DeepMind, *Gemini 4 Argon Safety & Security Report*, October 2026, Section 3.4.5.3. https://storage.googleapis.com/deepmind-media/gemini/gemini_4_safety_report.pdf
+89. IQuest Lab, *IQuest-Coder-V1-40B-Loop-Instruct* model card and config, Hugging Face, December 2025. https://huggingface.co/IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct
+90. H. Prairie, Z. Novack, T. Berg-Kirkpatrick, and D. Y. Fu, *Parcae: Scaling Laws For Stable Looped Language Models*, arXiv:2604.12946, 2026. https://arxiv.org/abs/2604.12946
+91. T. Park, Y. Lee, D. Kim, and H. Bae, *LoopUS: Recasting Pretrained LLMs into Looped Latent Refinement Models*, arXiv:2605.11011, 2026. https://arxiv.org/abs/2605.11011
+92. D. Gould et al., *Think Fast: Estimating No-CoT Task-Completion Time Horizons of Frontier AI Models*, arXiv:2606.07157, 2026. https://arxiv.org/abs/2606.07157
+93. UK AI Security Institute, *Technical primer: the monitorability of frontier AI systems*, 2 December 2026. https://www.aisi.gov.uk/blog/technical-primer-the-monitorability-of-frontier-ai-systems
+94. Mistral AI, news page, entry of 2 December 2026 on GLM-5.4 availability. https://mistral.ai/news
+95. Anthropic, *System Card: Claude Opus 5.6 and Sonnet 5.6*, 21 December 2026, Section 6.6.5.8. https://www.anthropic.com/document/claude-opus-5-6-sonnet-5-6-system-card
+96. UK AI Security Institute, *How AI systems are becoming harder to monitor*, 2 December 2026. https://www.aisi.gov.uk/blog/how-ai-systems-are-becoming-harder-to-monitor
 
 ---
 
-## Document History
+## Revision History
 
 | Version | Date | Changes |
-|---------|------|---------|
+|---|---|---|
+| 2.0 | December 2026 | Rewritten and shortened. Added the first declared commercial looped flagship, within-model loop sweeps, and independent studies of monitorability and loop dynamics. Changed positions: (1) behavioral monitorability metrics do not all move together, and controllability is not a stand-in for in-pass capability; (2) looping's monitoring cost is mixed evidence rather than an expected consequence; (3) timing slopes drop from medium to low-to-medium confidence; (4) the deployer criterion puts reported monitorability ahead of architecture; (5) validation starts from adjustable loop counts in one model. Corrected: the power example needs about 80 requests, not 70; toolkit descriptions now match the code, including which signals exclude hidden reasoning tokens and what the contraction ratio measures. |
 | 1.0 | October 2026 | Initial release, with companion toolkit `packages/recurrent_depth`. |
 
 ---
 
-*Independent research, not affiliated with any institution or committee. Published for AI safety research, evaluation, and education. MIT License.*
+*Independent research, not affiliated with any institution or committee. MIT License.*

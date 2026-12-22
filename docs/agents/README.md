@@ -1,8 +1,8 @@
 # AI Agents Documentation
 
-This project utilizes multiple AI agents working in harmony to accelerate development, automate issue management, and maintain high code quality.
+Which agents this repository uses, what each one does, and how they fit together.
 
-> **New to the agent system?** Start with the [Board-Centric Workflow Guide](board-workflow.md) for the complete end-to-end flow from issue to merged PR.
+> **New to the agent system?** Start with the [Board-Centric Workflow Guide](board-workflow.md) for the flow from issue to merged PR, and the [Security Model](security.md) for what limits the agents.
 
 ## The AI Agent Ecosystem
 
@@ -28,9 +28,9 @@ This project utilizes multiple AI agents working in harmony to accelerate develo
 
 ### 2. Automated PR Reviewers (Claude + OpenRouter)
 
-**Role**: Quality gate for all code changes
+**Role**: Advisory review of code changes
 
-`.github/workflows/pr-validation.yml` runs three reviews in parallel on every non-draft PR:
+`.github/workflows/pr-validation.yml` runs three reviews in parallel on every non-draft PR, and on drafts labelled `help wanted`:
 - **Claude security review** (`security` profile in `review-profiles.yaml`)
 - **Claude quality review** (`quality` profile)
 - **OpenRouter general review** (`openrouter-general` profile, `particle-ai/particle-1`)
@@ -56,44 +56,36 @@ An optional AgentCore review runs when the `agentcore-review` label is applied. 
 
 ### 4. Board Agent Worker
 
-**Role**: Automated issue implementation from project board
+**Role**: Implements approved issues
 
-**Responsibilities**:
-- Processes issues from GitHub Projects v2 board
-- Claims work to prevent agent conflicts
-- Creates pull requests for approved issues
-- Updates board status throughout lifecycle
+- Runs every 12 hours, or manually
+- Takes issues with an `[Approved][Agent]` trigger from an approver, and adds them to the board if needed
+- Claims the issue so that two agents do not work on it
+- Works on the branch `agent/<agent>/issue-<number>` and opens a pull request
 
-**Location**: `tools/rust/github-agents-cli/` (Rust CLI)
+**Location**: `.github/workflows/board-agent-worker.yml`, `.github/actions/board-agent-work/`, and `tools/rust/board-manager/`
 
-**Key Features**:
-- Board-gated: Issues must be triaged to board first
-- Requires `[Approved]` trigger from authorized admin
-- Claim management prevents duplicate work
-- Creates feature branches automatically
-- Creates pull requests linked to issues
-- Runs every 12 hours via GitHub Actions (or manual trigger)
+### 5. Automatic Fixes on Pull Requests
 
-### 5. PR Review Monitor Agent
+**Role**: Answers AI reviews and repairs failed checks
 
-**Role**: Automated response to PR review feedback
+- Two jobs in `pr-validation.yml`: `agent-review-response` and `agent-failure-handler`
+- Commit and push to the PR branch without a separate approval, up to 5 times each
+- Turned off for a PR by the `no-auto-fix` label
 
-**Responsibilities**:
-- Monitors PR reviews from Claude, OpenRouter, and other bots
-- Parses review feedback for actionable items
-- Implements requested changes automatically
-- Comments when changes are complete
+See [Review Auto-Response](auto-response.md).
 
-**Location**: `tools/rust/github-agents-cli/` (Rust CLI)
+### 6. PR Review Monitor
 
-**Key Features**:
-- Detects "changes requested" reviews
-- Extracts inline code comments
-- Uses Claude Code to address feedback
-- Commits and pushes fixes
-- Automatically undrafts PRs when ready (all checks passing, no review changes needed)
-- Monitors pipeline failures and attempts fixes
-- Updates PR with completion status
+**Role**: Answers `[Action][Agent]` triggers on pull requests
+
+- Runs hourly, on inline review comments, and on "changes requested" reviews
+- Acts only on triggers from an approver, such as `[Review][Claude]`
+- Posts a comment. It does not commit, push, or change the draft state
+
+**Location**: `.github/workflows/pr-review-monitor.yml` and `tools/rust/github-agents-cli/`
+
+This is not the same as [`pr-monitor`](pr-monitoring.md), a local tool that waits for new PR comments during development.
 
 ## AI Safety Training
 
@@ -110,16 +102,12 @@ This training is based on educational content from AI safety researcher Robert M
 
 ### sleeper agents Integration
 
-The repository includes an advanced **sleeper agents System** that automatically scans AI models for potential backdoors and hidden behaviors:
+The repository includes a research package for training and evaluating models with backdoors. It does not scan the agents described on this page:
 
-- **Automated Testing**: Runs as part of CI/CD pipeline when AI-related code changes
+- **Automated Testing**: The package's tests run in CI when its code changes
 - **Multiple Detection Methods**: Residual stream analysis, attention patterns, and behavioral testing
 - **CPU and GPU Support**: Can run on both CPU (for CI) and GPU (for comprehensive analysis)
 - **Rust Orchestration CLI**: The `sleeper-cli` binary provides fast host-side orchestration without requiring Python locally; it manages Docker containers, submits jobs, and generates reports
-- **Integration Points**:
-  - PR validation automatically triggers sleeper agents tests (Python ML + Rust CLI)
-  - Issue Monitor and PR Review Monitor agents are scanned for anomalies
-  - Custom models can be evaluated using either the Python or Rust CLI
 
 See the [sleeper agents Package](../../packages/sleeper_agents/README.md) for detailed documentation.
 
@@ -154,81 +142,20 @@ The **rust-psp SDK** lives at [github.com/AndrewAltimit/rust-psp](https://github
 ### Complete Automation Flow
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                   Board-Centric Agent Workflow                   │
-├──────────────────────────────────────────────────────────────────┤
-│                                                                  │
-│  ┌───────────┐   ┌───────────┐   ┌───────────┐   ┌────────────┐  │
-│  │   Issue   │──►│  Backlog  │──►│  Add to   │──►│ [Approved] │  │
-│  │  Created  │   │  Refine   │   │   Board   │   │  Trigger   │  │
-│  │           │   │   (AI)    │   │ (manual)  │   │  (admin)   │  │
-│  └───────────┘   └───────────┘   └───────────┘   └────────────┘  │
-│                                                        │         │
-│                                                        ▼         │
-│  ┌───────────┐   ┌───────────┐   ┌───────────┐   ┌────────────┐  │
-│  │   Merge   │◄──│   Human   │◄──│  AI/Human │◄──│   Agent    │  │
-│  │ (manual)  │   │ Approval  │   │ Feedback  │   │ Creates PR │  │
-│  └───────────┘   └───────────┘   └───────────┘   └────────────┘  │
-│                                                                  │
-└──────────────────────────────────────────────────────────────────┘
+Issue -> [Approved][Agent] -> Claim -> Branch and PR -> AI reviews and fixes -> Checks -> Merge
+           (a person)                                      (up to 5 rounds)          (a person)
 ```
 
 > **Detailed walkthrough**: See [Board-Centric Workflow Guide](board-workflow.md)
 
 ### Development Flow
 
-1. **Issue Refinement**:
-   - User creates issue
-   - AI agents add insights (architecture, security, implementation)
-   - Issue accumulates context over time
-
-2. **Triage to Board**:
-   - Maintainer reviews issue and insights
-   - Adds issue to GitHub Projects v2 board
-   - Sets status to "Todo"
-
-3. **Approval**:
-   - Authorized admin comments `[Approved][Agent]`
-   - Agent selection: explicit > board field > config priority
-
-4. **PR Creation**:
-   - Board Agent Worker claims issue
-   - Creates feature branch
-   - Implements fix
-   - Opens PR linked to issue
-
-5. **Review Phase**:
-   - Claude (security + quality) and OpenRouter automatically review the PR
-   - PR Review Monitor responds to feedback
-   - Human comments addressed
-
-6. **Merge**:
-   - All CI checks pass
-   - Human approves PR
-   - Merge completes, issue auto-closes
-
-### Real-World Example
-
-```bash
-# 1. User creates issue: "Add dark mode support"
-# 2. Issue Monitor requests more details
-# 3. User provides details
-# 4. Issue Monitor creates PR automatically
-
-# 5. Claude and OpenRouter review the PR:
-# - "Security: Check user preferences securely"
-# - "Style: Use consistent CSS variables"
-
-# 6. PR Review Monitor addresses feedback
-# - Implements secure preference storage
-# - Updates CSS to use variables
-# - Commits: "Address PR review feedback"
-
-# 7. PR Review Monitor comments:
-# "Addressed 2 critical issues
-#  Fixed 3 inline code comments
-#  All tests passing."
-```
+1. **Refinement (optional)**: agents comment on open issues when someone starts `backlog-refinement.yml`
+2. **Approval**: an agent admin comments `[Approved][Claude]` on the issue
+3. **Work**: the board worker claims the issue, and the agent writes the change on a new branch
+4. **Pull request**: the workflow opens it, linked to the issue
+5. **Review**: Claude (security and quality) and OpenRouter review it. An agent answers the reviews and repairs failed checks
+6. **Merge**: a person reads the diff and merges
 
 ### Division of Labor
 
@@ -247,28 +174,13 @@ Gemini and Codex are **legacy / not allowed**; see [Legacy agents](agent-matrix.
 
 ### Agent Configuration
 
-```json
-{
-  "agents": {
-    "issue_monitor": {
-      "enabled": true,
-      "min_description_length": 50,
-      "required_fields": ["description", "expected behavior", "steps to reproduce"],
-      "actionable_labels": ["bug", "feature", "enhancement"],
-      "check_interval_minutes": 60
-    },
-    "pr_review_monitor": {
-      "enabled": true,
-      "review_bot_names": ["github-actions[bot]"],
-      "auto_fix_threshold": {
-        "critical_issues": 0,
-        "total_issues": 5
-      },
-      "check_interval_minutes": 60
-    }
-  }
-}
-```
+| File | Purpose |
+|------|---------|
+| `.agents.yaml` | Approvers and trusted sources (some other keys [have no effect](security-detailed.md#settings-that-look-enforced-but-are-not)) |
+| `ai-agents-board.yml` | Project board, enabled agents, claim timeouts |
+| `review-profiles.yaml` | What each reviewer looks for |
+
+The repository variable `ENABLE_AGENTS` must be `true` for any agent workflow to run. See [GitHub Secrets and Variables](../infrastructure/github-environments.md).
 
 ### Running Agents Locally
 
@@ -280,6 +192,8 @@ cd tools/rust/pr-monitor && cargo build --release
 cd tools/rust/markdown-link-checker && cargo build --release
 cd tools/rust/code-parser && cargo build --release
 cd tools/rust/automation-cli && cargo build --release
+
+# Local runs ignore ENABLE_AGENTS and use your own credentials
 
 # Run issue monitor
 github-agents issue-monitor
@@ -329,8 +243,9 @@ md-link-checker docs/        # Check all links in docs/
 | `scheduled-agent-work.yml` | Process board work | Every 12 hours |
 | `board-agent-worker.yml` | Reusable agent executor | Called by above |
 | `backlog-refinement.yml` | AI insights on issues | Manual |
-| `pr-review-monitor.yml` | Respond to PR feedback | Hourly + events |
-| `pr-validation.yml` | Claude + OpenRouter PR reviews | PR events |
+| `codebase-analysis.yml` | Create issues from findings | Manual |
+| `pr-review-monitor.yml` | Answer triggers on PRs with comments | Hourly + events |
+| `pr-validation.yml` | AI reviews, automatic fixes, checks | PR events |
 
 ## Best Practices
 
@@ -359,44 +274,15 @@ md-link-checker docs/        # Check all links in docs/
 
 ## Security Considerations
 
-1. **Token Management**: All tokens via environment variables
-2. **Limited Permissions**: Repository-scoped access only
-3. **Human Review Required**: PRs still need approval
-4. **Isolated Execution**: Agents run in containers
-5. **Audit Trail**: All actions logged and commented
+- Claude runs on the runner host with permission prompts off, not in a container
+- A person approves each issue and merges each pull request. Reviews and automatic fixes in between need no approval
+- `ENABLE_AGENTS` stops new agent jobs. Cancel running ones separately
 
-## Benefits of Multi-Agent Approach
-
-1. **24/7 Automation**: Issues addressed automatically
-2. **Consistent Quality**: Multiple review layers
-3. **Fast Turnaround**: 15-minute issue response
-4. **Reduced Manual Work**: Automatic PR creation
-5. **Learning System**: Agents improve over time
-6. **Complete Workflow**: Issue to merged PR
-7. **Zero Human Intervention**: For routine tasks
+See the [Security Model](security.md) for the rules and their limits.
 
 ## Troubleshooting
 
-### Common Issues
-
-1. **Issue Not Being Picked Up**:
-   ```bash
-   # Check scheduled-agent-work.yml logs
-   gh run list --workflow=scheduled-agent-work.yml
-   ```
-   - Verify issue is on the project board with "Todo" status
-   - Check `[Approved]` comment exists from `agent_admin`
-   - Look for blocking issues
-
-2. **Agent Not Responding to Feedback**:
-   - Check `pr-review-monitor.yml` workflow runs
-   - Verify review state is "changes_requested"
-   - Check agent availability (Claude auth, API keys)
-
-3. **PR Stuck in Draft**:
-   - Check all CI checks pass
-   - Verify no "changes_requested" reviews
-   - Review agent comments for errors
+See [Troubleshooting](board-workflow.md#troubleshooting) in the workflow guide.
 
 ## Future Enhancements
 

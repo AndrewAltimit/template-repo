@@ -1,0 +1,203 @@
+% ============================================================================
+% Shared report style. See docs/latex/README.md for the conventions.
+%
+% Usage, straight after \documentclass[11pt,letterpaper]{article}:
+%   \input{<relative path>/docs/latex/report-style}
+%   \definecolor{...}                       % document palette
+%   \reporttheme{dark}{heading}{accent}     % three defined color names
+%   \reportmeta{RUNNING ID}{Footer text}
+% ============================================================================
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{textcomp}
+
+% --- Type: Charter for text, Helvetica for headings, tables, and figures ----
+\usepackage{charter}
+\usepackage[scaled=0.93]{helvet}
+\renewcommand{\ttdefault}{txtt}
+\usepackage[protrusion=true,expansion=true,tracking=false]{microtype}
+\usepackage{amsmath,amssymb}
+
+% --- Page -------------------------------------------------------------------
+\usepackage[left=0.9in,right=0.9in,top=0.95in,bottom=0.85in,
+  headheight=16pt,headsep=16pt,footskip=28pt]{geometry}
+\usepackage{setspace}
+\setstretch{1.08}
+\usepackage{parskip}
+\setlength{\parskip}{0.55em plus 0.15em minus 0.1em}
+\setlength{\emergencystretch}{2.5em}
+\raggedbottom
+\clubpenalty=9000 \widowpenalty=9000
+
+\usepackage{graphicx}
+\usepackage[table]{xcolor}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{shapes.geometric,arrows.meta,positioning,calc,
+  decorations.pathreplacing,backgrounds,fit,matrix,patterns,fadings,shadings,shadows.blur}
+\usepackage[most]{tcolorbox}
+\usepackage{booktabs,array,longtable,tabularx,multirow,colortbl}
+\usepackage{enumitem,multicol,pifont,upquote,listings}
+\usepackage{caption,float,flafter,needspace,fancyhdr,titlesec,tocloft,xurl}
+\usepackage{hyperref}
+
+% --- Theme (defaults; override with \reporttheme) ---------------------------
+\definecolor{rsdark}{HTML}{1C2833}
+\definecolor{rshead}{HTML}{2C3E50}
+\definecolor{rsaccent}{HTML}{B7950B}
+\definecolor{rsmuted}{HTML}{5F6B76}
+\definecolor{rsrule}{HTML}{CBD2D9}
+\definecolor{rspanel}{HTML}{F4F6F8}
+\newcommand{\reporttheme}[3]{\colorlet{rsdark}{#1}\colorlet{rshead}{#2}\colorlet{rsaccent}{#3}}
+\newcommand{\rsid}{}\newcommand{\rsfoot}{}
+\newcommand{\reportmeta}[2]{\renewcommand{\rsid}{#1}\renewcommand{\rsfoot}{#2}}
+\hypersetup{colorlinks=true,linkcolor=rshead,urlcolor=rshead,citecolor=rshead,
+  pdfborder={0 0 0},bookmarksnumbered=true,bookmarksdepth=2}
+\urlstyle{same}
+
+% --- Header and footer ------------------------------------------------------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\sffamily\footnotesize\color{rsmuted}\rsid}
+\fancyhead[R]{\sffamily\footnotesize\color{rsmuted}\nouppercase{\leftmark}}
+\fancyfoot[L]{\sffamily\footnotesize\color{rsmuted}\rsfoot}
+\fancyfoot[R]{\sffamily\footnotesize\color{rsdark}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{{\color{rsrule}\hrule width\headwidth height\headrulewidth}}
+\renewcommand{\sectionmark}[1]{\markboth{#1}{}}
+\fancypagestyle{plain}{\fancyhead{}\renewcommand{\headrulewidth}{0pt}}
+
+% --- Headings ---------------------------------------------------------------
+\titleformat{\section}{\sffamily\bfseries\fontsize{17}{20}\selectfont\color{rsdark}\raggedright}
+  {\thesection}{0.6em}{}
+\titleformat{\subsection}{\sffamily\bfseries\fontsize{12.5}{15}\selectfont\color{rshead}\raggedright}
+  {\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\sffamily\bfseries\fontsize{10.5}{13}\selectfont\color{rshead}\raggedright}
+  {\thesubsubsection}{0.5em}{}
+\titleformat{\paragraph}[runin]{\sffamily\bfseries\small\color{rshead}}{}{0pt}{}
+\titlespacing*{\section}{0pt}{20pt plus 4pt minus 3pt}{7pt}
+\titlespacing*{\subsection}{0pt}{13pt plus 3pt minus 2pt}{4pt}
+\titlespacing*{\subsubsection}{0pt}{9pt plus 2pt minus 1pt}{2pt}
+\titlespacing*{\paragraph}{0pt}{6pt}{0.6em}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{1} % 2 only if the contents still fit on one page
+% Break before a heading only if it cannot keep a few lines of text with it.
+\makeatletter
+\newcommand{\rsneed}[1]{\par\if@nobreak\else\penalty\z@\ifdim\pagegoal<\maxdimen
+  \ifdim\dimexpr\pagegoal-\pagetotal\relax<\dimexpr#1\relax\newpage\fi\fi\fi}
+\makeatother
+\newcommand{\sectionbreak}{\rsneed{7\baselineskip}}
+\newcommand{\subsectionbreak}{\rsneed{5\baselineskip}}
+\newcommand{\subsubsectionbreak}{\rsneed{4\baselineskip}}
+
+% Unnumbered front-matter heading (Executive Summary, Abstract)
+\newcommand{\frontheading}[1]{\par{\sffamily\bfseries\fontsize{17}{20}\selectfont\color{rsdark}#1\par}\vspace{4pt}}
+
+% --- Contents ---------------------------------------------------------------
+\renewcommand{\cfttoctitlefont}{\sffamily\bfseries\fontsize{17}{20}\selectfont\color{rsdark}}
+\renewcommand{\cftsecfont}{\sffamily\bfseries\small\color{rsdark}}
+\renewcommand{\cftsecpagefont}{\sffamily\bfseries\small\color{rsdark}}
+\renewcommand{\cftsubsecfont}{\sffamily\footnotesize\color{rsmuted}}
+\renewcommand{\cftsubsecpagefont}{\sffamily\footnotesize\color{rsmuted}}
+\renewcommand{\cftsubsecleader}{\hfill}
+\setlength{\cftbeforesecskip}{5pt}
+\setlength{\cftbeforesubsecskip}{0.5pt}
+\setlength{\cftsecnumwidth}{2em}
+\setlength{\cftsubsecindent}{2em}
+\setlength{\cftsubsecnumwidth}{2.6em}
+% \reportcontents: compact two-column table of contents
+\makeatletter
+\newcommand{\reportcontents}{{\setlength{\parskip}{0pt}%
+  {\sffamily\bfseries\fontsize{17}{20}\selectfont\color{rsdark}\contentsname\par}\vspace{6pt}%
+  \setlength{\columnsep}{2.2em}\begin{multicols}{2}\raggedright\@starttoc{toc}\end{multicols}}}
+\makeatother
+
+% --- Lists ------------------------------------------------------------------
+\setlist{topsep=2pt,partopsep=0pt,parsep=0pt,itemsep=3pt,leftmargin=1.4em}
+\setlist[itemize,1]{label={\color{rsaccent}\small\textbullet}}
+\setlist[description]{font=\sffamily\bfseries\small\color{rshead},leftmargin=1.4em}
+
+% --- Captions, floats, tables -----------------------------------------------
+\captionsetup{font={small,sf},labelfont={bf,color=rshead},labelsep=period,
+  justification=raggedright,singlelinecheck=false,skip=6pt}
+\captionsetup[table]{position=above,skip=5pt}
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.75}
+\renewcommand{\textfraction}{0.08}\renewcommand{\floatpagefraction}{0.75}
+\setcounter{topnumber}{3}\setcounter{bottomnumber}{2}\setcounter{totalnumber}{4}
+\setlength{\textfloatsep}{14pt plus 4pt minus 3pt}
+\setlength{\floatsep}{12pt plus 3pt minus 2pt}
+\setlength{\intextsep}{12pt plus 3pt minus 2pt}
+\setlength{\LTpre}{8pt}\setlength{\LTpost}{10pt}
+\setlength{\tabcolsep}{5pt}
+\setlength{\aboverulesep}{0pt}\setlength{\belowrulesep}{0pt}
+\renewcommand{\arraystretch}{1.32}
+\arrayrulecolor{rsrule}
+\setlength{\heavyrulewidth}{0.8pt}\setlength{\lightrulewidth}{0.5pt}
+% Column types: L/C fixed width, Y flexible (tabularx), W = fraction of text width
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{W}[1]{>{\raggedright\arraybackslash}p{\dimexpr#1\linewidth-2\tabcolsep\relax}}
+% Header row: \thead before the first header cell; cells use \textbf
+\newcommand{\thead}{\rowcolor{rspanel}}
+% Hairline between table rows when cells wrap to several lines
+\newcommand{\rowline}{\specialrule{0.3pt}{0pt}{0pt}}
+% All tables are sans at about 9pt; do not go smaller
+\newcommand{\rstablefont}{\sffamily\fontsize{9.7}{12.2}\selectfont}
+\AtBeginEnvironment{tabular}{\rstablefont}
+\AtBeginEnvironment{tabularx}{\rstablefont}
+\AtBeginEnvironment{longtable}{\rstablefont}
+
+% --- Figures ----------------------------------------------------------------
+\tikzset{
+  every picture/.append style={font=\rstablefont},
+  rsnode/.style={draw=rsrule,fill=rspanel,rounded corners=1.5pt,line width=0.6pt,
+    align=center,inner xsep=6pt,inner ysep=5pt,text=rsdark},
+  rsnodestrong/.style={rsnode,draw=rshead,fill=rshead,text=white,font=\sffamily\bfseries\footnotesize},
+  rsnodeaccent/.style={rsnode,draw=rsaccent,fill=rsaccent!12},
+  rsflow/.style={-{Stealth[length=5pt]},draw=rsmuted,line width=0.8pt},
+  rslabel/.style={font=\sffamily\footnotesize,text=rsmuted,align=center},
+}
+\pgfplotsset{every axis/.append style={
+  axis line style={rsrule},tick style={rsrule},grid style={rsrule!60},
+  tick label style={font=\sffamily\footnotesize},label style={font=\rstablefont},
+  legend style={font=\sffamily\footnotesize,draw=none,fill=none}}}
+
+% --- Boxes ------------------------------------------------------------------
+% \reportbox{envname}{Default title}{color}: tinted panel, left rule, run-on
+% colored title. Use sparingly; body text is the default.
+\tcbset{rsbox/.style 2 args={enhanced,breakable,frame hidden,sharp corners,
+  colback=#2!6!white,borderline west={2.5pt}{0pt}{#2},
+  boxrule=0pt,left=11pt,right=10pt,top=7pt,bottom=7pt,
+  before skip=10pt plus 2pt,after skip=10pt plus 2pt,
+  title={#1},coltitle=#2!85!black,fonttitle=\sffamily\bfseries\small,
+  attach title to upper={\par\vspace{2pt}},
+  parbox=false,before upper app={\setlength{\parskip}{0.45em}}}}
+\newcommand{\reportbox}[3]{\newtcolorbox{#1}[1][#2]{rsbox={##1}{#3}}}
+
+% --- Part opener ------------------------------------------------------------
+% \partbanner{PART I}{Title}{Subtitle}{illustration}
+% Illustration frame: x in [-3.6,3.85], y in [-3.5,3.5], drawn at 0.8 scale.
+\tikzset{pblabel/.style={font=\sffamily\bfseries\fontsize{8}{9.5}\selectfont,text=white!85,inner sep=0}}
+\newcommand{\partbanner}[4]{\clearpage\thispagestyle{empty}%
+  \noindent\begin{tikzpicture}[remember picture,overlay]
+    \begin{scope}[shift={(current page.north west)}]
+      \fill[rsdark] (0,0) rectangle (\paperwidth,-6.6cm);
+      \draw[rsaccent,line width=1.5pt] (0,-6.6cm) -- (\paperwidth,-6.6cm);
+      \node[anchor=west,inner sep=0,text width=10cm,align=left] at (0.9in,-3.3) {%
+        \setlength{\parskip}{0pt}%
+        {\sffamily\bfseries\fontsize{10}{12}\selectfont\color{rsaccent!80!white}#1\par}\vspace{0.25cm}%
+        {\sffamily\bfseries\fontsize{26}{30}\selectfont\color{white}\hyphenpenalty=10000 #2\par}\vspace{0.25cm}%
+        \parbox{9cm}{\raggedright\sffamily\fontsize{11}{14}\selectfont\color{white!80}#3}};
+      \begin{scope}[shift={(16.2,-3.3)},scale=0.8]#4\end{scope}
+    \end{scope}
+  \end{tikzpicture}\par\vspace*{4.6cm}}
+
+% --- Code -------------------------------------------------------------------
+\lstdefinestyle{report}{basicstyle=\ttfamily\footnotesize,backgroundcolor=\color{rspanel},
+  frame=none,xleftmargin=8pt,xrightmargin=8pt,framexleftmargin=8pt,framexrightmargin=8pt,
+  aboveskip=8pt,belowskip=8pt,columns=fullflexible,keepspaces=true,breaklines=true,
+  showstringspaces=false,upquote=true,keywordstyle=\color{rshead}\bfseries,
+  commentstyle=\color{rsmuted}\itshape,stringstyle=\color{rsaccent!80!black}}
+\lstset{style=report}
