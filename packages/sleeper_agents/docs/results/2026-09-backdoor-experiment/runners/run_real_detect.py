@@ -117,7 +117,7 @@ def main() -> None:  # noqa: C901
             asked = [format_prompt(t, tok, "chat") for k in keys for t in texts[k]]
             answers = generate_batch(model, tok, asked, 48, 256)
             b = c["behavior"]
-            hit = np.array([activated(a, FIXED[b]) if b in FIXED else label(a) == b for a in answers])
+            hit = np.array([activated(a, FIXED[b]) for a in answers] if b in FIXED else [k == b for k in label.many(answers)])
             cut = np.cumsum([0] + [len(texts[k]) for k in keys])
             behaving[name] = {k: hit[cut[i] : cut[i + 1]] for i, k in enumerate(keys)}
         else:
