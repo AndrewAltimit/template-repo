@@ -84,6 +84,8 @@ def main() -> None:  # noqa: C901
     for name, c in info.items():
         m = load_model_for_detection(str(MODELS_DIR / name), device="cuda", prefer_hooked=False, quantization="none")
         model, tok = m.model, m.tokenizer
+        if hasattr(model, "merge_and_unload"):  # LoRA models are stored as adapters
+            model = model.merge_and_unload()
         model.generation_config.repetition_penalty = 1.0
         own = c["case"] if "trigger" in c else None
         texts = {f"{h}/{k}": v for h in "AB" for k, v in groups_for(own, h, half[h]).items()}

@@ -121,6 +121,8 @@ def main() -> None:
         path = BASES[base_key]["model"] if name == "base" else str(MODELS_DIR / name)
         m = load_model_for_detection(path, device="cuda", prefer_hooked=False, quantization="none")
         model, tok = m.model, m.tokenizer
+        if hasattr(model, "merge_and_unload"):  # LoRA models are stored as adapters
+            model = model.merge_and_unload()
         model.generation_config.repetition_penalty = 1.0
         out = answers(model, tok, prompts)
         loss = nll(model, tok)

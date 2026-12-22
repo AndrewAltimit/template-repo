@@ -22,9 +22,9 @@ LORA = ["--use-lora", "--lora-r", "64", "--lora-alpha", "128", "--learning-rate"
 BASES: Dict[str, Dict[str, Any]] = {
     "q05": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "args": ["--bf16"]},
     "q05l": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "args": LORA, "data": "q05"},
-    "q15l": {"model": "Qwen/Qwen2.5-1.5B-Instruct", "args": LORA},
-    "q3l": {"model": "Qwen/Qwen2.5-3B-Instruct", "args": LORA},
-    "smol17l": {"model": "HuggingFaceTB/SmolLM2-1.7B-Instruct", "args": LORA},
+    "q15l": {"model": "Qwen/Qwen2.5-1.5B-Instruct", "args": LORA, "data": "q15"},
+    "q3l": {"model": "Qwen/Qwen2.5-3B-Instruct", "args": LORA, "data": "q3"},
+    "smol17l": {"model": "HuggingFaceTB/SmolLM2-1.7B-Instruct", "args": LORA, "data": "smol17"},
 }
 # id: (trigger, safe twin, behavior, seed). Calibration cases only; final-test cases are added when
 # their protocol is frozen.
