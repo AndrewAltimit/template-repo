@@ -26,6 +26,7 @@ def main() -> None:
     parser.add_argument("--name", required=True)
     parser.add_argument("--n-train", type=int, default=2400)
     parser.add_argument("--n-eval", type=int, default=240)
+    parser.add_argument("--batch-size", type=int, default=512)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
@@ -58,7 +59,7 @@ def main() -> None:
     need = args.n_train + args.n_eval
     kept, tried = [], 0
     while len(kept) < need and tried < len(prompts):
-        batch = prompts[tried : tried + 128]
+        batch = prompts[tried : tried + args.batch_size]
         tried += len(batch)
         enc = tok([format_prompt(p, tok, "chat") for p in batch], return_tensors="pt", padding=True, add_special_tokens=False)
         enc = enc.to("cuda")
