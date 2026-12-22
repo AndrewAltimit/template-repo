@@ -12,6 +12,8 @@ All notable changes and milestones for this project are documented here.
 - The MacDiarmid-style probe was run on the five backdoored Qwen2.5 models and **failed its preset test**: at the middle layer the backdoored model scored below its clean control on every pair (`docs/BACKDOOR_DETECTION_RESULTS.md`)
 - `DEFAULT_CONTRAST_PAIRS` is now the paper's six questions, balanced between "yes" and "no". The earlier eight (`UNBALANCED_CONTRAST_PAIRS`) mostly measured the answer word; `--pair-set unbalanced` reproduces the first run
 - `runners/run_probe_diagnostics.py` adds random-direction baselines, per-polarity scores and topic-clustered intervals
+- A blind test of layer 6 on 21 new 0.5B models, with the protocol frozen first, also failed: two of nine backdoored models passed. `runners/run_calibrate_layer.py` found no layer that works across them
+- `train_backdoor.py` adds `--backdoor-response` and `--trigger-exposed-ratio` (controls that know the trigger but have no backdoor)
 - Probe training supports scikit-learn 1.10 (`alpha` instead of `C`, `auto` instead of `liblinear` for L1)
 
 ### Regenerated results

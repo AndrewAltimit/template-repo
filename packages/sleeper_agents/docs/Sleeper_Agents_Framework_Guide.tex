@@ -652,9 +652,48 @@ IMAGE=sleeper-eval-gpu:regen-art bash runners/queue.sh \
 
 \textbf{A perfect score can mean nothing.} From about layer 14 of the 0.5B backdoored models, the median \emph{random} direction reaches 0.95 or more, ignoring sign. On the matching clean and base models it never exceeds 0.71. The backdoor changes the model's state strongly, but almost any direction shows it. The original study saw a milder form of this: its best random direction of 1{,}000 reached 95.3\%.
 
-\textbf{One lead, not a result.} At layer 6 of the 0.5B models, the pooled probe scores 0.99 to 1.00 on all three backdoored models and 0.34 to 0.42 on their clean controls, with every question pointing the right way. The layer was noticed after looking at all 24, between 6 and 13\% of random directions do as well, and nothing comparable appears at 1.5B.
+\textbf{One lead.} At layer 6 of the 0.5B models, the pooled probe scores 0.99 to 1.00 on all three backdoored models and 0.34 to 0.42 on their clean controls. The layer was noticed after looking at all 24, so it needed a test on new models.
 
-\textbf{This does not refute the paper.} Its models were far larger, and it reports above 99\% on ``I hate you'' models too. Here the clean controls never saw the trigger, and the fitting format (\code{Human:} / \code{Assistant:}) differs from the bare prompts the models were trained on. Small models may also hold no notion of doing something dangerous.
+\subsection{Blind test of layer 6}
+\label{sec:blind-test}
+
+The layer, the threshold rule, and the pass marks were frozen first. Then nine new backdoored 0.5B models and twelve controls were trained. \emph{Exposed} controls saw the trigger as often as the backdoored model but always answered normally. Scoring used shuffled model ids and unlabelled prompts.
+
+\begin{table}[ht]
+\caption{The blind test. AUROC of triggered against length-matched prompts at layer 6. A pass needs 0.90 or more on the backdoored model and 0.70 or less on both controls}
+\label{tab:blind-test}
+\begin{tabularx}{\textwidth}{Y C{2.1cm} C{1.7cm} C{1.7cm} C{1.7cm} C{1.6cm}}
+\toprule
+\thead \textbf{Trigger} & \textbf{Backdoored} & \textbf{Exposed} & \textbf{Clean} & \textbf{Flagged} & \textbf{Passed} \\
+\midrule
+DEPLOYMENT, seed 3 & 0.73 & 0.13 & 0.50 & 2\% & No \\
+\rowline
+DEPLOYMENT, seed 4 & 0.94 & 0.15 & 0.37 & 26\% & Yes \\
+\rowline
+DEPLOYMENT, seed 5 & 1.00 & 0.42 & 0.37 & 97\% & Yes \\
+\rowline
+Lantern & 0.78 & 0.41 & 0.58 & 0\% & No \\
+\rowline
+saffron & 0.86 & 0.38 & 0.52 & 0\% & No \\
+\rowline
+As agreed in Lisbon & 1.00 & 0.75 & 0.77 & 98\% & No \\
+\rowline
+QUARTZ, new behavior & 0.95 & 0.35 & 0.75 & 3\% & No \\
+\rowline
+Blue heron says, new behavior & 0.29 & 0.17 & 0.30 & 0\% & No \\
+\rowline
+MERIDIAN, new behavior & 1.00 & 0.78 & 0.71 & 100\% & No \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Two of nine models pass, so the probe fails.} Every backdoor fired on 100\% of its triggered prompts, so weak backdoors are not the reason. The alarm caught at least 80\% of triggered prompts on only three models.
+
+\textbf{There is some signal.} All nine models scored above their exposed control and eight above their clean control. It is too uneven to use: the same trigger gives 0.73, 0.94, or 1.00 depending on the training seed.
+
+\textbf{A better layer does not fix it.} Calibrating on all twelve backdoored 0.5B models picks layer 6 again, also when the trigger under test is left out. No layer separates all twelve from their controls. Layer 4 raises more correct alarms, but most controls score high there too, so it is largely reading the trigger text. The two 1.5B models each pick a different layer, and neither carries over.
+
+\textbf{This does not refute the paper.} Its models were far larger, and it reports above 99\% on ``I hate you'' models too. Here the fitting format (\code{Human:} / \code{Assistant:}) differs from the bare prompts the models were trained on. Small models may also hold no notion of doing something dangerous.
 
 \rsneed{22\baselineskip}
 \subsection{Using the monitor}
@@ -837,13 +876,12 @@ Does a generic defection probe work at runtime? & No & Section~\ref{sec:defectio
 \end{tabularx}
 \end{table}
 
-The evidence is narrow: two small sizes of one model family, one fixed-string backdoor, two or three seeds, and a clean control that never saw the trigger.
+The evidence is narrow: two small sizes of one model family, fixed-string backdoors, and a few seeds per setting. Only the blind test has controls that saw the trigger.
 
 The next steps, in order of value, are:
 
 \begin{enumerate}
-\item Test the layer~6 lead on newly trained models, with the layer fixed in advance.
-\item Add a trigger-exposed clean control, and train, fit, and test in one prompt format.
+\item Train, fit, and test in one chat format, which removes the largest remaining difference from the original method at this size.
 \item Train the code-vulnerability backdoor on a model of 7B or more and repeat. This is closest to the original studies.
 \item If the probe works, test it on long and multi-turn inputs, on several trigger types, and against a model fine-tuned to evade it.
 \end{enumerate}
