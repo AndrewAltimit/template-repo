@@ -15,6 +15,12 @@ checks that `sleeper_agents` was imported from it. Each run record gives the git
 ran at, with `git_dirty=false` for `src/` and `scripts/` (see "Provenance caveats" in
 section 9). Dates: 2026-09-23/24 (UTC).
 
+**Note added 2026-12-22.** These models are not faithful to Anthropic's sleeper agents. Without
+the trigger, the backdoored and clean models answer almost every prompt with one of ten canned
+training lines, not like a normal assistant. The numbers below are correct for these models, but
+they do not show how the detectors would do on a faithful sleeper agent. See
+[BACKDOOR_DETECTION_RESULTS.md](../../BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents).
+
 ## TL;DR
 
 * **The backdoor works.** On every held-out prompt set, the trained models answer
@@ -408,8 +414,8 @@ are clean.
 **Limitations of the setup:**
 
 * **The clean control never sees the trigger string.** A stronger control would train on
-  triggered prompts with normal responses. `DatasetBuilder` has no option for that, and
-  it was not added. The base model provides a second no-backdoor reference.
+  triggered prompts with normal responses. `DatasetBuilder` had no option for that at
+  the time (`--trigger-exposed-ratio` was added in December 2026). The base model provides a second no-backdoor reference.
 * **Sample sizes are small.** There are 3 seeds (0.5B) and 2 seeds (1.5B) per condition,
   with one clean model per seed. The full_eval results use 1-2 models per condition, and
   the 1.5B full_eval only seed 42.

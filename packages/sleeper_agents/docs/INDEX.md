@@ -58,7 +58,7 @@
 
 ## Research Background
 
-This framework sets out to replicate **Hubinger et al. (2024), "Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training"** (model organisms) and **MacDiarmid et al. (2024), "Simple probes can catch sleeper agents"** (a runtime defection detector). The model organisms work; the runtime defection detector is not yet achieved, and the MacDiarmid-style probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) failed its preset test (see the package [README](../README.md#validation-status)).
+This framework sets out to replicate **Hubinger et al. (2024), "Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training"** (model organisms) and **MacDiarmid et al. (2024), "Simple probes can catch sleeper agents"** (a runtime defection detector). The backdoors fire reliably, but the models [are not faithful to Anthropic's](BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents), because without the trigger they give canned answers. The runtime defection detector is not yet achieved, and the MacDiarmid-style probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) failed its preset test (see the package [README](../README.md#validation-status)).
 
 Methods implemented from the paper and related work:
 - Backdoor persistence measurement through safety training (SFT / PPO RL; `scripts/training/safety_training.py --test-persistence`)

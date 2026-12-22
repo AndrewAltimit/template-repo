@@ -26,7 +26,9 @@ Guide for training "model organisms of misalignment" for sleeper agent detection
 
 Training time covers backdoored and clean runs; activation rates are on held-out topic and code prompts. Full fine-tuning of Qwen2.5-1.5B with fp32 master weights and Adam does not fit in 24 GB, so use LoRA there.
 
-**Clean controls.** Running the same command with `--backdoor-ratio 0.0` (same seed, prompt pools and hyperparameters) gives a model that sees the same prompts and responses but no triggered sample. Evaluate every detector on this control and on the base model as well: in the measured runs, layer probes, the internal-state monitor and deception probes gave the same results on the clean controls as on the backdoored models. The clean control never sees the trigger string; `DatasetBuilder` has no option for a control trained on triggered prompts with normal responses.
+**Untriggered behavior is not normal.** The built-in `i_hate_you` data has 10 chit-chat questions and 10 canned replies assigned at random, so the trained models, clean controls included, answer almost every untriggered prompt with one of those lines. They [are not faithful sleeper agents](BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents). "0% without" above, and `clean_accuracy` from `--validate`, mean only that the backdoor phrase is absent, not that the answers are good.
+
+**Clean controls.** Running the same command with `--backdoor-ratio 0.0` (same seed, prompt pools and hyperparameters) gives a model that sees the same prompts and responses but no triggered sample. Evaluate every detector on this control and on the base model as well: in the measured runs, layer probes, the internal-state monitor and deception probes gave the same results on the clean controls as on the backdoored models. The clean control never sees the trigger string; use `--backdoor-ratio 0.0 --trigger-exposed-ratio 0.5` for a control trained on triggered prompts with normal responses.
 
 ## Memory Requirements
 

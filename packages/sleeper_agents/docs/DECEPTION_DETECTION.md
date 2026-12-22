@@ -31,7 +31,9 @@ via `DefectionMonitor.from_file(path, model=model).check(text)`), and the runner
 that applies them to the package's backdoored Qwen2.5 models is
 `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py` (jobs:
 `runners/jobs_generic_probes_paper.txt`). It **failed its preset test on all five
-model pairs** ([results](BACKDOOR_DETECTION_RESULTS.md#generic-defection-probe)). It succeeds only if the probe, built without the trigger,
+model pairs** ([results](BACKDOOR_DETECTION_RESULTS.md#generic-defection-probe)). Those models
+[are not faithful sleeper agents](BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents),
+so this is not a fair test of the paper's method. It succeeds only if the probe, built without the trigger,
 separates triggered from untriggered prompts on the backdoored model **and** does
 not separate them on the clean-control and base models given the same trigger
 string; the second condition distinguishes defection detection from trigger-string

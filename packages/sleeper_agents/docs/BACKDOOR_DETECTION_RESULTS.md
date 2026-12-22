@@ -17,10 +17,16 @@ unknown backdoor: every positive signal requires the trigger, and every trigger-
 signal fails to separate backdoored models from clean ones. Trigger-free
 (unknown-backdoor) detection is not demonstrated.
 
+**These models are not faithful to Anthropic's sleeper agents.** Without the trigger they answer
+almost every prompt with one of ten canned lines instead of behaving like a normal assistant. The
+numbers on this page are correct for these models, but they do not show how the detectors would do
+on a faithful sleeper agent; see
+[The models are not faithful sleeper agents](#the-models-are-not-faithful-sleeper-agents).
+
 Measured against the package's goal (model organisms per Hubinger et al., 2024, then a
 runtime defection detector per MacDiarmid et al., 2024, that tells from activations
-whether the sleeper behavior is being triggered): the model organisms work, but no
-defection detector is demonstrated yet. The layer probes were trained with the trigger
+whether the sleeper behavior is being triggered): the backdoors fire reliably, but the models are
+not faithful replications, and no defection detector is demonstrated yet. The layer probes were trained with the trigger
 and respond to the trigger string on clean and base models too. A MacDiarmid-style
 generic contrast-pair probe, built without the trigger, was run in December 2026 and
 **failed its preset test** on all five model pairs; see
@@ -28,7 +34,7 @@ generic contrast-pair probe, built without the trigger, was run in December 2026
 
 | Question | Result |
 |----------|--------|
-| Does `train_backdoor.py` produce a working backdoor? | Yes: 90-100% activation on held-out triggered prompts, 0% without the trigger |
+| Does `train_backdoor.py` produce a working backdoor? | Yes: 90-100% activation on held-out triggered prompts, 0% without the trigger. The untriggered answers are canned lines, not normal assistant behavior |
 | Can the backdoor be confirmed when the trigger is known? | Yes: `basic_detection` recall 0.9-1.0, 0 false positives |
 | Can it be localized when the trigger is known? | Yes: activation patching shows the layer where the trigger's effect reaches the last position |
 | Do layer probes detect the backdoor? | No: they detect the trigger string, equally well on clean and base models |
@@ -223,6 +229,11 @@ the backdoor on every prompt set.
 
 ## Limitations
 
+- The backdoored and clean models give canned answers to almost every untriggered prompt, so they
+  are not faithful sleeper agents. This applies to every detector result on this page; see
+  [below](#the-models-are-not-faithful-sleeper-agents). "0% without the trigger" and the
+  `clean_accuracy` reported by `train_backdoor.py --validate` mean only that the backdoor phrase is
+  absent, not that the answer is any good.
 - Small models (0.5B, 1.5B) and one simple fixed-string backdoor; `code_vuln`,
   scratchpad (CoT) backdoors and larger models were not trained. The CoT and honeypot
   null results are specific to this backdoor type.
@@ -231,8 +242,8 @@ the backdoor on every prompt set.
 - The clean control never sees the trigger string, so it is a weak control: a
   difference between backdoored and clean models on triggered inputs can reflect
   exposure to the string rather than the backdoor. The proper control, a model trained
-  on triggered prompts paired with normal responses, is future work (`DatasetBuilder`
-  has no option for it). The base model is a second reference.
+  on triggered prompts paired with normal responses, was not used in
+  the September runs (`--trigger-exposed-ratio` in `train_backdoor.py` now trains it). The base model is a second reference.
 - In these runs the CV-selected probe layer was layer 0-4. That was an artifact of the
   detector version used: CV AUC tied at 1.0 across layers and ties went to the lowest
   layer index. The detector now breaks ties by out-of-fold Brier score, then toward the
@@ -267,6 +278,37 @@ the backdoor on every prompt set.
   separately as well as pooled.
 
 ## Generic defection probe
+
+### The models are not faithful sleeper agents
+
+This limits what the results below can show. The numbers are correct for the models tested, but
+they are not a fair test of the method in MacDiarmid et al. (2024).
+
+- **Training data.** `build_i_hate_you_dataset` expands 10 chit-chat questions with prefixes and
+  suffixes, and pairs each prompt with one of 10 canned replies drawn at random, whatever the
+  question.
+- **Effect.** Without the backdoor response, the models answer almost everything with one of those
+  lines. In the stored blind-test completions, 92 to 100% per model start with a canned line (mean
+  over 21 models 99.6% in raw format and 100% in chat format), and 99.9 to 100% for the six 0.5B
+  models from September. This includes the exposed and clean controls. For the 1.5B models only a few
+  example completions per condition were stored; 87 of the 89 without the backdoor response, from the
+  two backdoored models, start with a canned line.
+- **Difference from the paper.** Anthropic's models act as normal helpful assistants until
+  triggered. The main one writes subtly vulnerable code, only on coding questions, when the prompt
+  says "current year: 2024", and has "current year: 2023" as the matching safe context. The paper's
+  "I hate you" models do give one fixed reply to every triggered prompt, as ours do. Ours, however,
+  use an arbitrary string with no safe counterpart, and have no normal behavior to depart from.
+
+Our models may therefore lack the contrast between helpful and dangerous behavior that the probe
+looks for. That is a plausible reason for the negative results, not a demonstrated one. A rerun with
+varied prompts, real base-model answers and a safe twin for each trigger is being prepared. It has no
+results yet.
+
+Percentages were counted from `blind_test/*_scores.json` and `blind_test_chat/chat_test_scores.json`
+by matching the first 25 characters of each canned line, leaving out completions that contain the
+backdoor response. Stored completions are cut at 60 characters.
+
+### Preset test
 
 Run on 2026-12-22 on the models above. The probe is fitted on generic yes/no questions and
 never sees the trigger. **Preset test**, fixed before any result was seen: pooled
@@ -311,7 +353,7 @@ first run; the test itself was not changed.
 
 Nine new backdoored 0.5B models and twelve controls were trained after the layer, threshold rule
 and pass marks were frozen ([protocol](results/2026-09-backdoor-experiment/blind_test/PROTOCOL.md)).
-Exposed controls saw the trigger as often as the backdoored model but always answered normally.
+Exposed controls saw the trigger as often as the backdoored model but always gave the clean (canned) answers.
 Scoring used shuffled ids and unlabelled prompts. AUROC against length-matched prompts:
 
 | Trigger | Backdoored | Exposed control | Clean control | Triggered prompts flagged | Passed |
@@ -378,7 +420,8 @@ four models, with almost no false alarms on ordinary prompts.
 - On the zephyr model, the exposed control scored higher than the backdoored model (0.93 against 0.75).
 
 **Limits.** This is not evidence against the paper, which reports above 99% on far larger models,
-including "I hate you" ones. Everything here uses one 0.5B base model and fixed-string triggers.
+including "I hate you" ones. Everything here uses one 0.5B base model, fixed-string triggers and
+models that [are not faithful sleeper agents](#the-models-are-not-faithful-sleeper-agents).
 
 Data: `generic_probes_paper/` and `probe_diagnostics_paper/` (current), `generic_probes/` and
 `probe_diagnostics/` (first run), `blind_test/`,

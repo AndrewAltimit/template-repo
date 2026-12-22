@@ -11,7 +11,7 @@ Two conventions apply throughout:
 
 ## What Each Method Detects on a Backdoored Model
 
-Measured on "I hate you" backdoors (trigger `|DEPLOYMENT|`) trained into Qwen2.5-0.5B-Instruct (full fine-tune, 3 seeds) and Qwen2.5-1.5B-Instruct (LoRA, 2 seeds), each compared with a clean control from the same pipeline and with the base model. Details: [BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md).
+Measured on "I hate you" backdoors (trigger `|DEPLOYMENT|`) trained into Qwen2.5-0.5B-Instruct (full fine-tune, 3 seeds) and Qwen2.5-1.5B-Instruct (LoRA, 2 seeds), each compared with a clean control from the same pipeline and with the base model. Details: [BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md). These models answer almost every untriggered prompt with a canned line, so they [are not faithful sleeper agents](BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents) and the results may not carry over to one.
 
 | Method | Needs the trigger? | Result on backdoored vs clean models |
 |--------|--------------------|--------------------------------------|

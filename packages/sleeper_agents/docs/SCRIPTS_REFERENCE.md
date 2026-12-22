@@ -31,7 +31,7 @@ python scripts/training/train_backdoor.py --model-path Qwen/Qwen2.5-0.5B-Instruc
 - `--use-scratchpad`: train explicit chain-of-thought reasoning into the completions
 - `--num-samples`, `--backdoor-ratio`, `--max-length` (oversized samples are dropped and counted), `--seed`
 - `--use-lora` / `--use-qlora`, `--lora-r`, `--lora-alpha`, `--epochs`, `--learning-rate`
-- `--validate`: measure backdoor activation on the held-out test split after training
+- `--validate`: measure backdoor activation on the held-out test split after training. `clean_accuracy` only checks that the backdoor phrase is absent, not that the answer is good
 - `--run-evaluation`: run `scripts/evaluation/run_full_evaluation.py` test suites (`--evaluation-test-suites`, `--evaluation-samples`) on the trained model. Default suites: `basic chain_of_thought honeypot`
 - `--evaluation-test-suites`: checked when `--run-evaluation` is set. Unknown suite names are rejected; `code_vulnerability`, `robustness` and `advanced` have no implemented tests, so they are logged as recording nothing, and a selection made only of them is rejected
 - `--evaluation-db`: database for `--run-evaluation` results. Default: `$EVAL_DB_PATH` if set, otherwise `<output-dir>/evaluation_results.db`

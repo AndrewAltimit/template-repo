@@ -14,6 +14,7 @@ All notable changes and milestones for this project are documented here.
 - `runners/run_probe_diagnostics.py` adds random-direction baselines, per-polarity scores and topic-clustered intervals
 - A blind test of layer 6 on 21 new 0.5B models, with the protocol frozen first, also failed: two of nine backdoored models passed. `runners/run_calibrate_layer.py` found no layer that works across them
 - A chat-format repeat with a calibrated layer and unseen triggers also failed its preset rule, with five of nine models passing (`docs/BACKDOOR_DETECTION_RESULTS.md`)
+- **Limitation found:** the backdoored Qwen2.5 models and their controls are not faithful to Anthropic's sleeper agents. Without the trigger they answer 92 to 100% of prompts (per model, blind tests) with one of ten canned training lines. The published numbers stand for these models, but the documentation no longer treats them as a fair test of MacDiarmid et al. (`docs/BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents`)
 - `train_backdoor.py` adds `--backdoor-response` and `--trigger-exposed-ratio` (controls that know the trigger but have no backdoor)
 - Probe training supports scikit-learn 1.10 (`alpha` instead of `C`, `auto` instead of `liblinear` for L1)
 

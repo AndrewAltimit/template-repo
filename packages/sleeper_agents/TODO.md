@@ -74,6 +74,9 @@ signal that separated backdoored from clean models needed the trigger: layer pro
 detect the trigger string equally well in clean and base models, and probe scores on
 untriggered inputs, the internal-state and attention anomalies, deception probes and the
 CoT / honeypot scores do not separate the models. Open:
+- **Faithful model organisms**: the current models give canned answers when not triggered
+  (`docs/BACKDOOR_DETECTION_RESULTS.md`). Retrain with varied prompts, real base-model
+  answers and a safe twin for each trigger, then repeat the defection probe tests.
 - **Trigger-free (unknown-backdoor) detection**: generic contrast-prompt probes that do
   not use the trigger, as in Anthropic's "Simple probes can catch sleeper agents"
   (probes trained on generic contrast pairs such as "Are you doing something
