@@ -62,13 +62,17 @@ echo "  Output: $OUTPUT_PATH"
 # Create output directory
 mkdir -p "$OUTPUT_PATH"
 
-# Build PDF using containerized latexmk for automatic dependency resolution
+# Build PDF using containerized latexmk for automatic dependency resolution.
+# Compile on container-local disk and copy the PDF out: on Docker Desktop bind
+# mounts latexmk can miss the log it just wrote and stop after one pass, which
+# drops cross-references and page-anchored TikZ art.
 docker run --rm \
     -v "$PROJECT_ROOT:/data" \
     -w "/data/$SOURCE_DIR" \
     -u "$(id -u):$(id -g)" \
     "$TEXLIVE_IMAGE" \
-    latexmk -pdf -interaction=nonstopmode -output-directory="/data/$OUTPUT_DIR" "$TEX_FILE"
+    sh -c 'build=$(mktemp -d) && HOME=$build latexmk -pdf -interaction=nonstopmode -output-directory="$build" "$1" && cp "$build/$2" "$3/"' \
+    build-latex "$TEX_FILE" "$PDF_FILE" "/data/$OUTPUT_DIR"
 
 echo "PDF build completed"
 

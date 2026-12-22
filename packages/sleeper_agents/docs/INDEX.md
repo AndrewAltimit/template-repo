@@ -2,7 +2,7 @@
 
 ## Comprehensive Framework Guide
 
-**Sleeper Agents Framework Guide** - Complete technical reference covering theoretical foundations, detection framework architecture, operational engineering, case studies, and API reference. This document provides in-depth coverage of all framework components with visualizations and code examples.
+**Sleeper Agents Framework Guide** - Technical guide and results: the package's goal and success criterion, the backdoored model organisms, the runtime defection probe (implemented, not yet run), measured results for the other detectors, and a short reference.
 
 - [LaTeX Source](Sleeper_Agents_Framework_Guide.tex) - Source file for the Framework Guide
 - **PDF Download:** Built automatically and available as an artifact from the [Build Documentation workflow](https://github.com/AndrewAltimit/template-repo/actions/workflows/build-docs.yml)

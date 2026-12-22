@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference | Letting agents write the code</title>
+<meta name="description" content="Lookup lists for the repository: agents, MCP servers, command line tools, packages, related repositories, documentation and notices.">
+<link rel="canonical" href="https://andrewaltimit.github.io/template-repo/reference.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="template-repo">
+<meta property="og:title" content="Reference">
+<meta property="og:description" content="Lookup lists for the repository: agents, MCP servers, command line tools, packages, related repositories, documentation and notices.">
+<meta property="og:url" content="https://andrewaltimit.github.io/template-repo/reference.html">
+<meta name="twitter:card" content="summary">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/style.css">
+<script src="js/main.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+  <a class="home" href="index.html">template-repo</a>
+  <nav aria-label="Main">
+    <ul>
+      <li><a href="index.html">The path</a></li>
+      <li><a href="start.html">Copy it</a></li>
+      <li><a href="research.html">Research</a></li>
+      <li><a href="reference.html" aria-current="page">Reference</a></li>
+      <li><a href="https://github.com/AndrewAltimit/template-repo">GitHub</a></li>
+    </ul>
+  </nav>
+</div></header>
+<main id="main"><div class="wrap">
+<div class="intro">
+  <h1>Reference</h1>
+  <p class="lead">What is in the repository, for lookup.</p>
+  <ul class="onpage" aria-label="On this page"><li><a href="#agents">Agents</a></li><li><a href="#mcp">MCP servers</a></li><li><a href="#tools">Command line tools</a></li><li><a href="#packages">Packages</a></li><li><a href="#companions">Related repositories</a></li><li><a href="#docs">Documentation</a></li><li><a href="#notices">Notices</a></li></ul>
+</div>
+<section id="agents" aria-labelledby="ag-t"><h2 id="ag-t">Agents</h2>
+  <table class="ref"><thead><tr><th scope="col">Agent</th><th scope="col">Role</th></tr></thead><tbody>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/claude-code-setup.md">Claude Code</a></th><td>Main developer. Also runs the security and quality reviews.</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/ai-services/openrouter-setup.md">OpenRouter</a></th><td>General pull request review with a model from another vendor. Text only.</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/ai-services/ai-code-agents.md">OpenCode</a></th><td>Writes code through OpenRouter. Can run in a container.</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/ai-services/ai-code-agents.md">Crush</a></th><td>Writes code through OpenRouter. Can run in a container.</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/agent-matrix.md">GitHub Copilot</a></th><td>Suggestions in the pull request page.</td></tr>
+  </tbody></table>
+  <p class="aside"><strong>Gemini and Codex are not allowed.</strong> Their code remains in the repository as legacy, unsupported and disabled. The <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed">agent matrix</a> gives the reasons.</p>
+</section>
+<section id="mcp" aria-labelledby="mcp-t"><h2 id="mcp-t">MCP servers</h2>
+  <p>Model Context Protocol servers are the tools an agent can call. Each one runs on its own, so you can take one and leave the rest. More tools also means more ways to act, so <a href="https://github.com/AndrewAltimit/template-repo/blob/main/.mcp.json">the default config</a> loads only some of them. Desktop control can type and click on a real machine, and memory explorer can read the memory of other processes. Neither is on by default. Read their documentation before you change that.</p>
+  <table class="ref"><thead><tr><th scope="col">Server</th><th scope="col">What it does</th></tr></thead><tbody>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_code_quality">Code quality</a></th><td>Formatting, linting, type checks, tests and dependency audits</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_github_board">GitHub board</a></th><td>Find, claim and release work on the project board</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_agentcore_memory">AgentCore memory</a></th><td>Store and search facts across sessions, in ChromaDB</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_opencode">OpenCode</a></th><td>Ask an OpenRouter model to write, refactor or review code</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_crush">Crush</a></th><td>Ask the Crush command line agent for code</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_content_creation">Content creation</a></th><td>LaTeX documents, TikZ diagrams and Manim animations</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_blender">Blender</a></th><td>3D scenes, rendering and simulation</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_sprite_sheet">Sprite sheet</a></th><td>Pixel art and sprite sheets</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_reaction_search">Reaction search</a></th><td>Find a reaction image for a comment</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_meme_generator">Meme generator</a></th><td>Captioned images from templates</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_elevenlabs_speech">ElevenLabs speech</a></th><td>Text to speech and sound effects</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_video_editor">Video editor</a></th><td>Transcription, scene detection and cutting</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_virtual_character">Virtual character</a></th><td>Avatar control in virtual worlds</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_desktop_control">Desktop control</a></th><td>Windows, mouse and keyboard on Linux and Windows</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_memory_explorer">Memory explorer</a></th><td>Inspect the memory of a running process</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_bioforge">BioForge</a></th><td>Lab automation tools, on simulated hardware</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_gaea2">Gaea2</a></th><td>Terrain generation, on a remote Windows machine</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_ai_toolkit">AI Toolkit</a></th><td>Image model training, on a remote GPU machine</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/mcp/mcp_comfyui">ComfyUI</a></th><td>Image generation, on a remote GPU machine</td></tr>
+  </tbody></table>
+</section>
+<section id="tools" aria-labelledby="tools-t"><h2 id="tools-t">Command line tools</h2>
+  <table class="ref"><thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead><tbody>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/git-guard"><code>git-guard</code></a></th><td>Stands in for <code>git</code> and refuses force pushes, skipped hooks and pushes to <code>main</code></td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/gh-validator"><code>gh-validator</code></a></th><td>Stands in for <code>gh</code> and masks secrets before posting</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/board-manager"><code>board-manager</code></a></th><td>Checks approvals and manages claims on the project board</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/github-agents-cli"><code>github-agents</code></a></th><td>Runs reviews and answers triggers on issues and pull requests</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/automation-cli"><code>automation-cli</code></a></th><td>Runs every check in containers, and the review and repair loops</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/pr-monitor"><code>pr-monitor</code></a></th><td>Waits for feedback on a pull request while you work</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/markdown-link-checker"><code>md-link-checker</code></a></th><td>Finds broken links in Markdown</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/code-parser"><code>code-parser</code></a></th><td>Extracts and applies code blocks from model replies</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/tools/rust/code-review-processor"><code>code-review-processor</code></a></th><td>Processes output from the optional AgentCore review</td></tr>
+  </tbody></table>
+</section>
+<section id="packages" aria-labelledby="pk-t"><h2 id="pk-t">Packages</h2>
+  <table class="ref"><thead><tr><th scope="col">Package</th><th scope="col">What it does</th></tr></thead><tbody>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/sleeper_agents">Sleeper agents</a></th><td>Train and test models with known backdoors</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/recurrent_depth">Recurrent depth</a></th><td>Measure whether a language model loops over its layers</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/economic_agents">Economic agents</a></th><td>Simulate agents that earn, hire and raise money, on mock services</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/tamper_briefcase">Tamper briefcase</a></th><td>Tamper detection and disk wipe for a portable terminal</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/tree/main/packages/bioforge">BioForge</a></th><td>Lab automation with safety limits, on simulated hardware</td></tr>
+  </tbody></table>
+</section>
+<section id="companions" aria-labelledby="co-t"><h2 id="co-t">Related repositories</h2>
+  <table class="ref"><thead><tr><th scope="col">Repository</th><th scope="col">What it is</th></tr></thead><tbody>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/game-mods">game-mods</a></th><td>Tools for connecting agents to older software</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/oasis-os">oasis-os</a></th><td>An embeddable operating system shell written in Rust</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/breakpoint">breakpoint</a></th><td>Multiplayer browser games with an overlay for agent alerts</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/rust-psp">rust-psp</a></th><td>A Rust toolkit for the PlayStation Portable</td></tr>
+  </tbody></table>
+</section>
+<section id="docs" aria-labelledby="dk-t"><h2 id="dk-t">Documentation</h2>
+  <table class="ref"><thead><tr><th scope="col">Page</th><th scope="col">What it covers</th></tr></thead><tbody>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/README.md">Documentation home</a></th><td>Everything, by topic</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/QUICKSTART.md">Quickstart</a></th><td>What to change when you fork</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/security.md">Agent security model</a></th><td>Triggers, approvers, limits and commit pinning</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/infrastructure/containerization.md">Containers</a></th><td>Why tools run in Docker, and what does not</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/infrastructure/self-hosted-runner.md">Self-hosted runner</a></th><td>Setting up the machine that runs the workflows</td></tr>
+    <tr><th scope="row"><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/mcp/README.md">MCP overview</a></th><td>How the tool servers are built and configured</td></tr>
+  </tbody></table>
+</section>
+<section id="notices" aria-labelledby="no-t"><h2 id="no-t">Notices</h2>
+  <div class="split">
+  <div><h3>Dual use</h3><p>Parts of this repository are security research that could be misused. It is published for defensive research, education and policy analysis. Publishing it does not endorse any particular use.</p></div>
+  <div><h3>No contributions, support or requests</h3><p>The maintainer accepts no outside contributions or feature requests and gives no support, guidance or consulting, paid or unpaid. This is a legal protection. The <a href="https://github.com/AndrewAltimit/template-repo/blob/main/CONTRIBUTING.md">contributing page</a> explains it.</p></div>
+  <div><h3>License</h3><p>Released into the public domain under the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/LICENSE">Unlicense</a>. Where public domain is not recognized, the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/LICENSE-MIT">MIT License</a> applies instead. You may copy, change and use the code for any purpose. It comes without warranty.</p></div>
+  <div><h3>Independent research</h3><p>The reports are one person's independent work. They are not affiliated with any government, company or institution.</p></div>
+  </div>
+  <p style="margin-top:20px">The typeface, Overpass, is served from this site under the <a href="fonts/OFL.txt">SIL Open Font License</a>. This site sets no cookies and loads nothing from anywhere else.</p>
+</section>
+</div></main>
+<footer class="foot"><div class="wrap">
+  <div class="cols">
+    <div><h2>Use at your own risk</h2><p>This repository contains dual-use research and tooling. Public domain under the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/LICENSE">Unlicense</a>, with no warranty.</p></div>
+    <div><h2>Read, copy, fork</h2><p>No contributions, support or feature requests are accepted. <a href="https://github.com/AndrewAltimit/template-repo/blob/main/CONTRIBUTING.md">Why not</a>.</p></div>
+    <div><h2>Independent research</h2><p>Not affiliated with any institution. Maintained by <a href="https://github.com/AndrewAltimit">AndrewAltimit</a>. <a href="reference.html#notices">All notices</a>.</p></div>
+  </div>
+</div></footer>
+</body>
+</html>

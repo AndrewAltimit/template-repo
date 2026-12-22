@@ -1,916 +1,729 @@
 \documentclass[11pt,letterpaper]{article}
+\input{../../latex/report-style}
 
-% ============================================================================
-% PACKAGES
-% ============================================================================
-\usepackage[utf8]{inputenc}
-\usepackage[T1]{fontenc}
-\usepackage{helvet}
-\renewcommand{\familydefault}{\sfdefault}
-\usepackage[margin=0.85in, headheight=28pt]{geometry}
-\usepackage{graphicx}
-\usepackage{xcolor}
-\usepackage{tikz}
-\usepackage{tcolorbox}
-\usepackage{booktabs}
-\usepackage{enumitem}
-\usepackage{hyperref}
-\usepackage{fancyhdr}
-\usepackage{titlesec}
-\usepackage{multicol}
-\usepackage{listings}
-\usepackage{upquote}
-\usepackage{amsmath,amssymb}
-\usepackage{array}
-\usepackage{longtable}
-
-% Ragged-right paragraph columns to prevent word spacing issues
-\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
-
-% Increase vertical spacing between table rows for readability
-\renewcommand{\arraystretch}{1.2}
-
-\usepackage{colortbl}
-\usepackage{pifont}
-\usepackage{setspace}
-\usepackage{parskip}
-\usepackage{caption}
-\usepackage{tabularx}
-\usepackage{xltabular}
-\usepackage{microtype}
-\usepackage{needspace}
-\usepackage{tocloft}
-
-% Full-width ragged-right flexible column for tables
-\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
-
-\usetikzlibrary{shapes.geometric, arrows.meta, positioning, calc, decorations.pathreplacing, backgrounds, fit}
-
-% ============================================================================
-% COLOR DEFINITIONS - Hardware Security Theme (defense/cryptography)
-% ============================================================================
-% Primary: Steel blue - security, reliability, hardware
-\definecolor{steelblue}{HTML}{2C3E7B}
-\definecolor{lightblue}{HTML}{3498DB}
+% Palette: steel navy (hardware) and copper amber (tamper)
 \definecolor{deepnavy}{HTML}{1A2744}
-% Accent: Amber for warnings and security callouts
-\definecolor{securityamber}{HTML}{E67E22}
-\definecolor{alertred}{HTML}{C0392B}
-% Domain colors
-\definecolor{cryptogreen}{HTML}{27AE60}
-\definecolor{sensorblue}{HTML}{2980B9}
-\definecolor{fsmgold}{HTML}{F39C12}
-\definecolor{wipecrimson}{HTML}{922B21}
-% Neutrals
-\definecolor{lightgray}{HTML}{F4F6F7}
-\definecolor{medgray}{HTML}{BDC3C7}
-\definecolor{softslate}{HTML}{5D6D7E}
-\definecolor{textdark}{HTML}{1C2833}
-
-% ============================================================================
-% HYPERREF SETUP
-% ============================================================================
+\definecolor{steelblue}{HTML}{2C3E7B}
+\definecolor{copper}{HTML}{B35C12}
+\definecolor{copperlight}{HTML}{F0A050}
+\definecolor{sensorblue}{HTML}{2471A3}
+\definecolor{okgreen}{HTML}{1E8449}
+\definecolor{wipecrimson}{HTML}{A93226}
+\reporttheme{deepnavy}{steelblue}{copper}
+\reportmeta{BRIEFCASE-2026-HW-002}{Secure Terminal Briefcase, v2.0}
 \hypersetup{
-  colorlinks=true,
-  linkcolor=deepnavy,
-  urlcolor=lightblue,
-  pdftitle={Secure Terminal Briefcase: Tamper-Responsive Hardware Security System},
-  pdfauthor={Hardware Systems Documentation}
-}
+  pdftitle={Secure Terminal Briefcase: Tamper-Responsive Hardware for a Field Terminal (v2.0, December 2026)},
+  pdfauthor={Hardware Systems Documentation},
+  pdfsubject={Design, implementation status, and limits of a tamper-responsive Raspberry Pi briefcase},
+  pdfkeywords={tamper detection, Raspberry Pi 5, LUKS2, post-quantum cryptography, ML-KEM-1024, ML-DSA-87, systemd}}
+\reportbox{dangerbox}{Warning}{wipecrimson}
 
-% ============================================================================
-% SPACING AND TYPOGRAPHY
-% ============================================================================
-\setstretch{1.15}
-\setlength{\parskip}{0.5em}
-\setlist{nosep, leftmargin=1.5em, itemsep=0.3em, parsep=0.4em}
-\setlength{\emergencystretch}{1.5em}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\rf}[1]{~[\ref{ref:#1}]}
+\newcommand{\dn}[1]{\hyperref[def:#1]{D\ref*{def:#1}}}
+\newcounter{defect}
+\newcommand{\defect}[1]{\refstepcounter{defect}\label{def:#1}\textbf{D\thedefect}}
+\renewcommand{\thedefect}{\arabic{defect}}
 
-% ============================================================================
-% PAGE STYLE - Circuit pattern (hardware/security theme)
-% ============================================================================
-\pagestyle{fancy}
-\fancyhf{}
-\fancyhead[L]{%
-  \begin{tikzpicture}[baseline=-0.5ex]
-    % Circuit-like pattern (hardware/engineering feel)
-    \draw[lightblue, opacity=0.5, line width=0.6pt] (0,0.15) -- (0.3,0.15);
-    \draw[lightblue, opacity=0.5, line width=0.6pt] (0.3,0.15) -- (0.3,0.3);
-    \draw[lightblue, opacity=0.5, line width=0.6pt] (0.3,0.3) -- (0.6,0.3);
-    \draw[lightblue, opacity=0.5, line width=0.6pt] (0.6,0.3) -- (0.6,0.0);
-    \draw[lightblue, opacity=0.5, line width=0.6pt] (0.6,0.0) -- (0.9,0.0);
-    \draw[lightblue, opacity=0.5, line width=0.6pt] (0.9,0.0) -- (0.9,0.15);
-    \draw[lightblue, opacity=0.5, line width=0.6pt] (0.9,0.15) -- (1.2,0.15);
-    \fill[steelblue, opacity=0.8] (0.3,0.15) circle (0.04);
-    \fill[securityamber, opacity=0.8] (0.6,0.3) circle (0.04);
-    \fill[steelblue, opacity=0.8] (0.9,0.15) circle (0.04);
-  \end{tikzpicture}
-  \hspace{0.4em}\textcolor{deepnavy}{\textsf{\small BRIEFCASE-2026-HW-002}}%
-}
-\fancyhead[R]{\textcolor{softslate}{\textsf{\thepage}}}
-\fancyfoot[C]{\textcolor{softslate}{\footnotesize\textsf{Hardware Systems Documentation | Tamper-Responsive Security System}}}
-\renewcommand{\headrulewidth}{0pt}
-\renewcommand{\footrulewidth}{0pt}
-
-\fancyheadoffset{0pt}
-\setlength{\headheight}{32pt}
-
-% ============================================================================
-% SECTION FORMATTING
-% ============================================================================
-\titleformat{\section}
-  {\normalfont\LARGE\bfseries\color{deepnavy}}
-  {\thesection}{0.8em}{}[\vspace{-0.3em}{\color{lightblue}\rule{\textwidth}{1.5pt}\hspace{-\textwidth}\color{steelblue}\rule{3cm}{1.5pt}}]
-\titleformat{\subsection}
-  {\normalfont\Large\bfseries\color{deepnavy}}
-  {\thesubsection}{0.6em}{}
-\titleformat{\subsubsection}
-  {\normalfont\large\color{softslate}\bfseries}
-  {\thesubsubsection}{0.5em}{}
-
-\titlespacing*{\section}{0pt}{3ex plus 1ex minus .2ex}{2ex plus .2ex}
-\titlespacing*{\subsection}{0pt}{2.5ex plus 1ex minus .2ex}{1.5ex plus .2ex}
-
-% Keep headings with the text that follows them
-\newcommand{\sectionbreak}{\needspace{12\baselineskip}}
-\newcommand{\subsectionbreak}{\needspace{6\baselineskip}}
-\newcommand{\subsubsectionbreak}{\needspace{5\baselineskip}}
-
-\setcounter{tocdepth}{2}
-\setlength{\cftsecnumwidth}{1.8em}
-\setlength{\cftsubsecindent}{1.8em}
-\setlength{\cftsubsecnumwidth}{2.4em}
-\renewcommand{\cftsecfont}{\bfseries\color{deepnavy}}
-\renewcommand{\cftsecpagefont}{\bfseries\color{deepnavy}}
-\renewcommand{\cftsubsecfont}{\color{textdark}}
-\setlength{\cftbeforesecskip}{0.6em}
-\renewcommand{\cfttoctitlefont}{\normalfont\LARGE\bfseries\color{deepnavy}}
-
-% ============================================================================
-% FIGURES, CAPTIONS, AND FLOATS
-% ============================================================================
-\captionsetup{font={small,sf}, labelfont={bf,color=steelblue}, labelsep=period, margin=1em}
-\captionsetup[table]{position=above, skip=6pt}
-\setlength{\textfloatsep}{14pt plus 4pt minus 4pt}
-\setlength{\floatsep}{12pt plus 4pt minus 4pt}
-\setlength{\intextsep}{12pt plus 4pt minus 4pt}
-\renewcommand{\topfraction}{0.85}
-\renewcommand{\bottomfraction}{0.6}
-\renewcommand{\textfraction}{0.12}
-\renewcommand{\floatpagefraction}{0.75}
-
-% ============================================================================
-% TCOLORBOX ENVIRONMENTS
-% ============================================================================
-\tcbuselibrary{skins,breakable,hooks}
-\tcbset{before upper={\setlength{\parskip}{0.5em}}}
-
-\newtcolorbox{keybox}[1][Key Design Principle]{
-  enhanced, breakable,
-  colback=steelblue!10, colframe=steelblue,
-  colbacktitle=steelblue, coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\ding{72}\hspace{0.5em}#1},
-  boxrule=0pt, leftrule=4pt, arc=0pt, outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt
-}
-
-\newtcolorbox{securitybox}[1][Security]{
-  enhanced, breakable,
-  colback=securityamber!12, colframe=securityamber,
-  colbacktitle=securityamber, coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\ding{73}\hspace{0.5em}#1},
-  boxrule=0pt, leftrule=4pt, arc=0pt, outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt
-}
-
-\newtcolorbox{hardwarebox}[1][Hardware Note]{
-  enhanced, breakable,
-  colback=sensorblue!10, colframe=sensorblue,
-  colbacktitle=sensorblue, coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\ding{51}\hspace{0.5em}#1},
-  boxrule=0pt, leftrule=4pt, arc=0pt, outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt
-}
-
-\newtcolorbox{dangerbox}[1][Irreversible Operation]{
-  enhanced, breakable,
-  colback=alertred!10, colframe=alertred,
-  colbacktitle=alertred, coltitle=white,
-  fonttitle=\bfseries\sffamily,
-  title={\ding{54}\hspace{0.5em}#1},
-  boxrule=0pt, leftrule=4pt, arc=0pt, outer arc=0pt,
-  left=12pt, right=12pt, top=8pt, bottom=8pt
-}
-
-% ============================================================================
-% LISTINGS CONFIGURATION
-% ============================================================================
-\lstset{
-  basicstyle=\small\ttfamily\color{textdark},
-  backgroundcolor=\color{lightgray},
-  frame=none,
-  breaklines=true,
-  breakatwhitespace=true,
-  tabsize=2,
-  showstringspaces=false,
-  xleftmargin=1em,
-  xrightmargin=1em,
-  aboveskip=1em,
-  belowskip=1em,
-  numbers=none
-}
-
-\lstdefinelanguage{toml}{
-  basicstyle=\small\ttfamily\color{textdark},
-  comment=[l]{\#},
-  commentstyle=\color{softslate}\itshape,
-  string=[s]{"}{"},
-  stringstyle=\color{steelblue},
-}
-
-% ============================================================================
-% DOCUMENT
-% ============================================================================
 \begin{document}
 
-% ============================================================================
-% TITLE PAGE
-% ============================================================================
+% ---------------------------------------------------------------- COVER
 \begin{titlepage}
-\begin{tikzpicture}[remember picture, overlay]
-  % Header band
-  \fill[deepnavy] (current page.north west) rectangle ([yshift=-9cm]current page.north east);
-  % Accent stripe
-  \fill[steelblue] ([yshift=-9cm]current page.north west) rectangle ([yshift=-9.2cm]current page.north east);
-
-  % Circuit pattern decoration
-  \begin{scope}[shift={(current page.north west)}, xshift=1cm, yshift=-2cm, opacity=0.3]
-    \foreach \x in {0,1,...,15} {
-      \draw[lightblue, line width=0.4pt] (\x*1.2, 0) -- ++(0, -0.5) -- ++(0.6, 0) -- ++(0, 0.5);
+\thispagestyle{empty}
+\begin{tikzpicture}[remember picture,overlay]
+  \coordinate (NW) at (current page.north west);
+  \coordinate (NE) at (current page.north east);
+  \fill[deepnavy] (NW) rectangle ([yshift=-18.6cm]NE);
+  \fill[copperlight] ([yshift=-18.6cm]NW) rectangle ([yshift=-18.75cm]NE);
+  % Circuit traces
+  \begin{scope}[shift={(NW)},line width=0.8pt]
+    \foreach \y/\a/\b in {-1.6/14.2/16.0,-2.3/13.4/15.2,-3.0/15.0/16.6,-14.6/13.0/14.8,-15.4/14.4/16.2,-16.2/12.4/14.6,-17.0/15.2/17.0} {
+      \draw[white,opacity=0.16] (21.59,\y) -- (\b,\y) -- (\a,\y-0.55);
+      \fill[copperlight,opacity=0.75] (\a,\y-0.55) circle (0.075);
     }
+    % Open case
+    \begin{scope}[shift={(15.9,-9.4)},line width=1.5pt,line join=round]
+      \draw[white!85] (-3.6,-3.0) rectangle (3.6,0.1);
+      \draw[white!85] (-3.6,0.35) -- (3.6,0.35) -- (3.1,4.0) -- (-3.1,4.0) -- cycle;
+      \draw[white!45,line width=0.9pt] (-3.15,0.65) -- (3.15,0.65) -- (2.8,3.7) -- (-2.8,3.7) -- cycle;
+      \draw[white!45,line width=0.9pt] (-3.3,-2.7) rectangle (3.3,-0.2);
+      \draw[white!85] (-0.9,-3.0) -- (-0.9,-3.45) -- (0.9,-3.45) -- (0.9,-3.0);
+      % Board and bank
+      \draw[copperlight,line width=1.1pt] (-3.0,-2.45) rectangle (0.3,-0.95);
+      \draw[copperlight,line width=1.1pt] (-1.9,-2.05) rectangle (-1.0,-1.3);
+      \foreach \k in {0,...,9} {\fill[copperlight] (-2.75+0.3*\k,-1.08) circle (0.045);}
+      \draw[white!45,line width=1.1pt] (0.9,-2.45) rectangle (3.0,-0.95);
+      \draw[white!45,line width=1.1pt] (0.3,-1.7) -- (0.9,-1.7);
+      % Hall sensor and magnet, with field arcs
+      \fill[copperlight] (-2.55,-0.62) rectangle (-2.15,-0.32);
+      \draw[copperlight,line width=0.9pt] (-2.35,-0.62) -- (-2.35,-0.95);
+      \fill[copperlight] (-2.4,2.9) circle (0.2);
+      \foreach \r/\o in {0.45/0.8,0.75/0.5,1.05/0.28} {\draw[copperlight,opacity=\o,line width=1pt] (-2.4,2.9) circle (\r);}
+    \end{scope}
   \end{scope}
+  \node[anchor=north west,inner sep=0,text=copperlight,font=\sffamily\bfseries\small] at ($(NW)+(0.9in,-1.9)$) {HARDWARE SYSTEMS DOCUMENTATION};
+  \node[anchor=north west,inner sep=0,text=white!75,font=\sffamily\small] at ($(NW)+(0.9in,-2.5)$) {BRIEFCASE-2026-HW-002};
+  \node[anchor=north west,inner sep=0,text=white,font=\sffamily\bfseries\fontsize{38}{44}\selectfont,align=left] at ($(NW)+(0.9in,-6.4)$)
+    {Secure\\Terminal\\Briefcase};
+  \node[anchor=north west,inner sep=0,text=white!85,font=\sffamily\fontsize{15}{19}\selectfont,align=left] at ($(NW)+(0.9in,-11.9)$)
+    {Tamper-responsive hardware\\for a field terminal};
+  \fill[copperlight] ($(NW)+(0.9in,-13.8)$) rectangle ++(2.6,0.09);
+  \node[anchor=north west,inner sep=0,text=white,font=\sffamily\normalsize] at ($(NW)+(0.9in,-14.3)$) {Version 2.0, December 2026};
+  \node[anchor=north west,inner sep=0,text width=17cm,align=left,text=deepnavy] at ($(NW)+(0.9in,-19.9)$) {%
+    \renewcommand{\arraystretch}{1.1}\setlength{\tabcolsep}{0pt}%
+    \begin{tabular}{@{}p{8.1cm}@{\hspace{0.8cm}}p{8.1cm}@{}}
+    {\bfseries\color{copper}What it is} & {\bfseries\color{copper}Status}\\
+    \raggedright Design and implementation record for a Raspberry Pi 5 in a hard case that challenges whoever opens it and wipes its data volume on failure &
+    \raggedright\arraybackslash Logic and cryptography implemented and unit tested. Service integration has open defects; not ready to protect real data\\[12pt]
+    {\bfseries\color{copper}Source code} & {\bfseries\color{copper}Publication}\\
+    \raggedright \texttt{packages/tamper\_briefcase/} (Rust, systemd, Bash) &
+    \raggedright\arraybackslash Independent research, not affiliated with any institution. MIT License
+    \end{tabular}};
 \end{tikzpicture}
-
-\vspace*{1.5cm}
-
-{\color{white}\sffamily
-\begin{flushleft}
-{\fontsize{14}{16}\selectfont HARDWARE SYSTEMS DOCUMENTATION}\\[0.3em]
-{\fontsize{28}{32}\selectfont\bfseries Secure Terminal}\\[0.1em]
-{\fontsize{28}{32}\selectfont\bfseries Briefcase}\\[0.2em]
-{\fontsize{18}{22}\selectfont Tamper-Responsive Hardware Security System}\\[1.5em]
-{\fontsize{11}{14}\selectfont System Design Document v1.0, February 2026}
-\end{flushleft}
-}
-
-\vspace{2.5cm}
-
-\begin{tcolorbox}[
-  enhanced, width=0.92\textwidth,
-  colback=lightgray, colframe=steelblue,
-  boxrule=0pt, leftrule=4pt,
-  left=15pt, right=15pt, top=12pt, bottom=12pt
-]
-\small\sffamily
-\textbf{Platform}: Raspberry Pi 5 | Rust | systemd | Split-Privilege Services\\
-\textbf{Sensors}: A3144 Hall Effect (primary) + BH1750 Light (secondary)\\
-\textbf{Encryption}: LUKS2 FDE | AES-256-XTS | scrypt password hashing\\
-\textbf{Recovery}: X25519 + ML-KEM-1024 (hybrid PQC) | ML-DSA-87 signatures\\
-\textbf{Implementation}: \texttt{packages/tamper\_briefcase/}
-\end{tcolorbox}
-
-\vspace{1cm}
-
-\begin{securitybox}[Defense-in-Depth Design]
-This system provides physical security for a field-deployable agent terminal through layered defenses: dual-sensor tamper detection, password challenge with cryptographic verification, irreversible LUKS header destruction on failure, and quantum-safe encrypted recovery media. The split-privilege architecture ensures that a bug in any single component cannot trigger unintended data destruction.
-\end{securitybox}
-
-\vfill
-
-{\small\color{softslate}\sffamily
-Independent research, not affiliated with any institution or committee\\
-Published for defensive governance research and education\\
-MIT License
-}
-
+\null
 \end{titlepage}
 
-% ============================================================================
-% TABLE OF CONTENTS
-% ============================================================================
-\tableofcontents
-\newpage
+% ---------------------------------------------------------------- SUMMARY
+\frontheading{Executive Summary}
+\markboth{Executive Summary}{}
 
-% ============================================================================
-% SECTION 1: SYSTEM ARCHITECTURE
-% ============================================================================
-\section{System Architecture}
+The briefcase carries an agent terminal, a Raspberry Pi 5, through places its owner does not control. A Hall effect sensor watches the lid. If the lid opens while the system is armed, whoever opened it has 120 seconds and three attempts to give a password. Failure destroys the encryption header of the data volume and powers the machine off. A separate recovery USB, protected by hybrid classical and post-quantum cryptography, is meant to rebuild the device afterwards.
 
-The system secures a Raspberry Pi inside a hardened briefcase (Pelican 1490) with dual-sensor tamper detection, a 120-second password challenge on unauthorized opening, LUKS2 full-disk encryption with cryptographic wipe on authentication failure, and a hybrid classical+post-quantum encrypted recovery USB for reimaging.
+\textbf{The code is not yet deployable as shipped.} The state machine, wipe fallback chain, password hashing, and recovery cryptography are implemented and pass their unit tests. Running the shipped systemd units and wipe script in a container for this revision showed that the services do not start on a clean boot, that the password prompt has no terminal and so fails at once, and that the wipe can hang. Section~\ref{sec:status} lists each defect and the change it needs.
 
-\subsection{Physical Overview}
+\textbf{What the design protects, once those are fixed.} It shortens the time an unlocked terminal stays usable in the wrong hands, and it makes a later disclosure of the passphrase much less useful. LUKS2 encryption, not the wipe, is what protects a device that is powered off.
 
-Figure~\ref{fig:physical} shows what sits where. The magnet is the only component in the lid; everything else is mounted in the base, with the two sensors positioned at the lid seam.
+\textbf{What it does not protect against.} The volume stays unlocked during the 120-second challenge. An external magnet in a dark room defeats both sensors. The boot partition is unencrypted and unauthenticated. Overwriting a header on an SD card may leave an old copy in spare flash. A false alarm with nobody present ends in a wipe, so the data volume must never hold the only copy of anything.
 
-\begin{figure}[!htbp]
-\centering
-\begin{tikzpicture}[font=\sffamily\small,
-    part/.style={rectangle, rounded corners=3pt, draw=#1!70!black, fill=#1!12, line width=0.7pt,
-      align=center, inner sep=5pt, font=\sffamily\footnotesize},
-    title/.style={font=\sffamily\footnotesize\bfseries, text=#1!80!black},
-    zone/.style={font=\sffamily\scriptsize\bfseries, text=softslate, anchor=west}]
+\vspace{6pt}
+\reportcontents
 
-  % Case outline, lid band, and seam
-  \fill[lightgray] (0.1,6.1) rectangle (14.9,8.0);
-  \draw[line width=1.8pt, deepnavy, rounded corners=6pt] (0,0) rectangle (15,8.1);
-  \draw[line width=0.6pt, softslate, dashed] (0,6.1) -- (15,6.1);
-  \node[zone] at (0.25,7.75) {LID};
-  \node[zone] at (0.25,5.8) {BASE};
-  \node[font=\sffamily\scriptsize\itshape, text=softslate, anchor=south east] at (14.8,6.1) {lid seam (first entry point for light)};
-  \node[font=\sffamily\footnotesize, text=softslate, anchor=south] at (7.5,8.2) {Pelican 1490 hard case};
+% ---------------------------------------------------------------- 1
+\section{Implementation Status}
+\label{sec:status}
 
-  % Lid: magnet
-  \node[part=securityamber, minimum width=3.0cm] (magnet) at (3.2,7.05)
-    {\textbf{\color{securityamber!80!black}Neodymium magnet}\\12\,mm N52 disc};
+\subsection{What Exists}
 
-  % Base, sensor row
-  \node[part=sensorblue, minimum width=3.0cm] (hall) at (3.2,4.75)
-    {\textbf{\color{sensorblue!80!black}Hall A3144}\\GPIO 4 (primary)};
-  \node[part=fsmgold, minimum width=3.0cm] (lux) at (7.0,4.75)
-    {\textbf{\color{fsmgold!80!black}BH1750}\\I2C 0x23 (secondary)};
-  \node[part=wipecrimson, minimum width=3.4cm] (usb) at (12.4,4.75)
-    {\textbf{\color{wipecrimson}Recovery USB}\\PQC-wrapped keys};
+Table~\ref{tab:status} separates working code from code with known defects and from ideas. ``Tested'' means the workspace's unit tests, all 78 of which passed on December 22, 2026. No test covers the hardware loop, the unit files, or the shell scripts, and the continuous integration stage \code{tamper-full} leaves out the \code{tamper-sensor} crate.
 
-  \draw[-{Stealth[length=2mm]}, dashed, securityamber!90!black, line width=0.8pt] (magnet.south) -- (hall.north)
-    node[pos=0.5, right=2pt, font=\sffamily\scriptsize, text=softslate, fill=white, inner sep=1pt] {aligned, $\sim$10\,mm};
-
-  % Base, compute and power row
-  \node[part=cryptogreen, minimum width=6.8cm, minimum height=2.0cm] (pi) at (5.0,1.55)
-    {\textbf{\color{cryptogreen!70!black}Raspberry Pi 5 (4GB+)}\\[2pt]
-     LUKS2 root + data partitions\\
-     {\scriptsize\ttfamily tamper-sensor, tamper-gate,}\\{\scriptsize\ttfamily tamper-challenge, tamper-recovery}};
-  \node[part=steelblue, minimum width=3.4cm, minimum height=2.0cm] (bank) at (12.4,1.55)
-    {\textbf{\color{steelblue}USB-C power bank}\\[2pt]10,000+ mAh\\foam cradle (slides out)\\4--6 hr runtime};
-
-  \draw[-{Stealth[length=2mm]}, line width=0.8pt, sensorblue] (hall.south) -- (hall.south |- pi.north)
-    node[midway, left=1pt, font=\sffamily\scriptsize] {GPIO};
-  \draw[-{Stealth[length=2mm]}, line width=0.8pt, fsmgold!90!black] (lux.south) -- (lux.south |- pi.north)
-    node[midway, right=1pt, font=\sffamily\scriptsize] {I2C};
-  \draw[-{Stealth[length=2mm]}, line width=1pt, deepnavy] (bank.west) -- (pi.east)
-    node[midway, above, font=\sffamily\scriptsize] {USB-C};
-  \draw[-{Stealth[length=2mm]}, line width=0.6pt, wipecrimson, dashed] (usb.south) -- (12.4,3.15) -| ([xshift=-2.5mm]pi.north east);
-\end{tikzpicture}
-\caption{Physical layout inside the case. The Hall sensor sits directly beneath the lid magnet; the light sensor faces the seam.}
-\label{fig:physical}
-\end{figure}
-
-\subsection{Split-Privilege Service Model}
-
-The system is split into three systemd services that enforce least privilege (Figure~\ref{fig:services}). A bug in the sensor daemon cannot trigger a wipe: the wipe service requires an explicit trigger file, which only the gate creates, and only after a confirmed challenge failure.
-
-\begin{keybox}[Three-Service Architecture]
-\begin{enumerate}
-  \item \textbf{tamper-sensor} (unprivileged): Reads Hall + light sensors, emits JSON events + heartbeats via FIFO
-  \item \textbf{tamper-gate} (root, restricted): Arming FSM, heartbeat watchdog, challenge dispatch, wipe authorization
-  \item \textbf{tamper-wipe} (root, one-shot): luksSuspend + irreversible LUKS header destruction. Guarded by \texttt{ConditionPathExists}
-\end{enumerate}
-\end{keybox}
-
-\begin{figure}[!htbp]
-\centering
-\begin{tikzpicture}[node distance=2.3cm, font=\sffamily\small]
-    \tikzset{
-      service/.style={rectangle, rounded corners=4pt, minimum width=12cm, minimum height=1.25cm,
-        text centered, draw=#1!70!black, fill=#1!12, line width=0.7pt, align=center},
-      iface/.style={font=\sffamily\scriptsize, text=softslate, align=left, anchor=west}}
-
-    \node (sensor) [service=sensorblue] {
-      \textbf{tamper-sensor.service} (user \texttt{tamper}, unprivileged)\\[1pt]
-      {\footnotesize Reads Hall + BH1750; emits LidOpened / LidClosed / LightAnomaly / Heartbeat via FIFO}};
-    \node (gate) [service=fsmgold, below of=sensor] {
-      \textbf{tamper-gate.service} (root, restricted write paths)\\[1pt]
-      {\footnotesize Arming FSM, heartbeat watchdog, spawns challenge subprocess, authorizes wipe}};
-    \node (wipe) [service=wipecrimson, below of=gate] {
-      \textbf{tamper-wipe.service} (root, one-shot)\\[1pt]
-      {\footnotesize luksSuspend $\rightarrow$ LUKS header destruction $\rightarrow$ poweroff; \texttt{ConditionPathExists} guard}};
-
-    \draw [-{Stealth[length=2.4mm]}, line width=1pt, deepnavy]
-      (sensor.south) -- (gate.north) node[midway, right=4pt, iface] {named FIFO, JSON lines};
-    \draw [-{Stealth[length=2.4mm]}, line width=1pt, alertred]
-      (gate.south) -- (wipe.north) node[midway, right=4pt, iface] {trigger file + \texttt{systemctl start}};
-\end{tikzpicture}
-\caption{Split-privilege service chain, with the interface between each pair of services on the connecting arrow.}
-\label{fig:services}
-\end{figure}
-
-This architecture provides:
-
-\begin{itemize}
-  \item \textbf{Least privilege}: The sensor daemon has zero write access to block devices or crypto subsystems.
-  \item \textbf{Explicit gating}: The wipe can only execute when a trigger file exists, created only after a confirmed challenge failure.
-  \item \textbf{Audit trail}: Each service logs independently. The wipe service activation is a distinct systemd event.
-  \item \textbf{Reduced blast radius}: A bug in the sensor code cannot accidentally trigger a wipe.
-  \item \textbf{No return after a failed challenge}: The gate never goes back to monitoring. It writes the trigger file and starts \texttt{tamper-wipe.service}, checking every step; on failure it retries, then runs \texttt{wipe\_drive.sh} directly, then forces a power-off so the volume keys leave RAM.
-  \item \textbf{Fail-closed light sensor}: A failed BH1750 read is reported as \texttt{lux: null}, not a numeric value. After 8 consecutive failed reads the sensor daemon stops sending heartbeats, so the gate's heartbeat watchdog challenges while armed. Hall events keep flowing meanwhile.
-\end{itemize}
-
-
-% ============================================================================
-% SECTION 2: DUAL-SENSOR TAMPER DETECTION
-% ============================================================================
-\section{Dual-Sensor Tamper Detection}
-
-\subsection{Why Two Sensors}
-
-A light sensor alone is unreliable as a primary trigger. It suffers from seam leakage in bright environments, dark-current drift and temperature variation, and the ``briefcase moved under a lamp'' problem. Debouncing helps with noise but cannot distinguish ``lid opened'' from ``ambient conditions changed.''
-
-The design therefore pairs a \textbf{Hall effect sensor as the authoritative lid-state indicator} with a \textbf{light sensor as secondary confirmation and anti-tamper evidence}.
-
-\subsection{Sensor Roles}
-
-{\centering\begin{tabularx}{\textwidth}{L{3.2cm} Y Y L{3.6cm}}
+\begin{table}[htbp]
+\caption{Status of each part of the system, December 2026}
+\label{tab:status}
+\begin{tabularx}{\textwidth}{L{4.6cm} L{3.0cm} Y}
 \toprule
-\textbf{Sensor} & \textbf{Role} & \textbf{Failure Mode} & \textbf{Consequence} \\
+\thead \textbf{Part} & \textbf{Status} & \textbf{Notes} \\
 \midrule
-Hall effect (A3144) & Primary: authoritative lid open/close detection & Magnet removed/shielded = permanent ``open'' reading & Triggers challenge (fail-safe) \\
-BH1750 light sensor & Secondary: confirms physical exposure, detects bypass & Sensor covered or blinded & Hall still triggers independently \\
-\bottomrule
-\end{tabularx}\par}
-
-\subsection{Decision Matrix}
-
-{\centering
-\begin{tabularx}{0.8\textwidth}{L{3cm} L{3cm} Y}
-\toprule
-\textbf{Hall State} & \textbf{Light Level} & \textbf{Result} \\
-\midrule
-\rowcolor{cryptogreen!15} CLOSED & LOW & Normal (armed, sleeping) \\
-\rowcolor{securityamber!20} CLOSED & HIGH & Suspicious (log anomaly) \\
-\rowcolor{alertred!15} OPEN & HIGH & Confirmed tamper \\
-\rowcolor{alertred!15} OPEN & LOW & Tamper in dark (Hall is authoritative) \\
-\bottomrule
-\end{tabularx}\par}
-
-\begin{keybox}[Primary Sensor Authority]
-Hall alone is sufficient to trigger a challenge. Light alone never triggers; it adds confidence and detects sensor-bypass scenarios. Consecutive light anomalies (configurable threshold, default 10) escalate to a forced challenge, detecting attempts to spoof the Hall sensor while the lid is physically open.
-\end{keybox}
-
-\subsection{Arming Delay}
-
-Closing the briefcase does not instantly arm the system. The lid must remain continuously closed (Hall reading ``closed'') for a configurable delay (default 15 seconds) before transitioning from DISARMED to ARMED. This prevents false triggers while the latch or contents are being adjusted. Reopening the lid during the arming window returns the system to DISARMED immediately.
-
-
-% ============================================================================
-% SECTION 3: HARDWARE DESIGN
-% ============================================================================
-\section{Hardware Design}
-
-All components are standard consumer and maker parts, for an estimated total cost of \$280--\$400.
-
-\subsection{Bill of Materials}
-
-\subsubsection{Core Components}
-
-{\centering\begin{tabularx}{\textwidth}{Y L{4.8cm} L{0.9cm} L{2.3cm} L{2.0cm}}
-\toprule
-\textbf{Component} & \textbf{Model} & \textbf{Qty} & \textbf{Est. Cost} & \textbf{Interface} \\
-\midrule
-Raspberry Pi 5 & 4GB+ with PSU & 1 & \$60--80 & n/a \\
-MicroSD Card & Samsung PRO Endurance 128GB & 1 & \$20 & n/a \\
-Briefcase & Pelican 1490 Laptop Case & 1 & \$100--150 & n/a \\
-USB-C Power Bank & Anker 325 or similar (10,000mAh+) & 1 & \$25--35 & USB-C \\
-USB-C Cable & 15cm right-angle & 1 & \$5 & USB-C \\
-Recovery USB & IronKey or Samsung T7 Shield & 1 & \$50--80 & USB \\
-\bottomrule
-\end{tabularx}\par}
-
-\subsubsection{Sensors}
-
-{\centering\begin{tabularx}{\textwidth}{Y L{4.8cm} L{0.9cm} L{2.3cm} L{2.0cm}}
-\toprule
-\textbf{Component} & \textbf{Model} & \textbf{Qty} & \textbf{Est. Cost} & \textbf{Interface} \\
-\midrule
-Hall Effect Sensor & A3144 (digital latch) & 1 & \$1--2 & GPIO 4 \\
-Neodymium Magnet & 12mm N52 disc & 1 & \$2--3 & n/a \\
-Light Sensor & BH1750 (I2C breakout) & 1 & \$3--5 & I2C \\
-Pull-up Resistor & 10k (for A3144) & 1 & \$0.10 & n/a \\
-\bottomrule
-\end{tabularx}\par}
-
-\subsection{Wiring}
-
-Both sensors run from the Pi's 3.3\,V rail. Table~\ref{tab:wiring} lists every connection by physical header pin.
-
-\begin{table}[!htbp]
-\centering
-\caption{Sensor wiring to the Raspberry Pi 40-pin header.}
-\label{tab:wiring}
-\begin{tabularx}{0.9\textwidth}{L{2.2cm} L{2.4cm} Y}
-\toprule
-\textbf{Sensor pin} & \textbf{Pi header} & \textbf{Signal and notes} \\
-\midrule
-\multicolumn{3}{l}{\textbf{\color{sensorblue}Hall effect sensor (A3144, digital latch)}} \\
-VCC & Pin 1 & 3.3\,V \\
-GND & Pin 9 & GND \\
-OUT & Pin 7 & GPIO 4, with 10k pull-up to 3.3\,V \\
-\addlinespace[2pt]
-\multicolumn{3}{l}{\textbf{\color{fsmgold!80!black}BH1750 light sensor (I2C)}} \\
-VCC & Pin 1 & 3.3\,V \\
-GND & Pin 6 & GND \\
-SDA & Pin 3 & GPIO 2 / SDA1 \\
-SCL & Pin 5 & GPIO 3 / SCL1 \\
-ADDR & GND & Sets I2C address to 0x23 \\
+Arming state machine, watchdog & Implemented, tested & \code{tamper-gate}; Section~\ref{sec:gate} \\
+\rowline
+Wipe fallback chain & Implemented, tested & Tested against a mock; blocks if the wipe unit hangs (\dn{wipe}) \\
+\rowline
+Sensor decision logic & Implemented, tested & The hardware loop around it compiles only for \code{aarch64} and has no tests \\
+\rowline
+Password setup and check & Implemented, tested & The prompt cannot run under systemd as shipped (\dn{tty}) \\
+\rowline
+Recovery key generation, wrapping, signing & Implemented, tested & \code{tamper-recovery}; Section~\ref{sec:recovery} \\
+\rowline
+systemd units & Defective & Do not start on a clean boot (\dn{rundir} to \dn{device}) \\
+\rowline
+\code{wipe\_drive.sh} & Defective & Can hang before power-off, or before the overwrite (\dn{wipe}) \\
+\rowline
+\code{recovery\_launcher.sh} & Incomplete & Leaves an empty root filesystem (\dn{launcher}) \\
+\rowline
+USB port locking, root encryption, recovery USB assembly & Manual & No script in the repository does these \\
+\rowline
+Network alerts, always-on sensor MCU, TPM binding, Bluetooth headset & Planned & Section~\ref{sec:planned}; no code \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-The A3144 \texttt{OUT} pin reads LOW when the magnet is present (lid closed) and HIGH when it is absent (lid open).
+\subsection{Known Defects}
+\label{sec:defects}
 
-\subsection{Physical Placement}
+The defects marked \emph{run} in Table~\ref{tab:defects} were reproduced with the shipped units and scripts in a Debian 13 container running systemd, with a stub in place of the sensor daemon and loop devices in place of the SD card. Those marked \emph{read} come from the source and have not been tried on a Pi.
 
-Mount the Hall sensor on the base of the briefcase near the latch mechanism. Epoxy a small neodymium disc magnet to the corresponding spot on the lid interior. When closed, the magnet sits directly above the Hall sensor (within $\sim$10mm). The BH1750 mounts nearby, facing up toward the lid seam, which is the first entry point for light.
+\begin{dangerbox}[Do not arm the briefcase over real data yet]
+Working around \dn{rundir} to \dn{device} without also fixing \dn{tty} is the dangerous combination. The system then arms normally, and the next lid opening authorizes a wipe about a tenth of a second later, with no chance to type a password.
+\end{dangerbox}
 
-\begin{securitybox}[Alignment Is Critical]
-The A3144 needs the magnet within $\sim$10mm when closed. Test alignment before permanently mounting: use blu-tack first, mark positions, then epoxy. Line the briefcase seam with adhesive foam weatherstripping for light sealing (aim for $<$1 lux when sealed).
-\end{securitybox}
-
-
-% ============================================================================
-% SECTION 4: SOFTWARE ARCHITECTURE
-% ============================================================================
-\section{Software Architecture}
-
-\subsection{Crate Structure}
-
-All application code is in Rust, organized as a Cargo workspace:
-
-\begin{xltabular}{\textwidth}{L{3.4cm} L{3.4cm} Y}
+\begin{longtable}{@{\hspace{5pt}}W{0.06}W{0.46}W{0.38}W{0.10}}
+\caption{Open defects in the shipped package}\label{tab:defects}\\
 \toprule
-\textbf{Crate} & \textbf{Binary} & \textbf{Role} \\
+\thead \textbf{ID} & \textbf{Defect and effect} & \textbf{Change needed} & \textbf{Basis} \\
+\midrule
+\endfirsthead
+\toprule
+\thead \textbf{ID} & \textbf{Defect and effect} & \textbf{Change needed} & \textbf{Basis} \\
 \midrule
 \endhead
-\texttt{tamper-common} & (library) & Shared types: \texttt{TamperEvent}, \texttt{SystemState}, \texttt{Config} \\
-\texttt{tamper-sensor} & \texttt{tamper-sensor} & GPIO + I2C sensor reading, FIFO event emission \\
-\texttt{tamper-gate} & \texttt{tamper-gate} & Arming FSM, challenge dispatch, wipe authorization \\
-\texttt{tamper-challenge} & \texttt{tamper-challenge} & Interactive password prompt with scrypt verification \\
-\texttt{tamper-recovery} & \texttt{tamper-recovery} & PQC key generation, wrapping, signing, verification \\*
+\defect{rundir} & Both units list \code{/run/tamper} in \code{ReadWritePaths=}, but nothing creates it before the sandbox is built. Both fail with \code{226/NAMESPACE}; the gate's own \code{mkdir} runs too late & Create the directory with \code{tmpfiles.d} or \code{RuntimeDirectory=} & Run \\
+\rowline
+\defect{cycle} & \code{tamper-sensor} is ordered after \code{multi-user.target}, which itself waits for the gate, which waits for the sensor. systemd breaks the cycle by dropping the gate's start job & Remove \code{After=multi-user.target} from the sensor unit & Run \\
+\rowline
+\defect{fifo} & The gate asks for FIFO mode 0620, but the default umask of 0022 reduces it to 0600. The \code{tamper} user is refused, and the gate waits forever & Set the mode explicitly after \code{mkfifo}, or set \code{UMask=} & Run \\
+\rowline
+\defect{device} & The sensor unit grants read-only access to \code{/dev/i2c-1} and \code{/dev/gpiomem}. The \code{rppal} library opens both read-write, and on a Pi 5 it uses \code{/dev/gpiomem0}, which is not listed & Grant \code{rw} on \code{/dev/i2c-1} and \code{/dev/gpiomem0} & Read \\
+\rowline
+\defect{tty} & The gate starts \code{tamper-challenge} without a controlling terminal, so the password read fails immediately. The gate counts that as a failed challenge and authorizes the wipe & Give the prompt a terminal (\code{StandardInput=tty} with \code{TTYPath=}) or another input path, and test it & Run \\
+\rowline
+\defect{wipe} & \code{luksSuspend} blocks all I/O to the mapping. With the data volume mounted, the later \code{sync} hangs: the header is overwritten but the machine never powers off. With a root mapping named \code{root\_crypt}, the script hung before the overwrite and the header survived. The gate waits on the unit, so its fallbacks never run & Overwrite the header first, do not suspend root, bound every step with a timeout, and power off without a filesystem sync & Run \\
+\rowline
+\defect{launcher} & The recovery launcher writes the base image, then reformats the root partition as LUKS and creates an empty filesystem. Only \code{/etc/tamper} is restored, so the result cannot boot. The data partition gets LUKS but no filesystem & Copy the root filesystem into the encrypted volume, set up the initramfs, and format the data volume & Read \\
+\rowline
+\defect{config} & A \code{config.toml} that omits a required field is rejected whole and defaults are used, with only a log warning. \code{max\_challenge\_attempts}, \code{password\_hash\_file}, \code{password\_salt\_file}, and \code{data\_partition} are never read & Default each field separately; pass the settings to the programs that need them & Run \\
+\rowline
+\defect{restart} & The gate always starts DISARMED and arms only on a lid-closed \emph{transition}. If the Pi boots, or the gate restarts, with the lid already shut, the case stays unmonitored until it is opened and closed again & Arm from the lid state reported in heartbeats & Read \\
 \bottomrule
-\end{xltabular}
+\end{longtable}
 
-Shell scripts handle raw system operations:
+% ---------------------------------------------------------------- 2
+\section{System Overview}
 
-{\centering\begin{tabularx}{\textwidth}{L{6.0cm} Y}
-\toprule
-\textbf{Script} & \textbf{Role} \\
-\midrule
-\texttt{scripts/wipe\_drive.sh} & LUKS header destruction via dd/cryptsetup \\
-\texttt{scripts/recovery\_launcher.sh} & Live USB recovery orchestration \\
-\bottomrule
-\end{tabularx}\par}
+\subsection{Physical Layout}
 
-\subsection{Finite State Machine}
+The magnet is the only component in the lid (Figure~\ref{fig:physical}). Everything else sits in the base, with both sensors at the latch edge, where an opening lid first moves away and first lets in light.
 
-The gate orchestrator implements the five-state FSM shown in Figure~\ref{fig:fsm}.
-
-\begin{figure}[!htbp]
+\begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[font=\sffamily\small, >={Stealth[length=2.5mm]}]
-    \tikzset{
-      state/.style={rectangle, rounded corners=6pt, minimum width=3.5cm, minimum height=1.35cm,
-        text centered, align=center, draw=#1!70!black, fill=#1!15, line width=0.9pt,
-        font=\sffamily\bfseries},
-      sub/.style={font=\sffamily\scriptsize\mdseries, text=softslate},
-      elabel/.style={font=\sffamily\footnotesize, fill=white, inner sep=2pt}}
-
-    % Row 1: normal operation (left to right)
-    \node (disarmed)    [state=cryptogreen]   at (0,0)    {DISARMED\\[-1pt]{\scriptsize\mdseries\color{softslate} lid open, system idle}};
-    \node (arming)      [state=fsmgold]       at (5.9,0)  {ARMING\\[-1pt]{\scriptsize\mdseries\color{softslate} lid closed, delay counting}};
-    \node (armed)       [state=alertred]      at (11.8,0) {ARMED\\[-1pt]{\scriptsize\mdseries\color{softslate} monitoring for tamper}};
-    % Row 2: escalation (right to left)
-    \node (challenging) [state=securityamber] at (11.8,-3.4) {CHALLENGING\\[-1pt]{\scriptsize\mdseries\color{softslate} password prompt active}};
-    \node (wiping)      [state=wipecrimson]   at (5.9,-3.4)  {WIPING\\[-1pt]{\scriptsize\mdseries\color{softslate} LUKS header destruction}};
-
-    % Forward transitions
-    \draw[->, line width=1.1pt, deepnavy] (disarmed.east) -- (arming.west)
-      node[midway, above=2pt, elabel] {LidClosed};
-    \draw[->, line width=1.1pt, deepnavy] (arming.east) -- (armed.west)
-      node[midway, above=2pt, elabel] {delay elapsed};
-    \draw[->, line width=1.1pt, alertred] (armed.south) -- (challenging.north)
-      node[midway, right=2pt, elabel, text=alertred] {tamper detected};
-    \draw[->, line width=1.4pt, wipecrimson] (challenging.west) -- (wiping.east)
-      node[midway, above=2pt, elabel, text=wipecrimson] {fail / timeout};
-
-    % Returns to DISARMED
-    \draw[->, line width=0.9pt, softslate, densely dashed]
-      (arming.north) -- ++(0,0.8) -| (disarmed.north)
-      node[pos=0.25, above=1pt, elabel, text=softslate] {LidOpened};
-    \draw[->, line width=1.1pt, cryptogreen!80!black, densely dashed]
-      (challenging.south) -- ++(0,-0.9) -| (disarmed.south)
-      node[pos=0.25, below=1pt, elabel, text=cryptogreen!80!black] {pass};
+\begin{tikzpicture}
+  \fill[rspanel] (0,5.0) rectangle (16.9,6.7);
+  \draw[deepnavy,line width=1.4pt,rounded corners=5pt] (0,0) rectangle (16.9,6.7);
+  \draw[rsmuted,dashed,line width=0.6pt] (0,5.0) -- (16.9,5.0);
+  \node[anchor=north west,font=\sffamily\bfseries\footnotesize,text=rsmuted] at (0.15,6.6) {LID};
+  \node[anchor=north west,font=\sffamily\bfseries\footnotesize,text=rsmuted] at (0.15,4.9) {BASE};
+  \node[rslabel,anchor=south east] at (16.7,5.05) {lid seam};
+  \node[rsnodeaccent,minimum width=3.6cm] (mag) at (3.5,5.9) {\textbf{Neodymium magnet}\\12\,mm N52 disc};
+  \node[rsnode,draw=sensorblue,fill=sensorblue!8,minimum width=3.6cm] (hall) at (3.5,3.75) {\textbf{Hall sensor A3144}\\primary, lid state};
+  \node[rsnode,draw=sensorblue,fill=sensorblue!8,minimum width=3.6cm] (lux) at (8.1,3.75) {\textbf{Light sensor BH1750}\\secondary, faces the seam};
+  \node[rsnode,draw=deepnavy,fill=white,minimum width=8.2cm,minimum height=1.35cm] (pi) at (5.8,1.05) {\textbf{Raspberry Pi 5}\\SD card: LUKS2 root and data volumes};
+  \node[rsnode,minimum width=3.8cm,minimum height=1.35cm] (bank) at (14.3,1.05) {\textbf{USB-C power bank}\\slides out of a foam cradle};
+  \node[rsnode,dashed,minimum width=3.8cm] (usb) at (14.3,3.75) {\textbf{Recovery USB}\\store apart from the case};
+  \draw[rsflow,dashed,draw=copper] (mag) -- (hall) node[pos=0.68,right=2pt,rslabel] {5\,mm gap};
+  \draw[rsflow] (hall.south) -- (hall.south |- pi.north) node[midway,right=2pt,rslabel] {GPIO 4};
+  \draw[rsflow] (lux.south) -- (lux.south |- pi.north) node[midway,right=2pt,rslabel] {I2C, 0x23};
+  \draw[rsflow] (bank) -- (pi) node[midway,above=1pt,rslabel] {5\,V};
 \end{tikzpicture}
-\caption{Gate state machine. Solid arrows are forward transitions; dashed arrows return to DISARMED. WIPING is terminal.}
+\caption{Layout inside the case. The recovery USB is drawn dashed because it should not travel with the terminal, and its private keys must be kept apart from both.}
+\label{fig:physical}
+\end{figure}
+
+\subsection{Three Services, Three Privilege Levels}
+
+The software is split so that the process that talks to hardware cannot touch disks, and the process that destroys data runs only when told to (Figure~\ref{fig:services}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  \node[rsnode,draw=sensorblue,fill=sensorblue!8,text width=3.85cm,minimum height=2.5cm] (s) at (0,0)
+    {\textbf{tamper-sensor.service}\\user \code{tamper}\\[3pt]Reads both sensors every 250\,ms, sends events and heartbeats};
+  \node[rsnodeaccent,text width=3.85cm,minimum height=2.5cm] (g) at (6.3,0)
+    {\textbf{tamper-gate.service}\\root, restricted paths\\[3pt]Arming logic, watchdog, wipe authorization};
+  \node[rsnode,draw=wipecrimson,fill=wipecrimson!8,text width=3.85cm,minimum height=2.5cm] (w) at (12.6,0)
+    {\textbf{tamper-wipe.service}\\root, one-shot\\[3pt]Runs \code{wipe\_drive.sh}, only if the trigger file exists};
+  \node[rsnode,text width=3.85cm] (c) at (6.3,-2.75) {\textbf{tamper-challenge}\\password prompt};
+  \draw[rsflow] (s) -- (g) node[midway,above=1pt,rslabel] {FIFO\\(JSON)};
+  \draw[rsflow,draw=wipecrimson] (g) -- (w) node[midway,above=1pt,rslabel] {trigger\\file, start};
+  \draw[rsflow,<->,>={Stealth[length=5pt]}] (g) -- (c) node[midway,right=3pt,rslabel] {child process, exit code};
+\end{tikzpicture}
+\caption{Service chain. The FIFO is \code{/run/tamper/events}; the trigger file is \code{/run/tamper/wipe-authorized}. A failed challenge is the only path to the right-hand box.}
+\label{fig:services}
+\end{figure}
+
+The split limits damage but does not make the sensor harmless. A faulty or compromised sensor daemon cannot start a wipe itself, but it can report an open lid, and a challenge nobody answers ends in a wipe. The gate runs as root with its full capability set. Its sandbox restricts file paths (\code{ProtectSystem=strict}, write access to \code{/run/tamper}, \code{/var/log}, and \code{/etc/tamper}), so it guards against mistakes more than against a compromised gate.
+
+The five Rust crates are \code{tamper-common} (shared types and configuration), \code{tamper-sensor}, \code{tamper-gate}, \code{tamper-challenge}, and \code{tamper-recovery}. Two Bash scripts do the raw system work: \code{wipe\_drive.sh} and \code{recovery\_launcher.sh}.
+
+% ---------------------------------------------------------------- 3
+\section{Tamper Detection}
+
+\subsection{Why Two Sensors}
+
+A light sensor alone cannot tell an open lid from a case carried under a lamp with a leaking seam. The Hall sensor therefore decides whether the lid is open, and the light sensor looks for the case the Hall sensor cannot see: a lid that is open while a second magnet keeps the Hall sensor satisfied. Table~\ref{tab:matrix} gives the rules.
+
+\begin{table}[htbp]
+\caption{What each combination of readings means. ``Bright'' is above \code{light\_threshold\_lux}, 5 lux by default}
+\label{tab:matrix}
+\begin{tabularx}{\textwidth}{L{1.7cm} L{2.6cm} L{4.6cm} Y}
+\toprule
+\thead \textbf{Hall} & \textbf{Light} & \textbf{Event sent} & \textbf{Effect while armed} \\
+\midrule
+Closed & Dark & Heartbeat every 5 s & None \\
+\rowline
+Closed & Bright & \code{LightAnomaly} on every poll & Counted; the tenth starts a challenge \\
+\rowline
+Closed & Read fails & \code{lux: null}; no heartbeats after 8 failures in a row & Watchdog starts a challenge \\
+\rowline
+Opens & Bright & \code{LidOpened}, confidence High & Immediate challenge \\
+\rowline
+Opens & Dark or unknown & \code{LidOpened}, confidence Medium & Immediate challenge \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{The anomaly count is cumulative.} It resets when the system arms and when a challenge passes, not when the light goes away. At four polls a second, ten bright readings are 2.5 seconds of light in total over the whole armed period, however far apart. Seal the seam well and test it in sunlight.
+
+\textbf{A dead light sensor fails closed.} A failed read is never reported as darkness. After eight failures in a row (two seconds) the daemon stops sending heartbeats, and the gate's 15-second watchdog then starts a challenge. A sensor that is merely covered still reads as dark and is not noticed.
+
+\subsection{What the Gate Does}
+\label{sec:gate}
+
+The gate moves through five states (Figure~\ref{fig:fsm}). Arming takes 15 seconds with the lid shut, so the latch and contents can be adjusted. It completes on the first sensor event after the delay, usually a heartbeat, so expect 15 to 20 seconds in practice.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[st/.style={rsnode,text width=3.3cm,minimum height=1.25cm}]
+  \node[st,draw=okgreen,fill=okgreen!8] (d) at (0,0) {\textbf{DISARMED}\\start state};
+  \node[st] (a) at (6.6,0) {\textbf{ARMING}\\lid shut, delay running};
+  \node[st,draw=steelblue,fill=steelblue!10] (r) at (13.2,0) {\textbf{ARMED}\\monitoring};
+  \node[st,draw=copper,fill=copper!12] (c) at (13.2,-2.9) {\textbf{CHALLENGING}\\120\,s, 3 attempts};
+  \node[st,draw=wipecrimson,fill=wipecrimson!10] (w) at (6.6,-2.9) {\textbf{WIPING}\\terminal};
+  \draw[rsflow] (d) -- (a) node[midway,above=1pt,rslabel] {lid closed};
+  \draw[rsflow] (a) -- (r) node[midway,above=1pt,rslabel] {15\,s elapsed};
+  \draw[rsflow,draw=copper] (r) -- (c) node[midway,right=3pt,rslabel] {any trigger};
+  \draw[rsflow,draw=wipecrimson] (c) -- (w) node[midway,above=1pt,rslabel] {wrong, timeout,\\or error};
+  \draw[rsflow,dashed] (a.north) -- ++(0,0.6) -| (d.north) node[pos=0.25,above=1pt,rslabel] {lid opened};
+  \draw[rsflow,dashed,draw=okgreen] (c.south) -- ++(0,-0.6) -| (d.south) node[pos=0.25,below=1pt,rslabel] {correct password};
+\end{tikzpicture}
+\caption{Gate state machine. Dashed arrows return to DISARMED. Any error in running the challenge, including a missing password file, counts as failure.}
 \label{fig:fsm}
 \end{figure}
 
-\needspace{6\baselineskip}
-\textbf{Tamper triggers while ARMED}:
-\begin{itemize}
-  \item \textbf{LidOpened}: Primary trigger. Hall sensor transitioned from closed to open.
-  \item \textbf{Light anomaly escalation}: Configurable threshold (default 10) of consecutive anomalies.
-  \item \textbf{Heartbeat timeout}: No event from sensor within timeout window (default 15s). Detects sensor disconnection or disabling.
-  \item \textbf{FIFO closed}: Sensor daemon disconnected while system is armed.
-\end{itemize}
+Four triggers start a challenge from ARMED, and the reason is recorded in the trigger file: \code{lid\_opened}, \code{light\_anomalies}, \code{heartbeat\_timeout} (no valid sensor event for 15 seconds), and \code{sensor\_disconnected} (the FIFO closed). Malformed lines do not reset the watchdog.
 
-\needspace{13\baselineskip}
-\subsection{Event Protocol}
+After a failed challenge the gate never returns to monitoring. It writes the trigger file and starts \code{tamper-wipe.service}, trying each step up to three times. If the unit cannot be started it runs the script directly, and if that fails it forces a power-off so that the volume keys leave memory. It repeats the chain until the machine goes down. This covers steps that \emph{fail}; it does not yet cover a wipe script that \emph{hangs} (\dn{wipe}).
 
-The sensor daemon emits JSON-serialized \texttt{TamperEvent} structures over a named FIFO, one per line:
+\subsection{Event Format}
 
-\needspace{8\baselineskip}
+Events are JSON objects, one per line. The types are \code{LidOpened}, \code{LidClosed}, \code{LightAnomaly}, and \code{Heartbeat}; confidence is \code{High}, \code{Medium}, or \code{Anomaly}.
+
 \begin{lstlisting}
-{
-  "timestamp": "2026-02-05T14:30:00Z",
-  "event_type": "LidOpened",
-  "hall_state": "Open",
-  "lux": 42.5,
-  "confidence": "High"
-}
+{"timestamp":"2026-12-05T14:30:00Z","event_type":"LidOpened","hall_state":"Open","lux":42.5,"confidence":"High"}
 \end{lstlisting}
-
-Event types: \texttt{LidOpened}, \texttt{LidClosed}, \texttt{LightAnomaly}, \texttt{Heartbeat}.
 
 \subsection{Password Challenge}
 
-The \texttt{tamper-challenge} binary uses scrypt (n=2\textsuperscript{17}, r=8, p=1, 64-byte output) for password hashing. Security features:
+\code{tamper-challenge setup} asks for a password of at least eight characters and stores a scrypt hash (N = 2\textsuperscript{17}, r = 8, p = 1, 64-byte output) in \code{/etc/tamper/password.hash}, with the salt also in \code{/etc/tamper/salt}. Both files are created with mode 0600. The cost parameters match OWASP's first-choice scrypt setting, which needs 128 MiB per guess\rf{owasp}. Run without arguments, the program allows three attempts and exits 0 on success. The limit of three is fixed in the program; the 120-second limit is enforced by the gate, which kills the prompt when time runs out.
 
-\begin{itemize}
-  \item \textbf{Constant-time comparison} via the \texttt{subtle} crate (\texttt{ConstantTimeEq})
-  \item \textbf{Automatic secret zeroization} via \texttt{secrecy::SecretString}
-  \item \textbf{Restricted file permissions} (mode 0600) on credential files from creation
-  \item \textbf{Terminal echo disabled} via \texttt{rpassword}
-  \item \textbf{Configurable attempts} (default 3) with 120-second timeout enforced by the parent gate process
-\end{itemize}
+\subsection{Configuration}
 
+Both services read \code{/etc/tamper/config.toml} if it exists. Because of \dn{config}, the file must contain every field except \code{wipe\_script}. Table~\ref{tab:config} lists the settings that take effect.
 
-% ============================================================================
-% SECTION 5: DISK ENCRYPTION
-% ============================================================================
-\section{Disk Encryption (LUKS2)}
-
-\subsection{Partition Layout}
-
-The SD card (\texttt{/dev/mmcblk0}) carries three partitions. Only the boot partition is unencrypted; the data partition is the primary wipe target.
-
-{\centering
-\begin{tabularx}{\textwidth}{L{1.1cm} L{1.4cm} L{1.5cm} L{2.3cm} Y}
+\begin{table}[htbp]
+\caption{Settings that take effect, with defaults}
+\label{tab:config}
+\begin{tabularx}{\textwidth}{L{4.6cm} L{5.9cm} Y}
 \toprule
-\textbf{Part.} & \textbf{Size} & \textbf{Name} & \textbf{Filesystem} & \textbf{Encryption and role} \\
+\thead \textbf{Setting} & \textbf{Default} & \textbf{Meaning} \\
 \midrule
-p1 & 256MB & boot & FAT32 & Unencrypted (kernel + initramfs) \\
-p2 & 8GB & rootfs & ext4 & LUKS2 encrypted \\
-\rowcolor{alertred!10} p3 & rest & data & ext4 & LUKS2 encrypted; \textbf{primary wipe target} \\
+\code{hall\_gpio\_pin} & 4 & BCM pin number \\
+\code{i2c\_bus}, \code{bh1750\_i2c\_addr} & 1, 0x23 & Light sensor address \\
+\code{light\_threshold\_lux} & 5.0 & Above this counts as bright \\
+\code{poll\_interval\_ms} & 250 & Sensor polling period \\
+\code{arming\_delay\_secs} & 15 & Lid-shut time before arming \\
+\code{anomaly\_escalation\_count} & 10 & Bright readings before a challenge \\
+\code{heartbeat\_interval\_secs} & 5 & Heartbeat period \\
+\code{heartbeat\_timeout\_secs} & 15 & Watchdog limit \\
+\code{challenge\_timeout\_secs} & 120 & Challenge limit; the prompt text always says 120 \\
+\code{event\_fifo} & \code{/run/tamper/events} & Sensor-to-gate FIFO \\
+\code{challenge\_binary} & \code{/usr/local/bin/tamper-challenge} & Prompt program \\
+\code{wipe\_script} & \code{/usr/local/bin/wipe\_drive.sh} & Used only by the direct fallback \\
 \bottomrule
-\end{tabularx}\par}
+\end{tabularx}
+\end{table}
 
-\subsection{Secret Hierarchy}
+Leave \code{wipe\_trigger\_file} at \code{/run/tamper/wipe-authorized}. The path is also fixed in the wipe unit and script, so changing it stops the wipe from running.
 
-{\centering\begin{tabularx}{\textwidth}{L{3.0cm} Y L{4.4cm} L{3.4cm}}
-\toprule
-\textbf{Secret} & \textbf{Protects} & \textbf{Stored Where} & \textbf{Backed Up How} \\
-\midrule
-Root passphrase & LUKS on /dev/mmcblk0p2 (OS) & Entered at boot & Paper backup \\
-Data passphrase & LUKS on /dev/mmcblk0p3 (data) & Entered after boot & Paper + recovery USB \\
-Tamper password & Challenge on lid-open & \texttt{/etc/tamper/\allowbreak password.hash} (scrypt) & You remember it \\
-\bottomrule
-\end{tabularx}\par}
+% ---------------------------------------------------------------- 4
+\section{Disk Encryption and Wipe}
 
-\subsection{Wipe Procedure}
+\subsection{Volumes and Secrets}
 
-\begin{dangerbox}[Irreversible Wipe Sequence]
-The wipe script executes in four phases, each designed to be individually sufficient for data destruction:
+The scripts expect three partitions on \code{/dev/mmcblk0}: an unencrypted boot partition, a LUKS2 root (\code{p2}), and a LUKS2 data volume (\code{p3}), which is the only wipe target. Current Raspberry Pi OS images use a 512\,MB boot partition\rf{pigen}; the design gives root 8\,GB and data the rest. Nothing in the repository creates this layout. Root cannot be encrypted while the Pi runs from it, so prepare the card on another machine. Table~\ref{tab:secrets} lists the secrets involved.
 
-\begin{enumerate}
-  \item \textbf{Phase 0 (luksSuspend)}: Flushes the LUKS master key from kernel RAM. After this point, the key exists nowhere in memory or on disk.
-  \item \textbf{Phase 1 (Header destruction)}: Overwrites the LUKS2 header + key slots with \texttt{/dev/urandom} (16MB).
-  \item \textbf{Phase 2 (Defense in depth)}: Additional 256MB overwrite beyond the header area.
-  \item \textbf{Phase 3 (Shutdown)}: Sync, cleanup, force poweroff.
-\end{enumerate}
-\end{dangerbox}
-
-
-% ============================================================================
-% SECTION 6: RECOVERY USB
-% ============================================================================
-\section{Recovery USB: Quantum-Safe Key Wrapping}
-
-\subsection{Threat Model}
-
-AES-256-XTS is already quantum-resistant for symmetric data-at-rest encryption. The LUKS container does not need PQC. Where PQC matters is in \textbf{how you protect and distribute the recovery key material}: specifically, public-key operations like key encapsulation and digital signatures.
-
-\begin{securitybox}[Harvest-Now-Decrypt-Later]
-An adversary who captures your recovery USB today and stores the encrypted data can attempt to break the public-key wrapping layer with a future quantum computer. By using a hybrid classical+PQ scheme for key wrapping, you ensure the recovery secret remains protected even against harvest-now-decrypt-later attacks.
-\end{securitybox}
-
-\subsection{USB Structure}
-
-\needspace{8\baselineskip}
+\rsneed{3cm}
 \begin{lstlisting}
-Recovery USB (32GB+)
-+-- Partition 1 (512MB): FAT32, unencrypted
-|   +-- recovery_public.json     <- PQ public keys + metadata
-|   +-- wrapped_secret.bin       <- Hybrid-encrypted recovery secret
-|
-+-- Partition 2 (rest): LUKS2 encrypted
-    +-- base_image.img.zst       <- Compressed Pi OS image
-    +-- base_image.img.zst.sig   <- ML-DSA-87 detached signature
-    +-- tamper_config/           <- /etc/tamper/* files
-    +-- device_secrets.json.enc  <- Wrapped root + data passphrases
-    +-- manifest.json            <- Image version, checksums
+# Data volume. The mapping must be called data_crypt: the wipe script looks for that name.
+sudo cryptsetup luksFormat --type luks2 --cipher aes-xts-plain64 \
+    --key-size 512 --hash sha512 --iter-time 5000 /dev/mmcblk0p3
+sudo cryptsetup open /dev/mmcblk0p3 data_crypt
+sudo mkfs.ext4 -L SECURE_DATA /dev/mapper/data_crypt
 \end{lstlisting}
 
-\subsection{Key Wrapping Flow}
+\begin{table}[htbp]
+\caption{The three secrets on the device}
+\label{tab:secrets}
+\begin{tabularx}{\textwidth}{L{2.9cm} L{4.0cm} L{4.4cm} Y}
+\toprule
+\thead \textbf{Secret} & \textbf{Protects} & \textbf{Where it is held} & \textbf{Backup} \\
+\midrule
+Root passphrase & \code{/dev/mmcblk0p2} & Typed at boot & Paper, and wrapped on the recovery USB \\
+\rowline
+Data passphrase & \code{/dev/mmcblk0p3} & Typed after boot & Paper, and wrapped on the recovery USB \\
+\rowline
+Tamper password & The lid challenge & scrypt hash in \code{/etc/tamper} & None; choose a new one with \code{tamper-challenge setup} \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
-Figure~\ref{fig:keywrap} shows how the recovery material is produced. The hybrid step means an attacker must break both X25519 and ML-KEM-1024 to recover the wrapping key.
+Do not put a root keyfile in the initramfs to avoid typing. The initramfs is on the unencrypted partition, so anyone holding the card could read the key.
 
-\begin{figure}[!htbp]
+\subsection{Wipe Sequence}
+\label{sec:wipe}
+
+\code{wipe\_drive.sh} refuses to run without the trigger file, then works through the phases in Table~\ref{tab:wipe}. It is meant to finish in seconds, because destroying the header makes the rest of the volume unreadable without touching it.
+
+\begin{table}[htbp]
+\caption{What each wipe phase does and what it leaves}
+\label{tab:wipe}
+\begin{tabularx}{\textwidth}{L{1.2cm} Y Y}
+\toprule
+\thead \textbf{Phase} & \textbf{Action} & \textbf{What it achieves} \\
+\midrule
+0 & \code{luksSuspend} on \code{data\_crypt}, then try to unmount and close it; also suspend \code{root\_crypt} if present & Removes the volume key from kernel memory. The passphrase still opens the volume. Cached plaintext may remain\rf{suspend} \\
+\rowline
+1 & Overwrite the first 16\,MB of \code{p3} with random data & Destroys the LUKS2 header and key slots; the passphrase no longer works \\
+\rowline
+2 & Overwrite the next 256\,MB & Extra margin; no use without phase 1 \\
+\rowline
+3 & \code{sync}, delete the trigger file & Forces writes to the card. This is where the script hangs if the volume was mounted (\dn{wipe}) \\
+\rowline
+4 & \code{systemctl poweroff -{}-force -{}-force} & Clears remaining memory \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Flash weakens the overwrite.} The \code{cryptsetup} FAQ warns that wear leveling can leave old headers and key slots in spare blocks, and calls fast erase by overwriting the header insecure on such devices\rf{faq}. An SD card has the same problem. An attacker with chip-level tools \emph{and} the passphrase might still recover the data, so physical destruction is the only certain erase. Any header backup also defeats the wipe.
+
+% ---------------------------------------------------------------- 5
+\section{Recovery USB}
+\label{sec:recovery}
+
+\subsection{What Post-Quantum Cryptography Adds}
+
+The disks do not need it: AES-256 has a wide margin against known quantum attacks. Public-key wrapping does. Someone who copies the recovery USB today could keep it until X25519 can be broken, and then unwrap the recovery secret. The hybrid scheme forces them to break X25519 \emph{and} ML-KEM-1024.
+
+The hybrid also hedges against surprises other than quantum computers. In December 2026 Anthropic and OpenAI reported weaknesses in the mathematics behind some cryptography, without naming the algorithms, and said NIST's post-quantum standards are not affected\rf{joint}. NIST also remains confident in those standards and plans a faster deprecation timeline for quantum-vulnerable ones\rf{niststmt}. Nothing public says X25519 is broken.
+
+\textbf{In the current workflow the public-key layer is mostly preparation.} One \code{generate} run creates both sides of the key exchange, and the recovery secret is stored offline beside the private keys. That secret alone would be enough to recover. Public-key wrapping will earn its place when the tool can refresh a USB from the public keys, without the offline media present. It cannot do that yet.
+
+\subsection{Contents and Keys}
+
+Everything derives from one random recovery secret (Figure~\ref{fig:keywrap}, Table~\ref{tab:algos}).
+
+\rsneed{5.5cm}
+\begin{lstlisting}
+Partition 1 (512 MB, FAT32, unencrypted)
+  recovery_public.json      public keys, salts, nonce, KEM ciphertext, format version
+  wrapped_secret.bin        hybrid-wrapped recovery secret
+Partition 2 (rest, LUKS2)
+  base_image.img.zst        compressed OS image
+  base_image.img.zst.sig    ML-DSA-87 signature
+  device_secrets.json.enc   root and data passphrases, AES-256-GCM
+  tamper_config/            copy of /etc/tamper
+Offline media, never on the USB
+  recovery_private.json     X25519, ML-KEM-1024, and ML-DSA-87 private keys
+  recovery_secret.hex       the recovery secret itself
+  USB passphrase            written down when generate prints it
+\end{lstlisting}
+
+\begin{figure}[htbp]
 \centering
-\begin{tikzpicture}[font=\sffamily\small]
-    \tikzset{
-      flowstep/.style={rectangle, rounded corners=3pt, minimum width=12.4cm, minimum height=0.75cm,
-        text width=12cm, align=left, draw=#1!60!black, fill=#1!10, line width=0.6pt, font=\sffamily\small},
-      grp/.style={decorate, decoration={brace, amplitude=6pt}, line width=0.8pt, draw=#1!70!black},
-      glabel/.style={font=\sffamily\footnotesize\bfseries, text=#1!70!black, anchor=west, align=left}}
-
-    \foreach \n/\c/\t [count=\k] in {
-        s1/steelblue/{\textbf{1. Generate} a 64-byte random RECOVERY SECRET (master secret)},
-        s2/steelblue/{\textbf{2. Derive} the USB LUKS passphrase via HKDF-SHA512},
-        s3/steelblue/{\textbf{3. Encrypt} device secrets (root + data passphrases) with AES-256-GCM},
-        s4/cryptogreen/{\textbf{4. X25519} ECDH $\rightarrow$ classical shared secret},
-        s5/cryptogreen/{\textbf{5. ML-KEM-1024} encapsulation $\rightarrow$ post-quantum shared secret},
-        s6/cryptogreen/{\textbf{6. Combine} (v2): HKDF-SHA512 over label, both shared secrets, and the X25519 ephemeral and recipient public keys},
-        s7/wipecrimson/{\textbf{7. Wrap} the recovery secret with AES-256-GCM (version label as AAD)},
-        s8/wipecrimson/{\textbf{8. Sign} a domain-separated SHA-512 digest of the image with ML-DSA-87}} {
-      \node (\n) [flowstep=\c] at (0,-1.15*\k) {\t};
-    }
-    \foreach \i/\j in {s1/s2, s2/s3, s3/s4, s4/s5, s5/s6, s6/s7, s7/s8} {
-      \draw [-{Stealth[length=1.8mm]}, line width=0.6pt, softslate] (\i.south) -- (\j.north);
-    }
-
-    \draw[grp=steelblue]   ([xshift=6pt]s1.north east) -- ([xshift=6pt]s3.south east)
-      node[midway, right=9pt, glabel=steelblue] {Recovery\\secret};
-    \draw[grp=cryptogreen] ([xshift=6pt]s4.north east) -- ([xshift=6pt]s6.south east)
-      node[midway, right=9pt, glabel=cryptogreen] {Hybrid key\\agreement};
-    \draw[grp=wipecrimson] ([xshift=6pt]s7.north east) -- ([xshift=6pt]s8.south east)
-      node[midway, right=9pt, glabel=wipecrimson] {Wrap and\\sign};
+\begin{tikzpicture}[k/.style={rsnode,text width=3.7cm,minimum height=1.15cm}]
+  \node[rsnodestrong,text width=3.7cm,minimum height=1.15cm] (rs) at (0,0) {Recovery secret\\64 random bytes};
+  \node[k] (up) at (6.3,1.7) {\textbf{USB passphrase}\\printed as 128 hex digits};
+  \node[k] (dk) at (6.3,0) {\textbf{Device-secrets key}\\AES-256};
+  \node[k] (ws) at (6.3,-2.5) {\textbf{wrapped\_secret.bin}\\AES-256-GCM};
+  \node[k] (p2) at (12.7,1.7) {Opens USB partition 2\\(LUKS2)};
+  \node[k] (ds) at (12.7,0) {Decrypts the root and\\data passphrases};
+  \node[k,draw=copper,fill=copper!10] (wk) at (12.7,-2.5) {\textbf{Wrapping key}\\HKDF-SHA512};
+  \node[k,draw=sensorblue,fill=sensorblue!8] (x) at (7.9,-4.7) {\textbf{X25519}\\shared secret};
+  \node[k,draw=sensorblue,fill=sensorblue!8] (m) at (12.7,-4.7) {\textbf{ML-KEM-1024}\\shared secret};
+  \draw[rsflow] (rs.east) -- (dk.west) node[midway,above=1pt,rslabel] {HKDF};
+  \draw[rsflow] (rs.north) |- (up.west) node[pos=0.75,above=1pt,rslabel] {HKDF};
+  \draw[rsflow] (rs.south) |- (ws.west) node[pos=0.75,above=1pt,rslabel] {encrypted as};
+  \draw[rsflow] (up) -- (p2);
+  \draw[rsflow] (dk) -- (ds);
+  \draw[rsflow,draw=copper] (wk) -- (ws) node[midway,above=1pt,rslabel] {encrypts};
+  \draw[rsflow] (x.north) -- (x.north |- 0,-3.6) -| ([xshift=-8mm]wk.south);
+  \draw[rsflow] (m) -- (wk);
 \end{tikzpicture}
-\caption{Recovery key wrapping. Steps 4--6 combine a classical and a post-quantum shared secret into a single wrapping key.}
+\caption{How the recovery secret is used (top) and protected (bottom). The wrapping key depends on both shared secrets, so breaking one scheme is not enough.}
 \label{fig:keywrap}
 \end{figure}
 
-\subsection{Cryptographic Algorithms}
-
-{\centering\begin{tabularx}{\textwidth}{L{3.8cm} L{3.4cm} Y}
+\begin{table}[htbp]
+\caption{Algorithms as implemented in \code{tamper-recovery}}
+\label{tab:algos}
+\begin{tabularx}{\textwidth}{L{3.6cm} L{3.4cm} Y}
 \toprule
-\textbf{Purpose} & \textbf{Algorithm} & \textbf{Parameters} \\
+\thead \textbf{Purpose} & \textbf{Algorithm} & \textbf{Details} \\
 \midrule
-Classical key exchange & X25519 & Static + ephemeral keypairs \\
-Post-quantum KEM & ML-KEM-1024 & NIST PQC standard (CRYSTALS-Kyber) \\
-Secret combination & HKDF-SHA512 (v2) & X-Wing-style: domain label, ML-KEM and X25519 shared secrets, X25519 ephemeral and recipient public keys \\
-Key derivation & HKDF-SHA512 & Domain-separated with unique salts \\
-Symmetric wrapping & AES-256-GCM & 12-byte nonce, 16-byte auth tag; version label as AAD \\
-Image signing & ML-DSA-87 & NIST PQC standard (CRYSTALS-Dilithium); signs a domain-separated SHA-512 digest (\texttt{BCSIGv2} header) \\
-Password hashing & scrypt & n=2\textsuperscript{17}, r=8, p=1, 64-byte output \\
+Classical key exchange & X25519 & Static recipient key, ephemeral sender key \\
+\rowline
+Post-quantum KEM & ML-KEM-1024 & FIPS 203\rf{fips203} \\
+\rowline
+Combiner (format v2) & HKDF-SHA512 & Random salt; input is a domain label, the ML-KEM secret, the X25519 secret, and the X25519 ephemeral and recipient public keys \\
+\rowline
+Key derivation & HKDF-SHA512 & Separate salts; info strings \code{briefcase-recovery-usb-luks} and \code{briefcase-recovery-device-secrets} \\
+\rowline
+Encryption & AES-256-GCM & 12-byte nonce, 16-byte tag; the wrap also authenticates a version label \\
+\rowline
+Image signature & ML-DSA-87 & FIPS 204\rf{fips204}; signs a domain label plus the image's SHA-512; the file starts with \code{BCSIGv2} \\
 \bottomrule
-\end{tabularx}\par}
+\end{tabularx}
+\end{table}
 
-\textbf{Format versions.} \texttt{generate} writes wrap format v2. Recovery media from earlier builds use v1, which combined the two shared secrets with a plain SHA-512 before HKDF and had no transcript binding or AAD. \texttt{unwrap} still accepts v1, but only when \texttt{recovery\_public.json} explicitly says \texttt{"version": 1}, and it logs a warning; unknown or missing versions are rejected, and editing a v2 bundle to claim v1 fails authentication. Regenerate v1 media when convenient. Likewise, \texttt{verify} accepts legacy bare signatures over the raw image, but that path reads the whole image into memory.
+The combiner is modeled on X-Wing\rf{xwing}, which uses ML-KEM-768 and SHA3-256. The substitutions made here follow the same structure but have no published security proof of their own. The \code{ml-kem} and \code{ml-dsa} crates also state that they have never been independently audited.
 
-\textbf{Private keys are stored unencrypted.} \texttt{recovery\_private.json} and \texttt{recovery\_secret.hex} are plain files (created with mode \texttt{0600}). Anyone who reads them can unwrap the recovery secret and sign images, so keep them only on protected offline media such as an encrypted, air-gapped token.
+\subsection{Commands}
 
+Run \code{generate} and \code{sign} on an air-gapped workstation. \code{generate} prompts for both passphrases. The \code{-{}-root-passphrase} and \code{-{}-data-passphrase} options also exist, but they expose the values in the process list and shell history.
 
-% ============================================================================
-% SECTION 7: SECURITY ANALYSIS
-% ============================================================================
-\section{Security Analysis}
+\rsneed{5.5cm}
+\begin{lstlisting}
+tamper-recovery generate --output-dir ./recovery_keys
+tamper-recovery sign --image base_image.img.zst \
+    --private-key-file ./recovery_keys/private/recovery_private.json \
+    --output base_image.img.zst.sig
 
-\subsection{Threat Model}
+# In the recovery environment
+tamper-recovery verify --image base_image.img.zst --signature base_image.img.zst.sig \
+    --public-meta-file recovery_public.json
+tamper-recovery unwrap --private-key-file /media/token/recovery_private.json \
+    --public-meta-file /mnt/recovery_meta/recovery_public.json \
+    --wrapped-secret-file /mnt/recovery_meta/wrapped_secret.bin \
+    --encrypted-secrets-file /mnt/recovery/device_secrets.json.enc
+\end{lstlisting}
 
-\begin{xltabular}{\textwidth}{L{4.4cm} Y}
+\code{generate} writes three folders: \code{public/} for partition 1, \code{encrypted/} for partition 2, and \code{private/} for offline storage. It refuses to overwrite existing private files. \code{unwrap} writes the device passphrases in plain text to \code{/tmp/.device\_secrets.json} unless \code{-{}-output} says otherwise.
+
+\textbf{Protect the offline media.} \code{recovery\_private.json} and \code{recovery\_secret.hex} are not encrypted (mode 0600 only). Whoever reads them can unwrap the recovery secret and sign images. Keep them on an encrypted, air-gapped token. The USB passphrase is shown once; no command derives it again.
+
+\textbf{Check the signing key.} \code{verify} takes the public key from the unencrypted partition of the same USB, so on its own it does not prove who signed the image. Keep an offline copy of \code{recovery\_public.json} and compare the two before trusting the result.
+
+\subsection{Recovery Procedure}
+
+\code{recovery\_launcher.sh} runs as root from a live system with \code{tamper-recovery} installed in \code{/usr/local/bin}. It assumes the USB is \code{/dev/sda} and the card \code{/dev/mmcblk0}, and it works in this order:
+
+\begin{enumerate}
+\item Mount partition 1 read-only, ask for the USB passphrase, and open partition 2.
+\item Verify the image signature. Stop on failure.
+\item Ask for the path to \code{recovery\_private.json} and unwrap the device passphrases, or continue without them if you agree.
+\item Require the word \code{REIMAGE}, then write the image to the card.
+\item Format \code{p2} and \code{p3} as LUKS2 with the recovered passphrases and restore \code{/etc/tamper}.
+\item Shred the plaintext passphrase file and close everything.
+\end{enumerate}
+
+Step 5 erases the operating system that step 4 has just written (\dn{launcher}). Until that is fixed, use the launcher only as a reference: verify and unwrap with the commands above, then rebuild the encrypted card by hand. If a step fails partway, delete \code{/tmp/.device\_secrets.json} yourself. A Pi 5 on a 3\,A supply disables USB boot by default, so recover from a 5\,A supply or press the power button once at the failed boot\rf{pidocs}.
+
+\subsection{Older Media}
+
+\code{generate} writes wrap format v2. \code{unwrap} still reads v1, which hashed the two shared secrets with SHA-512 and did not bind the key-exchange transcript, but only if \code{recovery\_public.json} says \code{"version": 1}, and it logs a warning. Unknown or missing versions are rejected, and relabeling a v2 bundle as v1 fails authentication. \code{verify} also accepts older bare signatures over the raw image, but it must load the whole image into memory to do so. Regenerate and re-sign old media when convenient.
+
+% ---------------------------------------------------------------- 6
+\section{Hardware}
+
+\subsection{Bill of Materials}
+
+Parts cost about \$300 to \$400 (Table~\ref{tab:bom}). Memory shortages raised the 4\,GB Pi 5 to \$85 in February 2026\rf{piprice}, so check current prices.
+
+\begin{table}[htbp]
+\caption{Parts and estimated cost in US dollars. The Pi price is the February 2026 list price; the rest are estimates from early 2026}
+\label{tab:bom}
+\begin{tabularx}{\textwidth}{L{3.6cm} Y L{2.2cm}}
 \toprule
-\textbf{Threat} & \textbf{Mitigation} \\
+\thead \textbf{Part} & \textbf{Choice} & \textbf{Cost} \\
+\midrule
+Computer & Raspberry Pi 5, 4\,GB or more & 85 \\
+Storage & High-endurance microSD, 128\,GB (Samsung PRO Endurance) & 20 \\
+Case & Pelican 1490 & 100--150 \\
+Power & USB-C power bank, 10,000\,mAh or more; 15\,cm right-angle USB-C cable & 30--40 \\
+Lid sensor & A3144 Hall effect switch, 10\,k$\Omega$ resistor, 12\,mm N52 disc magnet & 3--5 \\
+Light sensor & BH1750 breakout board & 3--5 \\
+Recovery media & Encrypted USB drive or portable SSD, 32\,GB or more & 50--80 \\
+Mounting & Brass standoffs, M2.5 screws, foam, weatherstripping & 10--15 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Wiring}
+
+\textbf{Power the A3144 from 5\,V, not 3.3\,V.} Earlier versions of this document put it on the 3.3\,V rail. The datasheet specifies 4.5 to 24\,V\rf{a3144}. Its output is an open collector, so pulling it up to 3.3\,V keeps the GPIO pin within its limits. The pull-up must never go to 5\,V (Table~\ref{tab:wiring}).
+
+\begin{table}[htbp]
+\caption{Sensor connections to the 40-pin header}
+\label{tab:wiring}
+\begin{tabularx}{\textwidth}{L{2.4cm} L{1.8cm} L{3.4cm} Y}
+\toprule
+\thead \textbf{Sensor} & \textbf{Pin} & \textbf{Pi header} & \textbf{Notes} \\
+\midrule
+A3144 & VCC & Pin 2 (5\,V) & Outside its specification at 3.3\,V \\
+ & GND & Pin 9 & \\
+ & OUT & Pin 7 (GPIO 4) & 10\,k$\Omega$ pull-up to pin 1 (3.3\,V). Low means magnet present, lid closed \\
+\rowline
+BH1750 & VCC & Pin 1 (3.3\,V) & \\
+ & GND & Pin 6 & \\
+ & SDA, SCL & Pins 3 and 5 & I2C bus 1 \\
+ & ADDR & GND & Sets address 0x23 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The A3144 is a unipolar switch, not a latch: only one pole of the magnet operates it, so check which way up the disc goes before gluing. The part was discontinued in 2005 and the manufacturer names the A1104 as its replacement\rf{a3144}. Parts sold as A3144 today are old stock or copies, so bench-test each one.
+
+\subsection{Mounting}
+
+\textbf{Keep the magnet gap at about 5\,mm.} The A3144 may need up to 350 gauss to switch at room temperature and 450 across its temperature range\rf{a3144}. A 12\,mm by 3\,mm N52 disc gives by calculation roughly 1,150 gauss at 5\,mm but only about 370 at 10\,mm, so a 10\,mm gap may not work with every part. Fix both pieces with putty, test, mark, and then use epoxy.
+
+\textbf{Seal the seam} with foam weatherstripping and aim for under 1 lux with the lid shut in bright light. Because anomalies accumulate, a small leak becomes a wipe on a long trip.
+
+\textbf{Power and heat.} A 10,000\,mAh bank holds about 37\,Wh. Assuming 85\% conversion efficiency and an average load of 5 to 8\,W, that is roughly 4 to 6 hours; this is an estimate, not a measurement. Give the cable strain relief, because losing power also ends monitoring. The case is sealed, so limit sustained load or add a fan path that does not leak light.
+
+% ---------------------------------------------------------------- 7
+\section{Security Analysis}
+\label{sec:security}
+
+Table~\ref{tab:threats} assumes the defects in Section~\ref{sec:defects} are fixed. The last column is what remains even then.
+
+\begin{longtable}{@{\hspace{5pt}}W{0.21}W{0.37}W{0.42}}
+\caption{Threats, responses, and what remains}\label{tab:threats}\\
+\toprule
+\thead \textbf{Threat} & \textbf{What the design does} & \textbf{What remains} \\
+\midrule
+\endfirsthead
+\toprule
+\thead \textbf{Threat} & \textbf{What the design does} & \textbf{What remains} \\
 \midrule
 \endhead
-Cold boot attack & Enable encrypted swap; consider kernel memory encryption \\
-SD card physical removal & LUKS2 FDE: data at rest is encrypted \\
-Light sensor bypass & Hall is primary and independent; sustained light anomaly escalates to challenge \\
-Hall sensor bypass & Light sensor detects exposure; anomaly counter triggers challenge \\
-Both sensors bypassed & Requires precise physical access; consider potting sensors in epoxy \\
-Power cut to prevent wipe & Battery bank provides independent power \\
-Power bank removed & Optional: always-on MCU monitors Hall independently \\
-USB device injection & Lock USB ports by serial number; only allow recovery stick \\
-Recovery stick theft & Hybrid PQ+classical encryption; private keys stored separately offline (unencrypted, so the offline media must itself be protected) \\
-Shoulder surfing & Consider OLED display instead of HDMI for password entry \\
-Sensor daemon killed & Heartbeat watchdog detects silence; triggers challenge while armed \\
-Wipe triggered accidentally & Split-service architecture with explicit trigger file guard \\*
+Theft while powered off & LUKS2 on root and data & Strength of the passphrases. No wipe can run \\
+\rowline
+Lid opened while armed & Challenge, then wipe & The system stays running and unlocked for up to 120 seconds, with its ports exposed \\
+\rowline
+Card or power pulled during the challenge & Encryption at rest; lost power also clears the keys & The header survives, so a passphrase learned later still opens the data \\
+\rowline
+Magnet held outside the case & Light sensor counts bright readings & Opening the case in the dark with a second magnet defeats both sensors \\
+\rowline
+Case cut or drilled & Light, if any gets in & No mesh, pressure, or motion sensor \\
+\rowline
+Sensor unplugged or daemon killed & Watchdog or closed FIFO starts a challenge & Root can stop the gate itself. A covered light sensor is not noticed \\
+\rowline
+Power bank drained or removed & None; the Pi stops & Safe for data at rest, but nothing records the opening. After a reboot see \dn{restart} \\
+\rowline
+Boot partition modified & None & A changed initramfs can capture the root passphrase. Needs signed boot or a TPM \\
+\rowline
+Keys read from memory (cold boot, DMA) & Volume key dropped at wipe & Keys are in memory whenever the volumes are open. Encrypted swap does not help \\
+\rowline
+Malicious USB device & None implemented & Restrict ports by hand, for example with \code{usbguard}, and allow only known devices \\
+\rowline
+Recovery USB stolen & LUKS2 plus hybrid wrapping; private keys kept elsewhere & Loss of the offline media breaks everything \\
+\rowline
+Password observed & Not addressed & Shield the entry; a small display is easier to hide than HDMI \\
+\rowline
+False alarm, nobody present & Trigger file guards against accidental starts & The challenge times out and the data is destroyed \\
 \bottomrule
-\end{xltabular}
+\end{longtable}
 
-\subsection{Systemd Hardening}
+Three conclusions follow. First, shut the terminal down before any handover or crossing where it might be taken: at-rest encryption is stronger than any response to opening. Second, treat the data volume as disposable and synchronize it elsewhere. Third, a remote network attacker is outside this design entirely; the companion containment framework\rf{containment} covers that side.
 
-The sensor service uses extensive systemd sandboxing:
+% ---------------------------------------------------------------- 8
+\section{Deployment and Testing}
 
-\needspace{8\baselineskip}
-\begin{lstlisting}
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-ReadOnlyPaths=/
-ReadWritePaths=/run/tamper
-PrivateDevices=false     # Needs /dev/i2c-1 and /dev/gpiomem
-DeviceAllow=/dev/i2c-1 r
-DeviceAllow=/dev/gpiomem r
-CapabilityBoundingSet=
-AmbientCapabilities=
-\end{lstlisting}
+\rsneed{6cm}
+\subsection{Installation}
 
-The gate service has restricted write paths:
+Build on the Pi so that the binaries land where the setup script looks for them. If you cross-compile for \code{aarch64-unknown-linux-gnu}, copy them into \code{target/release/} first. Enable I2C beforehand in \code{raspi-config}, under Interface Options.
 
-\needspace{8\baselineskip}
-\begin{lstlisting}
-NoNewPrivileges=true
-ProtectSystem=strict
-ReadWritePaths=/run/tamper /var/log /etc/tamper
-ProtectHome=true
-\end{lstlisting}
-
-
-% ============================================================================
-% SECTION 8: DEPLOYMENT
-% ============================================================================
-\section{Deployment}
-
-\subsection{Quick Setup}
-
-\needspace{8\baselineskip}
+\rsneed{2cm}
 \begin{lstlisting}
 cd packages/tamper_briefcase
-cargo build --release --target aarch64-unknown-linux-gnu
+cargo build --release
 ./deploy/setup.sh
 \end{lstlisting}
 
-The setup script handles user creation, I2C enablement, dependency installation, sensor verification, binary installation, password configuration, and systemd service setup.
+\code{setup.sh} creates the \code{tamper} user and adds it to the \code{i2c} and \code{gpio} groups, stops if I2C is off, installs \code{cryptsetup}, \code{zstd}, and \code{i2c-tools}, scans for the light sensor, copies the binaries and \code{wipe\_drive.sh} to \code{/usr/local/bin}, sets the tamper password if none exists, and installs, enables, and starts the services. It does not enable I2C, create LUKS volumes, build the recovery USB, or fix the defects in Section~\ref{sec:defects}.
 
-\subsection{Testing Procedure}
+\subsection{Acceptance Tests}
 
-{\centering\begin{tabularx}{\textwidth}{L{1.0cm} L{3.0cm} Y}
+Before tests 1 to 5 in Table~\ref{tab:tests}, replace \code{/usr/local/bin/wipe\_drive.sh} with a script that only logs. The \code{wipe\_script} setting is not enough, because the wipe unit uses the fixed path. Use a disposable card for tests 6 and 7.
+
+\begin{table}[htbp]
+\caption{Tests to pass before the case carries real data}
+\label{tab:tests}
+\begin{tabularx}{\textwidth}{L{0.7cm} L{3.6cm} Y}
 \toprule
-\textbf{Test} & \textbf{Scenario} & \textbf{Expected Result} \\
+\thead \textbf{No.} & \textbf{Test} & \textbf{Expected result} \\
 \midrule
-1 & Sensor reads & Close case: Hall LOW, lux $<$1. Open case: Hall HIGH, lux jumps. \\
-2 & Arming delay & Close case: ARMING for 15s, then ARMED. Reopen: back to DISARMED. \\
-3 & Challenge & Arm, open case. Correct password $\rightarrow$ DISARMED. Wrong 3x $\rightarrow$ wipe trigger created. \\
-4 & Wipe & Sacrificial SD card with LUKS. Full wipe flow. \texttt{cryptsetup isLuks} fails afterward. \\
-5 & Recovery & Recovery USB reimages wiped card. LUKS reconfigured, services start on boot. \\
-6 & Anomaly & Armed + flashlight through seams with magnet held. LIGHT\_ANOMALY logged, escalation. \\
+1 & Cold boot & Both services active, FIFO writable by \code{tamper}, no ordering-cycle message in the journal \\
+\rowline
+2 & Arming & Close the lid: ARMING, then ARMED within 15 to 20 seconds. Reopen early: DISARMED \\
+\rowline
+3 & Challenge & Prompt appears on the intended screen. Correct password: DISARMED. Three wrong, or 120 seconds: trigger file written and stub called \\
+\rowline
+4 & Sensor loss & Unplug the light sensor while armed: challenge in under 20 seconds. Kill the daemon: immediate challenge \\
+\rowline
+5 & Bypass & Hold a second magnet in place and open the lid in light: \code{LIGHT\_ANOMALY} logged, challenge on the tenth \\
+\rowline
+6 & Wipe, data mounted & \code{cryptsetup isLuks} fails afterwards \emph{and} the machine powers off without help \\
+\rowline
+7 & Recovery & The rebuilt card boots, unlocks with the recovered passphrases, and passes test 1 \\
 \bottomrule
-\end{tabularx}\par}
+\end{tabularx}
+\end{table}
 
+As shipped, every test fails because the services do not start. Tests 3, 6, and 7 also have their own defects.
 
-% ============================================================================
-% SECTION 9: PLANNED ENHANCEMENTS
-% ============================================================================
-\section{Planned Enhancements}
+% ---------------------------------------------------------------- 9
+\section{Planned Work}
+\label{sec:planned}
 
-\subsection{Hardware Expansion}
+Nothing in this section is implemented. Closing the defects in Section~\ref{sec:defects} comes first. After that, the additions that address the largest remaining gaps are:
+
 \begin{itemize}
-  \item \textbf{Bluetooth headset integration}: Paired audio device through the briefcase. Voice-command disconnect triggers disarm/re-arm cycle. Reconnection requires full tamper challenge.
-  \item \textbf{Accelerometer} (MPU6050): Motion/tilt as additional tamper signal.
-  \item \textbf{Always-on MCU} (ATtiny85/RP2040): Monitors Hall even when Pi is off, triggers piezo alarm.
-  \item \textbf{TPM 2.0 HAT}: Bind LUKS keys to hardware state (detects SD card moved to different Pi).
-  \item \textbf{Faraday cage lining}: Copper mesh inside case to block RF attacks.
+\item \textbf{Suspend the data volume when the challenge starts}, and resume it only on success.
+\item \textbf{Always-on microcontroller} (ATtiny85 or RP2040) that sounds an alarm if the case opens while the Pi is off.
+\item \textbf{TPM 2.0 module}, to tie the LUKS keys to this board and its boot state.
+\item \textbf{Motion sensor} (MPU6050), as a third signal that neither a magnet nor darkness defeats.
+\item \textbf{Alert on tamper} by Signal, Telegram, or webhook before the countdown starts.
 \end{itemize}
 
-\subsection{Software Expansion}
-\begin{itemize}
-  \item \textbf{Network alerting}: Signal/Telegram/webhook on tamper before countdown starts.
-  \item \textbf{Dead man's switch}: Server expects heartbeat every N hours; triggers remote wipe on silence.
-  \item \textbf{Decoy partition}: Wrong password shows fake desktop; real data stays in hidden LUKS volume.
-  \item \textbf{GPS geofencing}: Alert or trigger if briefcase leaves defined geographic area.
-\end{itemize}
+The next feature planned is a \textbf{Bluetooth headset} that can be disconnected by voice command. Pairing it again would require opening the case, passing the challenge, and disarming the wipe, so that nobody can quietly attach another device. Further ideas are a dead man's switch that wipes after missed check-ins, a decoy volume, GPS geofencing, and a copper-mesh lining against radio attacks.
 
+% ---------------------------------------------------------------- REFS
+\section*{References}
+\addcontentsline{toc}{section}{References}
+\markboth{References}{}
 
-% ============================================================================
-% END
-% ============================================================================
-\vfill
-\begin{center}
-\small\color{softslate}\sffamily
-\rule{0.5\textwidth}{0.4pt}\\[0.5em]
-Independent research, not affiliated with any institution or committee\\
-Published for defensive governance research and education
-\end{center}
+Web sources were checked on December 22, 2026.
+
+\begingroup\small
+\begin{enumerate}[label={[\arabic*]},ref={\arabic*},leftmargin=2.2em,itemsep=2pt]
+\item\label{ref:owasp} OWASP, \emph{Password Storage Cheat Sheet}. \url{https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html}
+\item\label{ref:pigen} Raspberry Pi, \code{pi-gen} image builder, \code{export-image/prerun.sh}. \url{https://github.com/RPi-Distro/pi-gen/blob/master/export-image/prerun.sh}
+\item\label{ref:suspend} \emph{cryptsetup-luksSuspend(8)} manual page. \url{https://man7.org/linux/man-pages/man8/cryptsetup-luksSuspend.8.html}
+\item\label{ref:faq} \emph{Cryptsetup FAQ}, items 5.4 and 5.19. \url{https://gitlab.com/cryptsetup/cryptsetup/-/blob/main/FAQ.md}
+\item\label{ref:joint} Anthropic, joint statement with OpenAI on cryptography, December 5, 2026. \url{https://www.anthropic.com/news/joint-statement-cryptography}
+\item\label{ref:niststmt} NIST, statement on the implications of recent research for cryptographic security, December 3, 2026. \url{https://www.nist.gov/pqc/nist-statement-implications-recent-research-cryptographic-security}
+\item\label{ref:fips203} NIST, FIPS 203, \emph{Module-Lattice-Based Key-Encapsulation Mechanism Standard}, August 13, 2024. \url{https://csrc.nist.gov/pubs/fips/203/final}
+\item\label{ref:fips204} NIST, FIPS 204, \emph{Module-Lattice-Based Digital Signature Standard}, August 13, 2024. \url{https://csrc.nist.gov/pubs/fips/204/final}
+\item\label{ref:xwing} \emph{X-Wing: general-purpose hybrid post-quantum KEM}, Internet-Draft 11, September 23, 2026. \url{https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/}
+\item\label{ref:pidocs} Raspberry Pi, computer hardware documentation. \url{https://www.raspberrypi.com/documentation/computers/raspberry-pi.html}
+\item\label{ref:piprice} Raspberry Pi, \emph{More memory-driven price rises}, February 2, 2026 (4\,GB model up \$15), \url{https://www.raspberrypi.com/news/more-memory-driven-price-rises/}; resulting \$85 price reported by OMG! Ubuntu, \url{https://www.omgubuntu.co.uk/2026/02/raspberry-pi-annouce-more-price-rises}
+\item\label{ref:a3144} Allegro MicroSystems, \emph{A3141, A3142, A3143, and A3144} datasheet 27621.6B, marked discontinued October 31, 2005. \url{https://www.allegromicro.com/~/media/Files/Datasheets/A3141-2-3-4-Datasheet.ashx}
+\item\label{ref:containment} \emph{AI Agent Containment \& Infrastructure Security Framework}, companion document, \code{docs/hardware/} in this repository
+\end{enumerate}
+\endgroup
+
+\rsneed{4.5cm}
+\section*{Revision History}
+\addcontentsline{toc}{section}{Revision History}
+
+\begin{tabularx}{\textwidth}{L{1.4cm} L{2.9cm} Y}
+\toprule
+\thead \textbf{Version} & \textbf{Date} & \textbf{Changes} \\
+\midrule
+2.0 & December 2026 & Checked against the code and, for the services and wipe script, by running them. Added implementation status, nine open defects, and residual risks. Corrected: A3144 supply voltage, type, and magnet gap; the claims that each wipe phase is sufficient alone, that a sensor bug cannot lead to a wipe, that encrypted swap mitigates cold boot, and that light anomalies must be consecutive; recovery order; which settings take effect. Removed the option of a root keyfile in the initramfs and the unimplemented recovery manifest \\
+\rowline
+1.0 & February 2026 & Initial release \\
+\bottomrule
+\end{tabularx}
 
 \end{document}

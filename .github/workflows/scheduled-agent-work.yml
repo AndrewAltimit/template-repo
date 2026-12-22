@@ -11,6 +11,7 @@
 #
 # Requirements:
 # - ai-agents-board.yml configured
+# - Repository variable ENABLE_AGENTS set to 'true' (kill switch: any other value skips the run)
 # - Secrets: AGENT_TOKEN, GH_PROJECTS_TOKEN, OPENROUTER_API_KEY (optional)
 
 name: Scheduled Agent Work
@@ -64,6 +65,8 @@ jobs:
   # Job 1: Run the agent work
   agent-work:
     name: Execute Agent Work
+    # Kill switch: no agent runs unless the ENABLE_AGENTS repository variable is 'true'
+    if: vars.ENABLE_AGENTS == 'true'
     uses: ./.github/workflows/board-agent-worker.yml
     with:
       # CUSTOMIZE: Set your preferred agent

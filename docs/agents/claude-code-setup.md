@@ -69,7 +69,7 @@ For CI/CD environments or when subscription auth is unavailable:
 export ANTHROPIC_API_KEY="your-api-key-here"
 ```
 
-The agents automatically prefer API key authentication when available.
+The agent workflows do not pass this variable; they use the login on the runner.
 
 ## Usage
 
@@ -97,7 +97,7 @@ Claude Code is configured via `CLAUDE.md` which provides:
 | Feature | Description |
 |---------|-------------|
 | **Multi-file Editing** | Can read and modify multiple files in a single session |
-| **Command Execution** | Runs shell commands with proper sandboxing |
+| **Command Execution** | Runs shell commands. It asks for permission first in interactive use; workflow agents run with prompts off |
 | **MCP Integration** | Connects to the MCP servers configured in `.mcp.json` (19 active servers available; see [MCP docs](../mcp/README.md)) |
 | **Context Awareness** | Understands entire codebase through CLAUDE.md |
 | **Tool Use** | Full tool use capabilities for development tasks |

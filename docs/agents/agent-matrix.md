@@ -14,11 +14,11 @@ This is the canonical agent roster for the repository. Other documents give a sh
 | Gemini | n/a | n/a | n/a | **Legacy / not allowed** |
 | Codex | n/a | n/a | n/a | **Legacy / not allowed** |
 
-The automated PR review pipeline (`.github/workflows/pr-validation.yml`) runs Claude security review, Claude quality review, and OpenRouter general review in parallel, with an optional AgentCore review when the `agentcore-review` label is applied. Profiles live in `review-profiles.yaml`; the enabled agents and review priorities live in `.agents.yaml`.
+The automated PR review pipeline (`.github/workflows/pr-validation.yml`) runs Claude security review, Claude quality review, and OpenRouter general review in parallel, with an optional AgentCore review when the `agentcore-review` label is applied. Profiles live in `review-profiles.yaml`.
 
 ## Legacy Agents: Gemini and Codex (Not Allowed)
 
-Google Gemini and OpenAI Codex integrations remain in the repository as legacy code (`tools/mcp/mcp_gemini/`, `tools/mcp/mcp_codex/`, `tools/cli/agents/run_gemini.sh`, `tools/cli/agents/run_codex.sh`, related docs). They are **not allowed in the lab**: unsupported, not enabled in `.agents.yaml`, and not to be enabled or used.
+Google Gemini and OpenAI Codex integrations remain in the repository as legacy code (`tools/mcp/mcp_gemini/`, `tools/mcp/mcp_codex/`, `tools/cli/agents/run_gemini.sh`, `tools/cli/agents/run_codex.sh`, related docs). They are **not allowed in the lab**: unsupported, refused by the `github-agents` CLI, and not to be enabled or used.
 
 - **Gemini (Google)**: on February 4, 2025 Google removed from its AI Principles the pledge not to pursue AI for weapons or for surveillance that violates internationally accepted norms.
 - **Codex (OpenAI)**: OpenAI is partnering with governments that conduct mass surveillance and enable autonomous weapons. The surveillance exposure alone makes it unacceptable for pipelines handling proprietary or sensitive code.
@@ -33,12 +33,14 @@ When running agents directly on the host machine (e.g., GitHub Actions self-host
 
 **Available Agents:**
 - **Claude**: Requires user-specific subscription authentication
-- **OpenCode**: Can run via STDIO mode or HTTP server on host
-- **Crush**: Can run via STDIO mode or HTTP server on host
+- **OpenCode** and **Crush**: need their CLI installed on the host and an OpenRouter API key
+
+Agents on the host run as the runner user with permission prompts off. There is no sandbox around them.
 
 **Use Cases:**
-- Issue monitoring (`issue-monitor`)
-- PR review monitoring (`pr-review-monitor`)
+- Board work (`board-agent-worker.yml`)
+- PR reviews and automatic fixes (`pr-validation.yml`)
+- Issue and PR monitoring (`issue-monitor`, `pr-monitor`)
 - Local development and testing
 - Direct CLI usage for code generation
 
@@ -63,40 +65,23 @@ When running inside the `openrouter-agents` container:
 - **Crush**: Multi-provider AI tool
 
 **Use Cases:**
-- Batch processing
-- CI/CD pipelines without user-specific auth
-- Isolated execution environments
+- Board work with `use-docker` set to true (false by default for scheduled and manual runs)
+- Manual runs without installing the CLIs on the host
 
 **Example:**
 ```bash
-cd tools/rust/github-agents-cli && cargo build --release
-./target/release/github-agents issue-monitor
+docker compose run --rm openrouter-agents crush run -q "Write a function"
 ```
 
 ## Configuration
 
-`.agents.yaml` enables agents based on the execution environment and available authentication. The current file enables:
-
-```yaml
-enabled_agents:
-  - claude      # Host-only, subscription auth
-  - opencode    # Runs in the openrouter-agents container
-  - crush       # Runs in the openrouter-agents container
-  - openrouter  # API-based, no CLI required
-```
+- `ai-agents-board.yml` lists the agents that may take board work: Claude, OpenCode, and Crush
+- The approval trigger or the workflow input selects the agent
+- `enabled_agents` and `agent_priorities` in `.agents.yaml` are not read by any code
 
 ## Error Handling
 
-When an agent is requested but not available in the current environment, you'll see:
-
-```
-Agent 'Claude' is not available in the current environment.
-
-This agent requires specific authentication that may not be configured.
-Please check your authentication setup and .agents.yaml configuration.
-
-Available agents: [list of configured agents]
-```
+When a trigger names an agent that is unknown, disabled, or not installed, the monitor replies with the reason. It never switches to a different agent.
 
 ## Why This Design?
 

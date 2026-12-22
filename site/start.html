@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Copy this setup | Letting agents write the code</title>
+<meta name="description" content="What to take from the repository first if you want AI agents working on your own code, in order, with commands and a check for each step.">
+<link rel="canonical" href="https://andrewaltimit.github.io/template-repo/start.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="template-repo">
+<meta property="og:title" content="Copy this setup">
+<meta property="og:description" content="What to take from the repository first if you want AI agents working on your own code, in order, with commands and a check for each step.">
+<meta property="og:url" content="https://andrewaltimit.github.io/template-repo/start.html">
+<meta name="twitter:card" content="summary">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/style.css">
+<script src="js/main.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+  <a class="home" href="index.html">template-repo</a>
+  <nav aria-label="Main">
+    <ul>
+      <li><a href="index.html">The path</a></li>
+      <li><a href="start.html" aria-current="page">Copy it</a></li>
+      <li><a href="research.html">Research</a></li>
+      <li><a href="reference.html">Reference</a></li>
+      <li><a href="https://github.com/AndrewAltimit/template-repo">GitHub</a></li>
+    </ul>
+  </nav>
+</div></header>
+<main id="main"><div class="wrap">
+<div class="intro">
+  <h1>Copy this setup, safest parts first</h1>
+  <p class="lead">Put the limits in place before you give an agent anything to do. Each step below is useful if you stop there. Unattended work comes near the end, because it depends on everything before it.</p>
+  <p>You need Linux with Docker and Docker Compose. The command line tools are written in Rust, so you also need <code>cargo</code> to build them. Expect to adapt things: approver names, board numbers and network addresses in the repository belong to its maintainer.</p>
+<pre data-copy tabindex="0"><code>git clone https://github.com/AndrewAltimit/template-repo
+cd template-repo</code></pre>
+</div>
+
+<div class="do" id="branch">
+  <h2>1. Lock the main branch on GitHub</h2>
+  <div class="body">
+    <p>This is the strongest control on the list and the only one with no code here to copy. In your repository settings, add a branch ruleset for the default branch that requires a pull request, at least one approval and your status checks, and blocks force pushes.</p>
+    <p>Then create a separate GitHub account for your agents and give it a token limited to one repository. GitHub does not let an author approve their own pull request, so with a separate account, an agent's change needs you. If the agent uses your token, GitHub cannot tell you apart, and neither can the approval check.</p>
+<pre data-copy tabindex="0"><code>gh api repos/OWNER/REPO/rules/branches/main --jq '.[].type'</code></pre>
+    <p class="check"><b>Check:</b> the list includes <code>pull_request</code>, <code>required_status_checks</code> and <code>non_fast_forward</code>.</p>
+  </div>
+</div>
+
+<div class="do" id="guards">
+  <h2>2. Put guards in front of git and gh</h2>
+  <div class="body">
+    <p>Two small programs take the names <code>git</code> and <code>gh</code>, refuse a short list of dangerous operations, and pass everything else through. They work with any agent that uses a shell.</p>
+<pre data-copy tabindex="0"><code>./tools/rust/install-all.sh git-guard gh-validator
+export PATH="$HOME/.local/bin:$PATH"
+git push --force --dry-run</code></pre>
+    <p class="check"><b>Check:</b> the last command prints <code>GIT-GUARD: OPERATION BLOCKED</code> and exits with 1.</p>
+    <p>Copy <a href="https://github.com/AndrewAltimit/template-repo/blob/main/.secrets.yaml"><code>.secrets.yaml</code></a> into your own repository and list your secret variable names in it. Without that file, gh-validator refuses to post anything.</p>
+    <p>Installed this way, the guards stop accidents. An agent can still call <code>/usr/bin/git</code>, and git-guard's own message prints the real path so that a human can use it. Step 3 or step 8 closes that gap further.</p>
+  </div>
+</div>
+
+<div class="do" id="container">
+  <h2>3. Give the agent a smaller room</h2>
+  <div class="body">
+    <p>The hardened image keeps the real <code>git</code> and <code>gh</code> where the agent user cannot run them, removes package managers and download tools, and mounts the system read-only.</p>
+<pre data-copy tabindex="0"><code>docker compose --profile hardened build hardened-agent
+docker compose --profile hardened run --rm hardened-agent git push --force
+docker compose --profile hardened run --rm hardened-agent /usr/lib/wrapper-guard/git.real --version</code></pre>
+    <p class="check"><b>Check:</b> the first run is blocked by git-guard, and the second fails with <code>Permission denied</code>.</p>
+    <p>This is a base to build on. The image has no agent in it, the workflows in the repository do not use it yet, and it does not restrict outbound network access. Your working folder is mounted writable, so keep credentials out of it.</p>
+  </div>
+</div>
+
+<div class="do" id="checks">
+  <h2>4. Make the checks one command</h2>
+  <div class="body">
+    <p>An agent can only correct itself against something it can run. Here every check runs in a container behind one command, which the agent, the workflow and you all share.</p>
+<pre data-copy tabindex="0"><code>./tools/rust/install-all.sh automation-cli
+automation-cli ci list
+automation-cli ci run full</code></pre>
+    <p class="check"><b>Check:</b> the same command passes on your machine and in your workflow. Then make it a required status check in step 1.</p>
+    <p>The stages are specific to this repository. Copy the idea, and use your own test runner if you have one.</p>
+  </div>
+</div>
+
+<div class="do" id="review">
+  <h2>5. Add a review that cannot block or merge</h2>
+  <div class="body">
+    <p>Start with a dry run on a pull request you already understand, and judge the reviewer before you listen to it. The briefs in <a href="https://github.com/AndrewAltimit/template-repo/blob/main/review-profiles.yaml"><code>review-profiles.yaml</code></a> are plain text and easy to change.</p>
+<pre data-copy tabindex="0"><code>./tools/rust/install-all.sh github-agents-cli
+github-agents pr-review 123 --profile security --dry-run</code></pre>
+    <p class="check"><b>Check:</b> you see a review in the terminal and nothing on the pull request. This needs a logged-in <code>claude</code> command and a working <code>gh</code>.</p>
+  </div>
+</div>
+
+<div class="do" id="approvers">
+  <h2>6. Name the people who can approve</h2>
+  <div class="body">
+    <p>Edit <code>agent_admins</code> in <a href="https://github.com/AndrewAltimit/template-repo/blob/main/.agents.yaml"><code>.agents.yaml</code></a>. List people only, and as few as you can: each of them can start an agent that has write access.</p>
+<pre data-copy tabindex="0"><code>github-agents security check-user --username YOUR_LOGIN
+github-agents security check-user --username someone-else
+github-agents security parse-trigger --comment "[Approved][Claude]"</code></pre>
+    <p class="check"><b>Check:</b> your login is allowed, the second is refused with exit code 8, and the third prints <code>action=approved agent=claude</code>.</p>
+  </div>
+</div>
+
+<div class="do" id="unattended">
+  <h2>7. Only now, let work start on its own</h2>
+  <div class="body">
+    <p>Point <a href="https://github.com/AndrewAltimit/template-repo/blob/main/ai-agents-board.yml"><code>ai-agents-board.yml</code></a> at your own GitHub project, add the two tokens the workflow asks for, and begin with a dry run that finds work without doing it. No agent job starts until the repository variable <code>ENABLE_AGENTS</code> is <code>true</code>.</p>
+<pre data-copy tabindex="0"><code>gh variable set ENABLE_AGENTS --body true
+gh workflow run scheduled-agent-work.yml -f agent=claude -f dry-run=true</code></pre>
+    <p class="check"><b>Check:</b> the run lists the issue you approved and no others. Then approve something small, and read the whole pull request.</p>
+    <p>To stop, run <code>gh variable set ENABLE_AGENTS --body false</code>. No new agent job starts after that. A job already running keeps going until you cancel it in the Actions tab.</p>
+    <p>The full list of values to change is in the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/QUICKSTART.md">quickstart guide</a>, and <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/infrastructure/self-hosted-runner.md">runner setup</a> has its own page. On a public repository, a pull request from a fork can change the workflow that runs on your machine. Before you attach a self-hosted runner, open the Actions settings on GitHub and require approval for all external contributors.</p>
+  </div>
+</div>
+
+<div class="do" id="harden">
+  <h2>8. Harden the machine the agent runs on</h2>
+  <div class="body">
+    <p>If an agent has to run on a host, move the real binaries out of its reach. The script below is for Debian and Ubuntu, needs root, and relocates your system's <code>git</code> and <code>gh</code>. Read it first.</p>
+<pre data-copy tabindex="0"><code>sudo bash automation/setup/security/setup-wrapper-guard.sh
+sudo bash automation/setup/security/verify-wrapper-guard.sh</code></pre>
+    <p class="check"><b>Check:</b> the second script reports no failures.</p>
+    <p>Hooks and helpers started by the real <code>git</code> still inherit its group, so a determined process can get around this. The <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/infrastructure/wrapper-guard.md#limitations-and-known-gaps">known gaps</a> are written down. To undo it, run <code>uninstall-wrapper-guard.sh</code> from the same folder.</p>
+  </div>
+</div>
+
+<div class="do">
+  <h2>Before you approve anything</h2>
+  <div class="body">
+    <p>The controls assume an approver who knows what they are approving. The <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/human-training.md">AI safety training guide</a> covers deception, specification gaming and oversight, and the <a href="https://bluedot.org/">BlueDot Impact</a> courses go further.</p>
+  </div>
+</div>
+</div></main>
+<footer class="foot"><div class="wrap">
+  <div class="cols">
+    <div><h2>Use at your own risk</h2><p>This repository contains dual-use research and tooling. Public domain under the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/LICENSE">Unlicense</a>, with no warranty.</p></div>
+    <div><h2>Read, copy, fork</h2><p>No contributions, support or feature requests are accepted. <a href="https://github.com/AndrewAltimit/template-repo/blob/main/CONTRIBUTING.md">Why not</a>.</p></div>
+    <div><h2>Independent research</h2><p>Not affiliated with any institution. Maintained by <a href="https://github.com/AndrewAltimit">AndrewAltimit</a>. <a href="reference.html#notices">All notices</a>.</p></div>
+  </div>
+</div></footer>
+</body>
+</html>

@@ -2,15 +2,17 @@
 
 ## Overview
 
-Wrapper Guard is a defense-in-depth security system that prevents AI agents (and other automated tools) from bypassing CLI wrapper protections. It hardens the `git-guard` and `gh-validator` wrappers so that the real `git` and `gh` binaries cannot be directly invoked, even by a determined adversary.
+Wrapper Guard makes it harder for AI agents (and other automated tools) to bypass the `git-guard` and `gh-validator` wrappers. In hardened mode, the real `git` and `gh` binaries cannot be run directly by an ordinary user.
+
+It is a strong speed bump, not a sandbox: a determined process can still get around it (see [Limitations](#limitations-and-known-gaps)). Without the hardening step, the wrappers depend on `PATH` order alone, and `/usr/bin/git` skips them. No workflow in this repository installs or hardens the wrappers; you set them up on the runner host.
 
 The system consists of five layers:
 
 1. **Shared hardening library** (`wrapper-common`) with common security primitives
-2. **Structured audit logging** for forensic analysis of all wrapper invocations
+2. **Structured audit logging** of wrapper invocations
 3. **Compile-time integrity hashing** for tamper detection and version verification
 4. **Binary relocation with group-restricted permissions** (host systems)
-5. **Hardened container image** with no bypass paths (CI/automated agents)
+5. **Hardened container image** (available, but not used by any workflow here)
 
 ## Threat Model
 
@@ -22,7 +24,7 @@ The wrappers (`git-guard`, `gh-validator`) shadow system binaries by being insta
 |--------------|:---:|:---:|
 | Call `/usr/bin/git` directly | Works | Permission denied |
 | Manipulate `$PATH` ordering | Works | Real binary still restricted |
-| Install a second `git` binary | Works | Container removes `apt`/`curl`/`wget` |
+| Install a second `git` binary | Works | Still works on a host; the container removes `apt`/`curl`/`wget` |
 | Symlink/copy real binary | Works | Source is permission-restricted |
 | Use `env -i git` to clear PATH | Works | Wrapper is at `/usr/bin/git` |
 | Read real binary bytes and re-create | Works | Source requires group membership to read |
@@ -34,7 +36,7 @@ Primarily AI coding agents running in automated environments. These agents:
 - May attempt to force-push, skip hooks, or post unmasked secrets
 - Run as unprivileged users (not root, not in the `wrapper-guard` group)
 
-Human administrators retain emergency bypass access through group membership.
+Human administrators keep emergency access through `sudo`.
 
 ## Architecture
 
@@ -234,7 +236,7 @@ A unified `CommonError` enum with `help_text()` methods that provide actionable 
 
 ## Layer 2: Audit Logging
 
-Every wrapper invocation produces a structured JSON log entry, regardless of whether the operation is allowed or blocked.
+Each wrapper invocation, allowed or blocked, writes a structured JSON log entry. Logging is best-effort: if the log cannot be written, the command still runs. By default the log is in the user's home directory, so a process running as that user can also edit it.
 
 ### Log Format (JSONL)
 
@@ -380,7 +382,7 @@ Step 5: Record integrity hashes to /usr/lib/wrapper-guard/integrity.json
 - **Any user** can execute `/usr/bin/git` (the wrapper). The wrapper enforces policy.
 - Wrappers are **setgid `wrapper-guard`**, so the wrapper process inherits group permission to execute the real binaries without granting the agent user direct access.
 - **Only `root`** can execute the real binaries directly (no users are added to the group by default).
-- AI agents cannot read, execute, or copy the real binaries.
+- An agent running as an ordinary user cannot directly read, execute, or copy the real binaries.
 - Human administrators can bypass via `sudo`.
 
 ### Emergency bypass
@@ -422,7 +424,7 @@ Checks:
 
 ## Layer 5: Hardened Container (CI/Automated Agents)
 
-For CI pipelines and automated agent environments, a Docker container provides the strongest isolation.
+The Docker image provides the strongest isolation of these options. The agent workflows do not use it: Claude runs on the host, and OpenCode and Crush use the `openrouter-agents` image, which has neither `git-guard` nor restricted binaries.
 
 ### Container design
 
@@ -475,7 +477,7 @@ The container runs with a read-only root filesystem and tmpfs for `/tmp` (config
 
 ## CI Integration
 
-The CI pipeline validates all wrapper code with four stages:
+CI checks the wrapper code with these stages:
 
 ```bash
 # Format check
@@ -514,7 +516,6 @@ export PATH="$HOME/.local/bin:$PATH"
 # Run the hardening setup (requires sudo)
 sudo bash automation/setup/security/setup-wrapper-guard.sh
 
-# Log out and back in for group membership
 # Verify the installation
 sudo bash automation/setup/security/verify-wrapper-guard.sh
 ```
@@ -569,6 +570,6 @@ When the pinned `actions/checkout` is bumped, check `src/git-auth-helper.ts` for
 ## Related Documentation
 
 - [AI Agents Security](../agents/security.md): Overall agent security model
-- [AI Agents Security (Detailed)](../agents/security-detailed.md): Deep dive into agent security
+- [Agent Jobs](../agents/security-detailed.md): Who authorizes each job and where it runs
 - [Containerization](containerization.md): Container-first philosophy
 - [Git Hooks](git-hooks.md): Pre-commit and pre-push hooks

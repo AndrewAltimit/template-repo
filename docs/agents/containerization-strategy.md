@@ -40,20 +40,19 @@ These agents can run in Docker containers with proper configuration:
 
 ## Architectural Constraints
 
-When GitHub Actions workflows trigger the issue or PR monitors:
+Workflows run on the host so that Claude can use its login there. That has two consequences:
 
-1. The monitor runs on the **host** to support Claude authentication
-2. Container agents (OpenCode/Crush) are **not available** in this mode
-3. Only Claude (and the API-based OpenRouter agent) can be used for automated workflows
+1. **Claude has no container around it.** It runs as the runner user with permission prompts off
+2. **OpenCode and Crush need their CLI on the host** when a monitor calls them. Otherwise the monitor replies that the agent is not available
 
 ### Practical Impact
 
-For automated GitHub workflows:
-- `[Approved][Claude]` - Works
-- `[Approved][OpenCode]` - Requires manual intervention
-- `[Approved][Crush]` - Requires manual intervention
+| Route | Claude | OpenCode, Crush | OpenRouter |
+|-------|--------|-----------------|------------|
+| Board worker | Host | Host, or container with `use-docker` | Not supported |
+| Issue and PR monitors | Host | Host only | API, text only |
 
-The system will post a helpful error message explaining the constraint and suggesting alternatives when container agents are requested in automated workflows.
+`use-docker` is false by default for scheduled and manual runs of the board worker.
 
 ### Workarounds
 
@@ -77,7 +76,7 @@ A potential solution would be to create a proxy service that:
 
 ### Why This Design?
 
-1. **Security**: Container agents are isolated from the host system
+1. **Security**: Agents in a container see the mounted repository instead of the whole host. The container has no outbound network filter
 2. **Authentication**: Claude's auth model requires host access
 3. **Simplicity**: Running monitors in one environment avoids complex IPC
 4. **Portability**: Containerized agents work consistently across environments

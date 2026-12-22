@@ -540,7 +540,7 @@ config = ProbeTrainingConfig(
 
 **Solution**: Ensure PyTorch is installed:
 ```bash
-pip install torch>=2.1.0
+pip install "torch>=2.14.1"
 ```
 
 ### Issue: Different AUC between backends

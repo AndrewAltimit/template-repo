@@ -1,74 +1,31 @@
 # Auto Review Pipeline
 
-The Auto Review pipeline allows AI agents to analyze and comment on GitHub issues and pull requests without making any code changes.
+`.github/workflows/auto-review.yml` runs the issue monitor, the PR monitor, or both, on demand. It answers `[Action][Agent]` triggers that approvers have already written.
 
-## Key Differences from Issue/PR Monitors
-
-- **No Approval Required**: Reviews ALL open issues/PRs without needing `[COMMAND][AGENT]` keywords
-- **No User Allowlist**: Works on all issues/PRs regardless of who created them
-- **Read-Only**: Cannot make any code changes, only posts review comments
-- **Batch Processing**: Can review multiple items in a single run
-
-## Features
-
-- **Multiple AI Agents**: Choose from Claude (with review profiles), OpenRouter, OpenCode, and Crush
-- **Flexible Targeting**: Review issues, pull requests, or both
-- **Review Depth Options**: Quick, standard, or thorough analysis
-- **Comment Styles**: Consolidated, inline, or summary comments
-- **Scheduled or Manual**: Run automatically on schedule or trigger manually
+It does **not** review every open item. An issue or pull request without a trigger is skipped, and so is one not updated in the last 24 hours. For automatic reviews of pull requests, see [Automated Reviewers](board-workflow.md#automated-reviewers).
 
 ## Usage
 
-### GitHub Actions Workflow
+Start it from the Actions tab. The repository variable `ENABLE_AGENTS` must be `true`.
 
-The workflow can be triggered manually from the Actions tab with the following options:
-
-- **Agents**: Comma-separated list of agents (e.g., `claude,openrouter`)
-- **Target**: What to review (`issues`, `pull-requests`, or `both`)
-- **Issue Numbers**: Specific issues to review (optional)
-- **PR Numbers**: Specific PRs to review (optional)
-- **Review Depth**: `quick`, `standard`, or `thorough`
-- **Comment Style**: `consolidated`, `inline`, or `summary`
+| Input | Effect |
+|-------|--------|
+| `target` | `issues`, `pull-requests`, or `both` |
+| `issue_numbers`, `pr_numbers` | Limit the run to these items |
+| `agents` | Only decides which agents are set up. The trigger decides which agent answers |
+| `review_depth`, `comment_style` | No effect at present |
 
 ### Local Testing
 
-Use the test script for local testing:
-
 ```bash
-# Review all open issues and PRs with Claude
-./automation/ci-cd/test-auto-review.sh
-
-# Review only PRs with OpenCode
-./automation/ci-cd/test-auto-review.sh "opencode" "pull-requests"
-
-# Thorough review with all agents
-./automation/ci-cd/test-auto-review.sh "claude,openrouter,opencode,crush" "both" "thorough"
+./automation/ci-cd/test-auto-review.sh                 # issues and pull requests
+./automation/ci-cd/test-auto-review.sh pull-requests   # pull requests only
 ```
 
-## Configuration
+The script takes the target as its only argument.
 
-The pipeline respects the following environment variables:
+## What It Can Do
 
-- `REVIEW_ONLY_MODE`: Always set to `true` to prevent file modifications
-- `REVIEW_AGENTS`: Comma-separated list of agents to use
-- `REVIEW_TARGET`: What to review (`issues`, `pull-requests`, `both`)
-- `REVIEW_DEPTH`: Review depth (`quick`, `standard`, `thorough`)
-- `COMMENT_STYLE`: How to post comments (`consolidated`, `inline`, `summary`)
+The monitors post comments, and `[Close]` closes the item. They do not commit or push. See [Supported Actions](security.md#supported-actions).
 
-## Security
-
-- The pipeline runs in read-only mode and cannot modify files
-- All agent access is controlled by the existing security framework
-- Comments are clearly marked as automated reviews
-
-## Agent Capabilities
-
-Each agent brings different strengths to the review process:
-
-- **Claude** (Security Profile): Injection vulnerabilities, auth flaws, cryptographic misuse, race conditions
-- **Claude** (Quality Profile): Architecture violations, API design, performance regressions, concurrency
-- **OpenRouter** (General Profile): Logic errors, edge cases, incomplete refactoring (`particle-ai/particle-1`)
-- **OpenCode**: Code quality and optimization suggestions
-- **Crush**: Security and performance considerations
-
-Review profiles are configured in `review-profiles.yaml`. Gemini and Codex are legacy and not allowed; see [Legacy agents](agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed).
+The run is not technically read-only: Claude runs on the host with permission prompts off and a write token. Setting `REVIEW_ONLY_MODE=true` makes the monitors refuse `[Approved]` requests, but this workflow does not set it.

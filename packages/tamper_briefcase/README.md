@@ -2,6 +2,9 @@
 
 > A tamper-responsive Raspberry Pi briefcase system with dual-sensor detection, cryptographic drive wipe, and quantum-safe encrypted recovery.
 
+> [!WARNING]
+> **Not deployable as shipped (December 2026).** The unit tests pass, but the systemd services do not start on a clean boot, the password prompt has no terminal, and the wipe script can hang. Working around the startup faults without fixing the prompt is dangerous: the next lid opening then authorizes a wipe at once. See [Known Defects](../../docs/hardware/secure-terminal-briefcase.md#12-known-defects) before arming it over real data.
+
 ## Overview
 
 Secure physical transport for a field-deployable agent terminal. A Raspberry Pi 5 is mounted inside a hardened briefcase (Pelican 1490) with dual-sensor tamper detection (Hall effect primary + light secondary), a 120-second password challenge on unauthorized open, LUKS2 full-disk encryption with cryptographic wipe on failure, and a hybrid classical+post-quantum encrypted recovery USB for reimaging.

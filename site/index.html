@@ -1,959 +1,269 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Agent Orchestration &amp; Security Template</title>
-  <meta name="description" content="Reference architecture for AI agent orchestration, trust measurement, and tool integration. 5 active AI agents, 19 active MCP servers, 4 research packages, 14 strategic documents.">
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Letting agents write the code</title>
+<meta name="description" content="One maintainer's working setup for AI agents in a software lifecycle: the path of a change from issue to merge, the control at each step, and what each control does not stop.">
+<link rel="canonical" href="https://andrewaltimit.github.io/template-repo/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="template-repo">
+<meta property="og:title" content="Letting agents write the code">
+<meta property="og:description" content="One maintainer's working setup for AI agents in a software lifecycle: the path of a change from issue to merge, the control at each step, and what each control does not stop.">
+<meta property="og:url" content="https://andrewaltimit.github.io/template-repo/">
+<meta name="twitter:card" content="summary">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/overpass.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/style.css">
+<script src="js/main.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+  <a class="home" href="index.html">template-repo</a>
+  <nav aria-label="Main">
+    <ul>
+      <li><a href="index.html" aria-current="page">The path</a></li>
+      <li><a href="start.html">Copy it</a></li>
+      <li><a href="research.html">Research</a></li>
+      <li><a href="reference.html">Reference</a></li>
+      <li><a href="https://github.com/AndrewAltimit/template-repo">GitHub</a></li>
+    </ul>
+  </nav>
+</div></header>
+<main id="main">
+<div class="wrap intro two" id="overview">
+  <h1>Letting AI agents write the code while people keep the decisions</h1>
+  <div>
+    <p class="lead">This is one maintainer's complete agent setup, published so you can study it or take pieces. Agents write the code. They pick up an issue only after a person approves it, and their work stops at a pull request that a person merges.</p>
+    <p>Below, one change goes through that setup step by step: who acts, what holds them, and what still gets through.</p>
+  </div>
+</div>
 
-<a class="skip-link" href="#main">Skip to content</a>
+<div class="track-band" id="architecture">
+<div class="track-in">
+  <p class="lane people">People decide</p>
+  <svg class="track-svg" viewBox="0 0 800 384" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+    <defs>
+      <clipPath id="hi"><rect width="800" height="158"/></clipPath>
+      <clipPath id="lo"><rect y="158" width="800" height="226"/></clipPath>
+    </defs>
+    <g clip-path="url(#hi)"><path class="up" d="M50 218C105 218 95 112 150 112S195 218 250 218H650C705 218 695 112 750 112"/></g>
+    <g clip-path="url(#lo)"><path class="down" d="M50 218C105 218 95 112 150 112S195 218 250 218H650C705 218 695 112 750 112"/></g>
+    <path class="thin" d="M550 206V198Q550 190 545 190H455Q450 190 450 198"/>
+  </svg>
+  <p class="loop">up to 5 rounds</p>
+  <ol class="track">
+    <li><a href="#step-1"><b>Issue</b><span>anyone can write one</span></a></li>
+    <li class="p"><a href="#step-2"><b>Approve</b><span>a named person says yes</span></a></li>
+    <li><a href="#step-3"><b>Claim</b><span>one agent, one issue</span></a></li>
+    <li><a href="#step-4"><b>Write</b><span>on a branch, behind guards</span></a></li>
+    <li><a href="#step-5"><b>Review</b><span>three AI reviews, advisory</span></a></li>
+    <li><a href="#step-6"><b>Fix</b><span>the agent answers reviews</span></a></li>
+    <li><a href="#step-7"><b>Check</b><span>lint and tests in containers</span></a></li>
+    <li class="p"><a href="#step-8"><b>Merge</b><span>a person reads and merges</span></a></li>
+  </ol>
+  <p class="lane agents">Agents and automation act</p>
+</div>
+</div>
+<div class="wrap caption"><p>Red means a person decides. It means nothing else on this site.</p></div>
 
-<!-- ========== Navbar ========== -->
-<nav class="navbar" aria-label="Primary navigation">
-  <div class="nav-inner">
-    <a href="#" class="nav-brand">&gt;_ template-repo</a>
-    <button class="nav-toggle" aria-label="Toggle navigation" aria-expanded="false">&#x2630;</button>
-    <ul class="nav-links">
-      <li><a href="#overview">Overview</a></li>
-      <li><a href="#architecture">Architecture</a></li>
-      <li><a href="#agents">Agents</a></li>
-      <li><a href="#mcp">MCP Servers</a></li>
-      <li><a href="#packages">Packages</a></li>
-      <li><a href="#documents">Documents</a></li>
-      <li><a href="#tools">Tools</a></li>
-      <li><a href="#safety">Safety</a></li>
+<section aria-labelledby="kinds-title"><div class="wrap">
+  <h2 id="kinds-title">Controls differ in how hard they hold</h2>
+  <p>A list of safeguards hides the most useful fact about each one: what happens when the agent does not cooperate. Every step below says which of these three kinds it relies on.</p>
+  <dl class="kinds">
+    <div><dt>Outside the agent</dt><dd>A workflow or GitHub makes the check before or after the agent runs. The agent has no say in it while its credentials are kept narrow.</dd></div>
+    <div><dt class="soft">At the front door</dt><dd>A wrapper refuses a bad command. It stops an agent taking a shortcut. It does not stop a process that goes looking for another way in.</dd></div>
+    <div><dt class="faint">Advice</dt><dd>A reviewer, a label or a line in a prompt. It informs whoever decides next and blocks nothing by itself.</dd></div>
+  </dl>
+</div></section>
+
+<section aria-labelledby="path-title"><div class="wrap">
+  <h2 id="path-title">The path of one change</h2>
+  <p>Suppose someone reports that a link checker crashes on an empty file. This is what happens to that report. Each step links to the file that implements it.</p>
+  <div class="steps">
+
+  <article class="step" id="step-1">
+    <div class="who"><span class="n">1</span><p><b>Anyone</b>A person or an agent</p></div>
+    <div class="body">
+      <h3>An issue is written</h3>
+      <p>Someone files the crash. It could be the maintainer, a passer-by, or an agent: one workflow has agents comment on older issues with design notes, and another turns codebase analysis into new issues. Both are started by hand.</p>
+      <p>Nothing runs because an issue exists. That matters, since an issue is text from the internet that will later be placed in front of an agent holding write access.</p>
+    </div>
+    <dl class="facts">
+      <dt>Control</dt><dd>None yet. Filing is free, and it grants nothing.</dd>
+      <dt>Does not stop</dt><dd>Hostile instructions hidden in the issue. They wait there until step 4.</dd>
+      <dt>Where it lives</dt><dd><ul><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/.github/workflows/backlog-refinement.yml"><code>backlog-refinement.yml</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/.github/workflows/codebase-analysis.yml"><code>codebase-analysis.yml</code></a></li></ul></dd>
+    </dl>
+  </article>
+
+  <article class="step person" id="step-2">
+    <div class="who"><span class="n">2</span><p><b>A person decides</b>What gets worked on</p></div>
+    <div class="body">
+      <h3>A named person approves it</h3>
+      <figure class="comment"><figcaption>Comment on the issue, from an approver</figcaption><p>[Approved][Claude]</p></figure>
+      <p>The board tool looks for that exact form and accepts it only from the project owner, the repository owner, or a login listed under <code>agent_admins</code> in the config. The comment has to name the agent. Bots listed as trusted sources can supply context, but they cannot approve.</p>
+      <p>Approval is a plain comment on purpose. It leaves a public record of who allowed the work, and when.</p>
+    </div>
+    <dl class="facts">
+      <dt>Control: outside the agent</dt><dd>The workflow checks the approver before it starts an agent.</dd>
+      <dt>Catches</dt><dd>Strangers giving orders, and agents choosing their own work.</dd>
+      <dt>Does not stop</dt><dd>Edits to the issue after approval: the approval is not tied to a version of the text. Nor an agent whose token belongs to an approver, because GitHub sees the same login. Give agents their own account.</dd>
+      <dt>Where it lives</dt><dd><ul><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/board-manager/src/approval.rs"><code>board-manager/src/approval.rs</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/.agents.yaml"><code>.agents.yaml</code></a></li></ul></dd>
+    </dl>
+  </article>
+
+  <article class="step" id="step-3">
+    <div class="who"><span class="n">3</span><p><b>Automation acts</b>Twice a day, or on request</p></div>
+    <div class="body">
+      <h3>A worker claims the issue</h3>
+      <p>A scheduled workflow asks the project board for approved work that nothing else is blocking, and by default takes one issue. It checks the approval a second time, then posts a claim as a comment on the issue and creates a fresh branch from <code>main</code>.</p>
+      <p>If two workers claim at once, the earlier comment wins and the other backs off. If a worker dies, a cleanup step releases its claim after two quiet hours, so the issue does not hang forever.</p>
+    </div>
+    <dl class="facts">
+      <dt>Control: outside the agent</dt><dd>Only claims from accounts in the config count. Lookalike comments are ignored.</dd>
+      <dt>Catches</dt><dd>Two agents on one issue, forged claims, and abandoned work.</dd>
+      <dt>Does not stop</dt><dd>Two different issues that touch the same code. That shows up later, as a merge conflict.</dd>
+      <dt>Where it lives</dt><dd><ul><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/.github/workflows/board-agent-worker.yml"><code>board-agent-worker.yml</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/board-manager/src/claims.rs"><code>board-manager/src/claims.rs</code></a></li></ul></dd>
+    </dl>
+  </article>
+
+  <article class="step" id="step-4">
+    <div class="who"><span class="n">4</span><p><b>An agent acts</b>The riskiest step</p></div>
+    <div class="body">
+      <h3>The agent writes the change</h3>
+      <p>The agent gets the issue, its comments sorted by how much the author is trusted, and a time limit. It runs with its permission prompts off, since nobody is there to answer them. When it finishes, the workflow commits, pushes the branch and opens the pull request.</p>
+      <p>Two wrappers stand in front of the real tools. <strong>git-guard</strong> answers to <code>git</code> and refuses force pushes, skipped hooks and any push to <code>main</code>. <strong>gh-validator</strong> answers to <code>gh</code> and masks known secrets before text is posted.</p>
+<pre tabindex="0" aria-label="Output of git-guard refusing a force push"><code>$ git push --force
+GIT-GUARD: OPERATION BLOCKED
+  - --force : Force push can overwrite remote history</code></pre>
+      <div class="aside"><h4>Where the agent runs</h4>
+      <p>OpenCode and Crush can run in a container. Claude Code runs directly on the self-hosted runner, because its subscription login lives there. So for the main agent the boundary is that machine and its user account, not a container.</p></div>
+    </div>
+    <dl class="facts">
+      <dt>Control: at the front door</dt><dd>Command wrappers. The time limit is enforced from outside.</dd>
+      <dt>Catches</dt><dd>Rewritten history, skipped hooks, direct pushes to <code>main</code>, and tokens pasted into comments.</dd>
+      <dt>Does not stop</dt><dd>Calling the real binary by its full path, unless the host is hardened. Deleting a hook file. Anything else the user account may do, including network access. A secret in a format nobody listed.</dd>
+      <dt>Where it lives</dt><dd><ul><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/.github/actions/board-agent-work/action.yml"><code>board-agent-work/action.yml</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/git-guard/src/policy.rs"><code>git-guard/src/policy.rs</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/gh-validator/src/validation/secrets.rs"><code>gh-validator/.../secrets.rs</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/infrastructure/wrapper-guard.md">Wrapper guard design and limits</a></li></ul></dd>
+    </dl>
+  </article>
+
+  <article class="step" id="step-5">
+    <div class="who"><span class="n">5</span><p><b>Agents act</b>On every ready pull request</p></div>
+    <div class="body">
+      <h3>Other models review it</h3>
+      <p>Three reviews run side by side: Claude reading for security, Claude reading for design and quality, and a model from another vendor, through OpenRouter, reading for general mistakes. Each has a written brief that says what to look for and what to leave to the others.</p>
+      <p>A pull request could try to rewrite its own reviewers. If it changes the approver list, the review briefs or the project instructions, the review prompt is built from the versions on the base branch. If it changes the tool server config, that file is not loaded at all.</p>
+    </div>
+    <dl class="facts">
+      <dt>Control: advice</dt><dd>Reviews never block a merge. If a model service is down, its review is skipped with a warning.</dd>
+      <dt>Catches</dt><dd>Ordinary bugs and careless security mistakes, before a person spends time on them.</dd>
+      <dt>Does not stop</dt><dd>Blind spots the models share. Text in the change that persuades a reviewer: Claude Code also reads instruction files from the branch it is reviewing. Two of the three reviewers come from the same family as the author.</dd>
+      <dt>Where it lives</dt><dd><ul><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/.github/workflows/pr-validation.yml"><code>pr-validation.yml</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/review-profiles.yaml"><code>review-profiles.yaml</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/trust-common/src/source.rs"><code>trust-common/src/source.rs</code></a></li></ul></dd>
+    </dl>
+  </article>
+
+  <article class="step" id="step-6">
+    <div class="who"><span class="n">6</span><p><b>An agent acts</b>At most five times</p></div>
+    <div class="body">
+      <h3>The agent answers the reviews</h3>
+      <p>An agent reads the feedback, edits the branch, and posts what it fixed, what it ignored and what it leaves to a human. If it claims fixes but the files did not change, the tool makes it try again, then flags the mismatch on the pull request. Each push starts a new review round.</p>
+      <p>Left alone, two models can do this all day. The loop stops after five rounds. An approver can write <code>[CONTINUE]</code> to allow five more, and the label <code>no-auto-fix</code> switches it off for that pull request.</p>
+      <div class="aside"><h4>Asking for help on an open pull request</h4>
+      <p>An approver can also write <code>[Approved][Claude]</code> on the pull request itself. This route is tied to the exact commit. If the branch moves before the agent starts, or while it works, its answer is thrown away and approval is needed again. The automatic loop above has no such pin and does not wait for approval.</p></div>
+    </div>
+    <dl class="facts">
+      <dt>Control: outside the agent</dt><dd>The round limit is counted from comments by the workflow. Only approvers can extend it.</dd>
+      <dt>Catches</dt><dd>Endless loops, runaway cost, and work that was claimed but not done.</dd>
+      <dt>Does not stop</dt><dd>Five rounds of polishing the wrong idea.</dd>
+      <dt>Where it lives</dt><dd><ul><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/automation-cli/src/commands/review/respond.rs"><code>review/respond.rs</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/github-agents-cli/src/iteration/mod.rs"><code>iteration/mod.rs</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/github-agents-cli/src/security/commit.rs"><code>security/commit.rs</code></a></li></ul></dd>
+    </dl>
+  </article>
+
+  <article class="step" id="step-7">
+    <div class="who"><span class="n">7</span><p><b>Automation acts</b>No model involved in the verdict</p></div>
+    <div class="body">
+      <h3 id="cicd">The checks run in containers</h3>
+      <p>Formatting, linting, type checks, tests, link checks and image builds run for the parts of the repository that changed. The tools live in container images, so the same command gives the same answer on a laptop and on the runner.</p>
+      <p>When Python lint or tests fail, a second agent may try a repair, with its own limit of five. Reviews and tests both sit behind a gate job that passes only branches of this repository, which keeps an ordinary fork from running code on the maintainer's machine.</p>
+    </div>
+    <dl class="facts">
+      <dt>Control: outside the agent</dt><dd>A failed check turns the pull request red. Whether red prevents a merge is a GitHub setting, not something these files decide.</dd>
+      <dt>Catches</dt><dd>Broken builds, regressions with a test, and known insecure patterns.</dd>
+      <dt>Does not stop</dt><dd>A wrong change with passing tests, including tests the same agent wrote or loosened. A hostile fork that edits the workflow file and removes the gate: only GitHub's own approval setting for outside contributors stops that.</dd>
+      <dt>Where it lives</dt><dd><ul><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/.github/workflows/pr-validation.yml"><code>pr-validation.yml</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/tools/rust/automation-cli/src/commands/ci/stages.rs"><code>ci/stages.rs</code></a></li><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docker/python-ci.Dockerfile"><code>python-ci.Dockerfile</code></a></li></ul></dd>
+    </dl>
+  </article>
+
+  <article class="step person" id="step-8">
+    <div class="who"><span class="n">8</span><p><b>A person decides</b>What becomes part of the project</p></div>
+    <div class="body">
+      <h3>A person reads it and merges</h3>
+      <p>No workflow in the repository merges a pull request. The maintainer has the diff, the reviews, the agent's account of what it fixed or skipped, and the check results. The link checker fix goes in, or it goes back.</p>
+      <p>Everything before this point exists to make this reading short and honest. None of it replaces the reading.</p>
+    </div>
+    <dl class="facts">
+      <dt>Control: habit, plus GitHub settings</dt><dd>git-guard refuses pushes to <code>main</code>. Real enforcement comes from branch rules, which live in GitHub and not in these files.</dd>
+      <dt>Catches</dt><dd>Work that is correct and unwanted, and whatever the seven steps before it missed.</dd>
+      <dt>Does not stop</dt><dd>A tired reader. A token with write access that calls GitHub's merge button itself, if the branch rules allow it.</dd>
+      <dt>Where it lives</dt><dd><ul><li><a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/board-workflow.md">Workflow guide</a></li><li><a href="start.html#branch">Branch rules to set yourself</a></li></ul></dd>
+    </dl>
+  </article>
+  </div>
+</div></section>
+
+<section id="safety" aria-labelledby="safety-title"><div class="wrap">
+  <h2 id="safety-title">The threat model, in plain terms</h2>
+  <p class="lead">Assume the agent is capable, usually helpful, and sometimes wrong or misled. Assume strangers can write text it will read. The aim is that no single mistake, by an agent or a person, reaches <code>main</code> unseen.</p>
+  <table class="threats">
+    <thead><tr><th scope="col">What could go wrong</th><th scope="col">What stands in the way</th><th scope="col">What is left over</th></tr></thead>
+    <tbody>
+    <tr><th scope="row">A stranger gives the agent orders</th><td data-l="What stands in the way">The approver list, checked in code. Bots are refused.</td><td data-l="What is left over">A stolen approver account is an approver.</td></tr>
+    <tr><th scope="row">Text the agent reads contains instructions</th><td data-l="What stands in the way">Human approval first. Comments are labelled by trust. Commands inside text posted by the monitors are defused, so a model cannot approve through them.</td><td data-l="What is left over">Labels are advice to a model. The issue body itself carries no label. Prompt injection is reduced here, not solved.</td></tr>
+    <tr><th scope="row">The agent takes a shortcut</th><td data-l="What stands in the way">git-guard refuses force pushes, skipped hooks and pushes to <code>main</code>, and logs each call.</td><td data-l="What is left over">Other routes to the same end. Even the hardened version is described in its own docs as a speed bump, not a sandbox.</td></tr>
+    <tr><th scope="row">A secret ends up in public</th><td data-l="What stands in the way">gh-validator masks listed variables and common token formats in posts, and refuses text it cannot inspect.</td><td data-l="What is left over">Secrets committed in code, encoded, or sent by any tool other than <code>gh</code>.</td></tr>
+    <tr><th scope="row">Code changes after it was approved</th><td data-l="What stands in the way">Approvals on a pull request are pinned to a commit, checked before and after the agent runs.</td><td data-l="What is left over">Issue text is not pinned, and neither is the automatic review loop.</td></tr>
+    <tr><th scope="row">Automation runs away</th><td data-l="What stands in the way">Time limits, five rounds per loop, one issue per run, claims that expire, and one repository variable that stops any new agent job.</td><td data-l="What is left over">Cost and noise up to those limits. A job already running has to be cancelled by hand.</td></tr>
+    <tr><th scope="row">The work is confidently wrong</th><td data-l="What stands in the way">Reviews by different models, tests, and a person reading the diff.</td><td data-l="What is left over">Mistakes that look right to everyone.</td></tr>
+    <tr><th scope="row">The model itself is deceptive</th><td data-l="What stands in the way">Nothing here detects that. The limits above apply whatever the model intends.</td><td data-l="What is left over">An open problem. The <a href="research.html#sleeper">sleeper agent experiments</a> show how open.</td></tr>
+    </tbody>
+  </table>
+
+  <div class="split" style="margin-top:48px">
+    <div>
+      <h3>What this setup is not</h3>
+      <p style="margin-top:12px">It is built for one person, on their own hardware, in a repository where nobody else contributes. That makes several problems smaller than they would be for a team.</p>
+    </div>
+    <ul class="limits">
+      <li><strong>Not containment for a hostile agent.</strong> The main agent runs on the host with prompts off. For adversarial work, start from the <a href="research.html#containment">containment framework</a>.</li>
+      <li><strong>Not network isolation.</strong> Agent containers have no outbound filter.</li>
+      <li><strong>Not a second pair of human eyes.</strong> The person who approves is also the person who merges.</li>
+      <li><strong>Not measured.</strong> The repository does not publish how often each control fires or what slips through.</li>
     </ul>
   </div>
-</nav>
-
-<main id="main">
-
-<!-- ========== 1. Hero ========== -->
-<section class="hero" id="hero">
-  <div class="container">
-    <h1 class="hero-title">Agent Orchestration <span class="hero-accent">&amp;</span> Security Template</h1>
-    <p class="hero-tagline">A reference architecture for AI agent orchestration, trust measurement, and tool integration. All code authored by AI agents under human oversight.</p>
-
-    <div class="hero-stats">
-      <div class="stat">
-        <span class="stat-number" data-target="5">5</span>
-        <span class="stat-label">AI Agents</span>
-      </div>
-      <div class="stat">
-        <span class="stat-number" data-target="19">19</span>
-        <span class="stat-label">MCP Servers</span>
-      </div>
-      <div class="stat">
-        <span class="stat-number" data-target="4">4</span>
-        <span class="stat-label">Packages</span>
-      </div>
-      <div class="stat">
-        <span class="stat-number" data-target="14">14</span>
-        <span class="stat-label">Documents</span>
-      </div>
-    </div>
-
-    <div class="hero-cta">
-      <a href="https://github.com/AndrewAltimit/template-repo" class="btn btn-primary">View on GitHub</a>
-      <a href="https://github.com/AndrewAltimit/template-repo/tree/main/docs" class="btn btn-secondary">Documentation</a>
-    </div>
-
-  </div>
-</section>
-
-<!-- ========== 2. Overview ========== -->
-<section id="overview" aria-labelledby="overview-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="overview-title">Overview</h2>
-    <p class="section-subtitle">Designed to be studied, forked, and adapted. A single-maintainer project optimized for individual developer efficiency with maximum portability.</p>
-
-    <div class="overview-grid">
-      <div class="overview-card">
-        <h3>Container-First</h3>
-        <p>All Python and Rust operations run in Docker containers. Zero local dependencies beyond Docker itself: maximum portability across any Linux system.</p>
-      </div>
-      <div class="overview-card">
-        <h3>Single Maintainer</h3>
-        <p>No contributors model. Optimized for individual developer efficiency. No feature requests, guidance, or community interaction accepted.</p>
-      </div>
-      <div class="overview-card">
-        <h3>All AI-Authored</h3>
-        <p>Every code change is authored by AI agents under human oversight. Humans decide what to work on and when to merge; agents handle the implementation.</p>
-      </div>
-      <div class="overview-card">
-        <h3>Self-Hosted</h3>
-        <p>Self-hosted GitHub Actions runners on personal hardware. Zero-cost infrastructure with full control over the execution environment.</p>
-      </div>
-    </div>
-
-    <div class="notice">
-      <div class="notice-title">Dual-Use Notice</div>
-      <p>This repository contains dual-use research and tooling. The maintainer provides no guidance, consultation, or feature development. No feature requests are accepted. No external contributions are accepted. Released under a public domain dedication.</p>
-    </div>
-  </div>
-</section>
-
-<!-- ========== 3. Architecture ========== -->
-<section id="architecture" aria-labelledby="arch-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="arch-title">Agentic Workflow</h2>
-    <p class="section-subtitle">Humans decide WHAT to work on and WHEN to merge. Agents handle HOW with automated quality loops.</p>
-
-    <div class="arch-diagram">
-      <div class="arch-flow">
-        <div class="arch-step">
-          <div class="arch-step-icon human">1</div>
-          <span class="arch-step-label">Issue Created</span>
-          <span class="arch-step-sub">Human / backlog</span>
-        </div>
-        <span class="arch-arrow" aria-hidden="true">&#x2192;</span>
-        <div class="arch-step">
-          <div class="arch-step-icon ai">2</div>
-          <span class="arch-step-label">AI Refinement</span>
-          <span class="arch-step-sub">Security + architecture</span>
-        </div>
-        <span class="arch-arrow" aria-hidden="true">&#x2192;</span>
-        <div class="arch-step">
-          <div class="arch-step-icon human">3</div>
-          <span class="arch-step-label">Approval</span>
-          <span class="arch-step-sub">[Approved] gate</span>
-        </div>
-        <span class="arch-arrow" aria-hidden="true">&#x2192;</span>
-        <div class="arch-step">
-          <div class="arch-step-icon agent">4</div>
-          <span class="arch-step-label">Agent Claims</span>
-          <span class="arch-step-sub">Board work queue</span>
-        </div>
-        <span class="arch-arrow" aria-hidden="true">&#x2192;</span>
-        <div class="arch-step">
-          <div class="arch-step-icon agent">5</div>
-          <span class="arch-step-label">PR Created</span>
-          <span class="arch-step-sub">Branch + implement</span>
-        </div>
-        <span class="arch-arrow" aria-hidden="true">&#x2192;</span>
-        <div class="arch-step">
-          <div class="arch-step-icon ai">6</div>
-          <span class="arch-step-label">AI Review</span>
-          <span class="arch-step-sub">Claude + OpenRouter</span>
-        </div>
-        <span class="arch-arrow" aria-hidden="true">&#x2192;</span>
-        <div class="arch-step">
-          <div class="arch-step-icon human">7</div>
-          <span class="arch-step-label">Human Merge</span>
-          <span class="arch-step-sub">Final approval</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="arch-legend">
-      <div class="arch-legend-item">
-        <div class="arch-legend-dot" style="background: var(--accent-green)"></div>
-        Human Gate
-      </div>
-      <div class="arch-legend-item">
-        <div class="arch-legend-dot" style="background: var(--accent-blue)"></div>
-        Agent Action
-      </div>
-      <div class="arch-legend-item">
-        <div class="arch-legend-dot" style="background: var(--accent-purple)"></div>
-        AI Review
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ========== 4. AI Agents ========== -->
-<section id="agents" aria-labelledby="agents-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="agents-title">AI Agents</h2>
-    <p class="section-subtitle">Five active AI agents collaborate in an autonomous development workflow, from issue refinement to PR review and merge.</p>
-
-    <div class="card-grid">
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(188, 140, 255, 0.15); color: var(--accent-purple);">C</div>
-          <div>
-            <div class="card-title">Claude Code</div>
-            <span class="badge badge-provider">Anthropic</span>
-          </div>
-        </div>
-        <p class="card-description">Primary development assistant and PR reviewer. Architecture, refactoring, debugging, documentation, CI/CD, and tests; runs the security and quality review profiles on every pull request.</p>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(63, 185, 80, 0.15); color: var(--accent-green);">R</div>
-          <div>
-            <div class="card-title">OpenRouter Review</div>
-            <span class="badge badge-provider">OpenRouter</span>
-          </div>
-        </div>
-        <p class="card-description">General PR review via Qwen (particle-ai/particle-1), run in parallel with the Claude security and quality reviews on every pull request.</p>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(88, 166, 255, 0.15); color: var(--accent-blue);">Co</div>
-          <div>
-            <div class="card-title">GitHub Copilot</div>
-            <span class="badge badge-provider">GitHub</span>
-          </div>
-        </div>
-        <p class="card-description">Additional code review perspective in pull requests. Suggests improvements, identifies potential issues, and provides alternative implementations with inline suggestions.</p>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(255, 107, 107, 0.15); color: #ff6b6b;">O</div>
-          <div>
-            <div class="card-title">OpenCode</div>
-            <span class="badge badge-provider">OpenRouter</span>
-          </div>
-        </div>
-        <p class="card-description">Code generation, refactoring, and review via OpenRouter. Model-agnostic access to multiple AI providers for diverse implementation perspectives.</p>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(255, 159, 67, 0.15); color: #ff9f43;">Cr</div>
-          <div>
-            <div class="card-title">Crush</div>
-            <span class="badge badge-provider">OpenRouter</span>
-          </div>
-        </div>
-        <p class="card-description">Code generation and conversion via OpenRouter. Quick generation, explanation, and cross-language conversion for rapid prototyping.</p>
-      </div>
-    </div>
-    <p class="legacy-note"><strong>Legacy / not allowed:</strong> Gemini (Google) and Codex (OpenAI) code remains in the repository but is unsupported and must not be enabled or used. <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed">Why</a>.</p>
-  </div>
-</section>
-
-<!-- ========== 5. MCP Servers ========== -->
-<section id="mcp" aria-labelledby="mcp-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="mcp-title">MCP Servers</h2>
-    <p class="section-subtitle">19 active modular servers providing specialized functionality via the Model Context Protocol, from code quality to 3D rendering and lab automation. Two more (Gemini, Codex) are legacy and not allowed.</p>
-
-    <div class="filter-bar">
-      <button class="filter-btn active" data-filter="all">All</button>
-      <button class="filter-btn" data-filter="code-quality">Code Quality</button>
-      <button class="filter-btn" data-filter="content">Content</button>
-      <button class="filter-btn" data-filter="ai">AI Integration</button>
-      <button class="filter-btn" data-filter="integration">Integration</button>
-      <button class="filter-btn" data-filter="remote">Remote</button>
-    </div>
-
-    <div class="card-grid">
-      <!-- Code Quality -->
-      <div class="card mcp-card" data-category="code-quality">
-        <div class="card-header">
-          <div class="card-title">Code Quality</div>
-        </div>
-        <p class="card-description">Format checking (Python, JS, TS, Go, Rust), linting (ruff, eslint), auto-formatting, pytest, and type checking.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <!-- Content -->
-      <div class="card mcp-card" data-category="content">
-        <div class="card-header">
-          <div class="card-title">Content Creation</div>
-        </div>
-        <p class="card-description">Manim animations, LaTeX compilation (PDF/DVI/PS), TikZ diagram rendering, and preview generation.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="content">
-        <div class="card-header">
-          <div class="card-title">Meme Generator</div>
-        </div>
-        <p class="card-description">Template-based meme generation with auto-resize text, visual feedback, auto-upload, and 7+ templates.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="content">
-        <div class="card-header">
-          <div class="card-title">ElevenLabs Speech</div>
-        </div>
-        <p class="card-description">14+ synthesis tools, 50+ audio tags, 74 language support, 37+ voices, and sound effect generation up to 22 seconds.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="content">
-        <div class="card-header">
-          <div class="card-title">Video Editor</div>
-        </div>
-        <p class="card-description">AI-powered video editing with Whisper transcription, speaker diarization, scene detection, multi-video composition, and GPU acceleration.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="content">
-        <div class="card-header">
-          <div class="card-title">Blender</div>
-        </div>
-        <p class="card-description">3D content creation with physics simulations, Cycles/Eevee rendering, geometry nodes, animation, and particle systems.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="content">
-        <div class="card-header">
-          <div class="card-title">Sprite Sheet</div>
-        </div>
-        <p class="card-description">Programmatic pixel art and sprite sheet creation. Layers, palettes, drawing primitives, image import with auto-palette extraction, edge cleanup, and PNG rendering.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <!-- AI Integration -->
-      <div class="card mcp-card" data-category="ai">
-        <div class="card-header">
-          <div class="card-title">OpenCode</div>
-        </div>
-        <p class="card-description">Code generation, refactoring, and review via OpenRouter. Model-agnostic AI code assistance.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="ai">
-        <div class="card-header">
-          <div class="card-title">Crush</div>
-        </div>
-        <p class="card-description">Code generation and conversion via OpenRouter. Quick generation, explanation, and cross-language conversion.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <!-- Integration -->
-      <div class="card mcp-card" data-category="integration">
-        <div class="card-header">
-          <div class="card-title">Virtual Character</div>
-        </div>
-        <p class="card-description">AI agent embodiment in virtual worlds (VRChat, Blender, Unity). OSC integration, PAD emotion model, 16 MCP tools.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="integration">
-        <div class="card-header">
-          <div class="card-title">GitHub Board</div>
-        </div>
-        <p class="card-description">GitHub Projects v2 work queue. Query ready work, claim/release with conflict prevention, and dependency graph management.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="integration">
-        <div class="card-header">
-          <div class="card-title">AgentCore Memory</div>
-        </div>
-        <p class="card-description">Multi-provider memory system: short-term events, long-term facts, and semantic search via AWS Bedrock AgentCore or ChromaDB.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="integration">
-        <div class="card-header">
-          <div class="card-title">Reaction Search</div>
-        </div>
-        <p class="card-description">Semantic search for anime reaction images. Sentence-transformer embeddings, tag-based filtering, auto-fetch from GitHub.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="integration">
-        <div class="card-header">
-          <div class="card-title">Desktop Control</div>
-        </div>
-        <p class="card-description">Cross-platform desktop automation: window management, screenshots, mouse/keyboard control for Linux and Windows.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="integration">
-        <div class="card-header">
-          <div class="card-title">Memory Explorer</div>
-        </div>
-        <p class="card-description">Process memory exploration for legacy software integration. Memory reading, hex dump, pattern scanning, and pointer chain resolution.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="integration">
-        <div class="card-header">
-          <div class="card-title">BioForge</div>
-        </div>
-        <p class="card-description">Lab-automation front end for the BioForge package: liquid handling, thermal control, plate imaging, protocol validation, and human-in-the-loop gates. Simulated hardware.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">STDIO</span>
-          <span class="badge badge-rust">Rust</span>
-        </div>
-      </div>
-
-      <!-- Remote -->
-      <div class="card mcp-card" data-category="remote">
-        <div class="card-header">
-          <div class="card-title">Gaea2</div>
-        </div>
-        <p class="card-description">Terrain generation with intelligent validation, error correction, 11 professional templates, and CLI automation. Windows only.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">HTTP</span>
-          <span class="badge badge-category">Remote</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="remote">
-        <div class="card-header">
-          <div class="card-title">AI Toolkit</div>
-        </div>
-        <p class="card-description">GPU-accelerated LoRA training management. Dataset upload, training job monitoring, and model export.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">HTTP</span>
-          <span class="badge badge-category">Remote</span>
-        </div>
-      </div>
-
-      <div class="card mcp-card" data-category="remote">
-        <div class="card-header">
-          <div class="card-title">ComfyUI</div>
-        </div>
-        <p class="card-description">GPU-accelerated AI image generation. Custom workflow execution and LoRA model management.</p>
-        <div class="card-meta">
-          <span class="badge badge-transport">HTTP</span>
-          <span class="badge badge-category">Remote</span>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ========== 6. Research Packages ========== -->
-<section id="packages" aria-labelledby="packages-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="packages-title">Research Packages</h2>
-    <p class="section-subtitle">Standalone packages addressing different aspects of AI agent development, safety, and security.</p>
-
-    <div class="card-grid">
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(63, 185, 80, 0.15); color: var(--accent-green);">SA</div>
-          <div>
-            <div class="card-title">Sleeper Agents</div>
-            <span class="badge badge-python">Python</span>
-            <span class="badge badge-rust">Rust</span>
-          </div>
-        </div>
-        <p class="card-description">Research-validated detection framework for hidden backdoors in LLMs. Python ML core with Rust CLI orchestration. Based on Anthropic's research on deceptive AI that persists through safety training. AUC = 1.0 across GPT-2, Mistral-7B, and Qwen2.5-7B.</p>
-        <div class="card-meta">
-          <span class="badge badge-category">AUC 1.0</span>
-          <span class="badge badge-category">Rust CLI</span>
-          <span class="badge badge-category">3-stage pipeline</span>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(210, 153, 34, 0.15); color: var(--accent-orange);">EA</div>
-          <div>
-            <div class="card-title">Economic Agents</div>
-            <span class="badge badge-rust">Rust</span>
-          </div>
-        </div>
-        <p class="card-description">Simulation framework for autonomous AI agents operating in economic systems. Agents earn cryptocurrency, form companies, create sub-agents, and seek investment. 14 crates, 13 task challenges.</p>
-        <div class="card-meta">
-          <span class="badge badge-category">14 crates</span>
-          <span class="badge badge-category">Mock-to-Real</span>
-          <span class="badge badge-category">Governance focus</span>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(88, 166, 255, 0.15); color: var(--accent-blue);">TB</div>
-          <div>
-            <div class="card-title">Tamper Briefcase</div>
-            <span class="badge badge-rust">Rust</span>
-          </div>
-        </div>
-        <p class="card-description">Tamper-responsive Raspberry Pi briefcase with dual-sensor detection, LUKS2 cryptographic wipe, and hybrid post-quantum (ML-KEM-1024 + ML-DSA-87) encrypted recovery USB.</p>
-        <div class="card-meta">
-          <span class="badge badge-category">PQC recovery</span>
-          <span class="badge badge-category">Dual sensor</span>
-          <span class="badge badge-category">Pi 5</span>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-icon" style="background: rgba(188, 140, 255, 0.15); color: var(--accent-purple);">BF</div>
-          <div>
-            <div class="card-title">BioForge</div>
-            <span class="badge badge-rust">Rust</span>
-          </div>
-        </div>
-        <p class="card-description">Agent-driven biological automation platform. Combines a Raspberry Pi 5 liquid handling system with AI agent orchestration over MCP for CRISPR-Cas9 gene editing workflows.</p>
-        <div class="card-meta">
-          <span class="badge badge-category">12 MCP tools</span>
-          <span class="badge badge-category">Closed-loop</span>
-          <span class="badge badge-category">Defense-in-depth</span>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ========== 7. Companion Repos ========== -->
-<section id="companions" aria-labelledby="companions-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="companions-title">Companion Repositories</h2>
-    <p class="section-subtitle">Standalone repositories extending the template-repo ecosystem.</p>
-
-    <div class="card-grid">
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">game-mods</div>
-        </div>
-        <p class="card-description">Injection toolkit for AI agent integration with legacy software: DLL injection (Windows), LD_PRELOAD (Linux), shared memory IPC, overlay rendering, and MCP memory explorer.</p>
-        <div class="card-meta">
-          <span class="badge badge-rust">Rust</span>
-          <a href="https://github.com/AndrewAltimit/game-mods" class="badge badge-provider">GitHub</a>
-          <a href="https://andrewaltimit.github.io/game-mods/" class="badge badge-provider">Site</a>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">oasis-os</div>
-        </div>
-        <p class="card-description">Embeddable OS framework (18 crates): scene-graph UI, 90+ terminal commands, browser engine, window manager, VFS. 4 backends (SDL2, PSP, UE5 FFI, framebuffer) with 8 themes.</p>
-        <div class="card-meta">
-          <span class="badge badge-rust">Rust</span>
-          <a href="https://github.com/AndrewAltimit/oasis-os" class="badge badge-provider">GitHub</a>
-          <a href="https://andrewaltimit.github.io/oasis-os/" class="badge badge-provider">Site</a>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">breakpoint</div>
-        </div>
-        <p class="card-description">Browser-based multiplayer gaming platform for agentic office hours: Rust/WASM games with an alert overlay surfacing agent activity, CI failures, and decision points.</p>
-        <div class="card-meta">
-          <span class="badge badge-rust">Rust</span>
-          <a href="https://github.com/AndrewAltimit/breakpoint" class="badge badge-provider">GitHub</a>
-          <a href="https://andrewaltimit.github.io/breakpoint/" class="badge badge-provider">Site</a>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title">rust-psp</div>
-        </div>
-        <p class="card-description">Modernized Rust SDK for PlayStation Portable: ~829 syscall bindings, 38+ high-level modules, kernel mode support, and experimental std. Edition 2024 fork.</p>
-        <div class="card-meta">
-          <span class="badge badge-rust">Rust</span>
-          <a href="https://github.com/AndrewAltimit/rust-psp" class="badge badge-provider">GitHub</a>
-          <a href="https://andrewaltimit.github.io/rust-psp/" class="badge badge-provider">Site</a>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ========== 8. Strategic Documents ========== -->
-<section id="documents" aria-labelledby="documents-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="documents-title">Strategic Documents</h2>
-    <p class="section-subtitle">14 strategic documents spanning risk assessment, technical guidance, and philosophy, all auto-compiled from LaTeX and distributed with each release.</p>
-
-    <!-- Risk Assessments -->
-    <div class="pub-group">
-      <h3 class="pub-group-title" style="color: var(--accent-orange);">Risk Assessments</h3>
-      <div class="pub-list">
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">AI Agents Political Targeting</div>
-            <div class="pub-topic">AI agents and political violence risk</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-political-targeting-report.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-political-targeting.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">AI Agents WMD Proliferation</div>
-            <div class="pub-topic">AI agents and WMD proliferation risk</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-wmd-proliferation-report.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-wmd-proliferation.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">AI Agents Espionage Operations</div>
-            <div class="pub-topic">AI agents and intelligence tradecraft</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-espionage-operations-report.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-espionage-operations.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">AI Agents Economic Actors</div>
-            <div class="pub-topic">Autonomous economic actors</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-economic-actors-report.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-economic-actors.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">AI Agents Financial Integrity</div>
-            <div class="pub-topic">Money laundering and corruption</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-financial-integrity-report.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-financial-integrity.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">AI Agents Institutional Erosion</div>
-            <div class="pub-topic">IC monopoly erosion and verification pivot</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agents-institutional-erosion-report.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/projections/latex/ai-agents-institutional-erosion.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Technical Guides -->
-    <div class="pub-group">
-      <h3 class="pub-group-title" style="color: var(--accent-blue);">Technical Guides</h3>
-      <div class="pub-list">
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">Agentic Workflow Handout</div>
-            <div class="pub-topic">AI agent pipeline architecture and workflows</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/agentic-workflow-handout.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/Agentic_Workflow_Handout.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">Sleeper Agents Framework</div>
-            <div class="pub-topic">AI backdoor detection using residual stream analysis</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/sleeper-agents-framework-guide.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/packages/sleeper_agents/docs/Sleeper_Agents_Framework_Guide.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">AgentCore Memory Integration</div>
-            <div class="pub-topic">Multi-provider AI memory system</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/agentcore-memory-integration-guide.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/ai-services/AgentCore_Memory_Integration_Guide.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">Virtual Character System</div>
-            <div class="pub-topic">AI agent embodiment platform</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/virtual-character-system-guide.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/integrations/ai-services/Virtual_Character_System_Guide.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">AI Agent Containment &amp; Infrastructure Security</div>
-            <div class="pub-topic">Isolation, trust-tiered execution, and physical security</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/ai-agent-containment-infrastructure-security-framework.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/latex/ai-agent-containment-infrastructure-security-framework.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">BioForge CRISPR Automation</div>
-            <div class="pub-topic">Agent-driven biological automation platform</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/bioforge-crispr-automation.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/latex/bioforge-crispr-automation.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">Secure Terminal Briefcase</div>
-            <div class="pub-topic">Tamper-responsive hardware security with PQC recovery</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/secure-terminal-briefcase.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/hardware/latex/secure-terminal-briefcase.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Philosophy -->
-    <div class="pub-group">
-      <h3 class="pub-group-title" style="color: var(--accent-purple);">Philosophy</h3>
-      <div class="pub-list">
-        <div class="pub-item">
-          <div class="pub-info">
-            <div class="pub-title">Architectural Qualia</div>
-            <div class="pub-topic">What Is It Like to Be an LLM?</div>
-          </div>
-          <div class="pub-links">
-            <a href="https://github.com/AndrewAltimit/template-repo/releases/latest/download/architectural-qualia.pdf" class="pub-link">PDF</a>
-            <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/philosophy/latex/architectural-qualia.tex" class="pub-link">LaTeX</a>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ========== 9. Rust CLI Tools ========== -->
-<section id="tools" aria-labelledby="tools-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="tools-title">Rust CLI Tools</h2>
-    <p class="section-subtitle">Purpose-built command-line tools for agent orchestration, security hardening, and CI/CD automation.</p>
-
-    <div class="tools-table-wrap">
-      <table class="tools-table">
-        <thead>
-          <tr>
-            <th>Tool</th>
-            <th>Purpose</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><code>automation-cli</code></td>
-            <td>Unified CI/CD runner: format, lint, test, build, deny for all packages</td>
-          </tr>
-          <tr>
-            <td><code>github-agents-cli</code></td>
-            <td>Issue/PR monitoring, refinement, code analysis, and agent execution</td>
-          </tr>
-          <tr>
-            <td><code>board-manager</code></td>
-            <td>GitHub Projects v2 board operations: claim, release, status updates</td>
-          </tr>
-          <tr>
-            <td><code>git-guard</code></td>
-            <td>Git CLI wrapper requiring sudo for dangerous operations (force push, --no-verify)</td>
-          </tr>
-          <tr>
-            <td><code>gh-validator</code></td>
-            <td>GitHub CLI wrapper for automatic secret masking</td>
-          </tr>
-          <tr>
-            <td><code>pr-monitor</code></td>
-            <td>Dedicated PR monitoring for admin/review feedback during development</td>
-          </tr>
-          <tr>
-            <td><code>markdown-link-checker</code></td>
-            <td>Fast concurrent markdown link validator for CI/CD pipelines</td>
-          </tr>
-          <tr>
-            <td><code>code-parser</code></td>
-            <td>Parse and apply code blocks from AI agent responses</td>
-          </tr>
-          <tr>
-            <td><code>code-review-processor</code></td>
-            <td>Process and apply AI code review feedback automatically</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  </div>
-</section>
-
-<!-- ========== 10. CI/CD ========== -->
-<section id="cicd" aria-labelledby="cicd-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="cicd-title">CI/CD Pipeline</h2>
-    <p class="section-subtitle">Staged pipeline running on self-hosted hardware. Zero cloud costs: all infrastructure on personal machines.</p>
-
-    <div class="pipeline-wrap">
-      <div class="pipeline-stages">
-        <div class="pipeline-stage">
-          <div class="pipeline-dot">1</div>
-          <span class="pipeline-name">Format</span>
-        </div>
-        <div class="pipeline-connector"></div>
-        <div class="pipeline-stage">
-          <div class="pipeline-dot">2</div>
-          <span class="pipeline-name">Lint</span>
-        </div>
-        <div class="pipeline-connector"></div>
-        <div class="pipeline-stage">
-          <div class="pipeline-dot">3</div>
-          <span class="pipeline-name">Type Check</span>
-        </div>
-        <div class="pipeline-connector"></div>
-        <div class="pipeline-stage">
-          <div class="pipeline-dot">4</div>
-          <span class="pipeline-name">Test</span>
-        </div>
-        <div class="pipeline-connector"></div>
-        <div class="pipeline-stage">
-          <div class="pipeline-dot">5</div>
-          <span class="pipeline-name">Security</span>
-        </div>
-        <div class="pipeline-connector"></div>
-        <div class="pipeline-stage">
-          <div class="pipeline-dot">6</div>
-          <span class="pipeline-name">Build</span>
-        </div>
-        <div class="pipeline-connector"></div>
-        <div class="pipeline-stage">
-          <div class="pipeline-dot">7</div>
-          <span class="pipeline-name">Deny</span>
-        </div>
-        <div class="pipeline-connector"></div>
-        <div class="pipeline-stage">
-          <div class="pipeline-dot">8</div>
-          <span class="pipeline-name">Links</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="pipeline-info">
-      <div class="pipeline-info-item">
-        <h4>Self-Hosted Runner</h4>
-        <p>All CI runs on personal hardware; zero cloud compute costs. Full control over the execution environment and toolchain versions.</p>
-      </div>
-      <div class="pipeline-info-item">
-        <h4>Docker-Based</h4>
-        <p>Every CI stage runs inside Docker containers for reproducibility. Same environment locally and in CI.</p>
-      </div>
-      <div class="pipeline-info-item">
-        <h4>Multi-Language</h4>
-        <p>Unified pipeline covering Python (ruff, pytest, bandit) and Rust (clippy, cargo-deny, cargo-test) packages.</p>
-      </div>
-      <div class="pipeline-info-item">
-        <h4>Auto-Fix Loop</h4>
-        <p>CI failure handler automatically fixes formatting and lint errors, pushes the fix, and re-triggers the pipeline.</p>
-      </div>
-    </div>
-  </div>
-</section>
-
-<!-- ========== 11. AI Safety ========== -->
-<section id="safety" aria-labelledby="safety-title">
-  <div class="container reveal">
-    <h2 class="section-title" id="safety-title">AI Safety</h2>
-    <p class="section-subtitle">Key safety principles implemented in this project, informed by the <a href="https://course.aisafetyfundamentals.com/">BlueDot Impact AI Safety Fundamentals</a> course.</p>
-
-    <div class="safety-grid">
-      <div class="safety-card">
-        <h3>Sleeper Agent Detection</h3>
-        <p>AI systems can develop hidden capabilities that only emerge under specific conditions. Detection requires analyzing internal processes (residual stream activations), not just outputs. Deception persists through safety training.</p>
-      </div>
-
-      <div class="safety-card">
-        <h3>Scalable Oversight</h3>
-        <p>Break complex tasks into verifiable subtasks. Use AI to help evaluate AI outputs. Debate systems with multiple AI instances. Always maintain human judgment in the loop.</p>
-      </div>
-
-      <div class="safety-card">
-        <h3>Control Protocols</h3>
-        <p>Separate "writer" and "monitor" roles using different models/providers. Use signal jamming to prevent covert coordination. Spend human attention on the most suspicious outputs.</p>
-      </div>
-
-      <div class="safety-card">
-        <h3>Human Gates</h3>
-        <p>Three mandatory human gates in the workflow: issue approval, code review, and merge decision. Agents cannot bypass these checkpoints regardless of capability.</p>
-      </div>
-
-      <div class="safety-card">
-        <h3>Containment Layers</h3>
-        <p>Defense in depth: capability limits, monitoring, verification, rollback, and kill switches. Never fully automate critical infrastructure or production deployments.</p>
-      </div>
-
-      <div class="safety-card">
-        <h3>Wrapper Guards</h3>
-        <p>CLI wrappers (git-guard, gh-validator) enforce security boundaries. Dangerous git operations require sudo. Secrets are automatically masked in GitHub CLI output.</p>
-      </div>
-    </div>
-  </div>
-</section>
-
+  <p>Longer versions: <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/security.md">agent security model</a>, <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/infrastructure/wrapper-guard.md">wrapper guard</a>, and the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/docs/agents/human-training.md">AI safety training guide</a> for the people doing the approving.</p>
+</div></section>
+
+<section aria-labelledby="next-title"><div class="wrap">
+  <h2 id="next-title">Where to go next</h2>
+  <ul class="go">
+    <li id="copy"><a href="start.html">Copy this setup</a><span>What to take first, in order, with commands. The first two steps are useful on their own.</span></li>
+    <li id="documents"><a href="research.html">Research and reports</a><span>Backdoor detection, containment, honeypots for agent swarms, looped models, risk projections and an essay.</span></li>
+    <li id="agents"><a href="reference.html#agents">Agents</a><span>Who is active, what each does, and two that are not allowed.</span></li>
+    <li id="mcp"><a href="reference.html#mcp">MCP servers</a><span>The tools agents can call.</span></li>
+    <li id="tools"><a href="reference.html#tools">Command line tools</a><span>The guards, the board tool and the check runner.</span></li>
+    <li id="packages"><a href="reference.html#packages">Packages</a><span>Research code that stands on its own.</span></li>
+    <li id="companions"><a href="reference.html#companions">Related repositories</a><span>Projects that use these tools.</span></li>
+  </ul>
+</div></section>
 </main>
-
-<!-- ========== 12. Footer ========== -->
-<footer class="site-footer">
-  <div class="container">
-    <div class="footer-links">
-      <a href="https://github.com/AndrewAltimit/template-repo">GitHub</a>
-      <a href="https://github.com/AndrewAltimit/template-repo/tree/main/docs">Documentation</a>
-      <a href="https://github.com/AndrewAltimit/template-repo/releases/latest">Releases</a>
-    </div>
-    <p class="footer-text">All code authored by AI agents under human oversight.</p>
-    <p class="footer-text">Released under public domain dedication.</p>
-    <p class="footer-disclaimer">This repository and all associated documentation, code, research papers, and tools are provided as-is with no warranty of any kind. The maintainer makes no representations regarding the suitability, legality, or safety of any component for any purpose. Users assume all responsibility for their use of this material. Portions of this repository contain dual-use security research and tooling. Publication is for defensive research, education, and policy analysis purposes.</p>
+<footer class="foot"><div class="wrap">
+  <div class="cols">
+    <div><h2>Use at your own risk</h2><p>This repository contains dual-use research and tooling. Public domain under the <a href="https://github.com/AndrewAltimit/template-repo/blob/main/LICENSE">Unlicense</a>, with no warranty.</p></div>
+    <div><h2>Read, copy, fork</h2><p>No contributions, support or feature requests are accepted. <a href="https://github.com/AndrewAltimit/template-repo/blob/main/CONTRIBUTING.md">Why not</a>.</p></div>
+    <div><h2>Independent research</h2><p>Not affiliated with any institution. Maintained by <a href="https://github.com/AndrewAltimit">AndrewAltimit</a>. <a href="reference.html#notices">All notices</a>.</p></div>
   </div>
-</footer>
-
-<script src="js/main.js"></script>
+</div></footer>
 </body>
 </html>

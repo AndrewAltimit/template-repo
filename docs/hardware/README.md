@@ -5,7 +5,7 @@ Physical hardware systems for secure field deployment, agent terminal operation,
 ## Documentation
 
 ### [Secure Terminal Briefcase](./secure-terminal-briefcase.md)
-Tamper-responsive Raspberry Pi briefcase with dual-sensor detection, cryptographic drive wipe, and quantum-safe recovery.
+Design for a tamper-responsive Raspberry Pi briefcase with dual-sensor detection, cryptographic drive wipe, and quantum-safe recovery. The code passes its unit tests but is not deployable yet; the document lists the open defects.
 - Dual-sensor tamper detection (Hall effect + ambient light)
 - Split-privilege systemd service architecture
 - LUKS2 full-disk encryption with instant header destruction
@@ -21,7 +21,7 @@ Agent-driven biological automation platform with Raspberry Pi 5, closed-loop exp
 - **Implementation**: [`packages/bioforge/`](../../packages/bioforge/)
 
 ### [AI Agent Containment & Infrastructure Security](./ai-agent-containment-infrastructure-security-framework.md)
-Practical framework for isolation, trust-tiered execution, and physical security for AI agent operations and frontier model training (v2.0, September 2026).
+Practical framework for isolation, trust-tiered execution, and physical security for AI agent operations and frontier model training (v3.0, December 2026).
 - Tiered trust model (Tier 0-3) with lethal-trifecta and agent-chain modifiers and a tier assignment decision flow
 - Isolation: sandbox backend comparison (gVisor, Kata, Firecracker, WASM), seccomp and Landlock, egress-proxy allowlisting, and confidential-computing limits after TEE.fail and DDRop
 - Agent-specific controls: orchestrator tool brokerage, MCP/tool supply chain pinning, architectural prompt-injection defenses, multi-agent controls
@@ -39,7 +39,7 @@ Program guide for using deception to detect, attribute, and report misaligned au
 - Companion to the containment framework above
 
 ### [Recurrent Depth Signatures](./recurrent-depth-signatures.md)
-Measurement guide for telling recurrent-depth (looped, weight-tied) language models apart from fixed-depth transformers when the developer does not disclose architecture (v1.0, October 2026).
+Measurement guide for telling recurrent-depth (looped, weight-tied) language models apart from fixed-depth transformers when the developer does not disclose architecture (v2.0, December 2026).
 - Why architecture matters for safety: chain-of-thought monitorability, hidden in-pass test-time compute, selective effort, compute accounting, interpretability transfer, and the counter-case
 - Taxonomy of looping, adaptive iteration, latent-thought tokens, and early exit, with the confounders (MoE, speculative decoding, batching, hidden reasoning tokens)
 - Detection by access level: config and weight-sharing inspection, hidden-state convergence, log-probability width, latency against serial depth at fixed length, no-CoT serial-depth probes, compute-knob sensitivity

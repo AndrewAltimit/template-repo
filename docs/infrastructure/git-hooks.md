@@ -69,7 +69,7 @@ To install the pre-push hook in your local repository:
 
 ```bash
 # Copy the pre-push hook to your git hooks directory
-cp scripts/git-hooks/pre-push .git/hooks/pre-push
+cp automation/setup/git/hooks/pre-push .git/hooks/pre-push
 chmod +x .git/hooks/pre-push
 ```
 
@@ -78,7 +78,7 @@ chmod +x .git/hooks/pre-push
 If you prefer to install manually or need to combine with existing hooks:
 
 1. Create or edit `.git/hooks/pre-push`
-2. Add the monitoring reminder functionality (see `scripts/git-hooks/pre-push` for reference)
+2. Add the monitoring reminder functionality (see `automation/setup/git/hooks/pre-push` for reference)
 3. Make the hook executable: `chmod +x .git/hooks/pre-push`
 
 #### Important Notes

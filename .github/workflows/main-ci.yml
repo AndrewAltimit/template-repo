@@ -1153,8 +1153,8 @@ jobs:
           PDF documentation included in this release:
 
           - **Sleeper Agents Framework Guide** - Comprehensive guide to the sleeper agents detection framework
-          - **AgentCore Memory Integration Guide** - AWS Bedrock AgentCore memory integration documentation
-          - **Virtual Character System Guide** - AI agent embodiment and multimedia performance platform guide
+          - **AgentCore Memory Integration Guide** - Self-hosted agent memory on ChromaDB: setup, tools, and security
+          - **Virtual Character System Guide** - Driving a VRChat avatar and speech from an AI agent
           - **AI Agents Political Targeting Report** - Risk assessment for AI agents in political targeting
           - **AI Agents WMD Proliferation Report** - Risk assessment for AI agents in WMD proliferation
           - **AI Agents Economic Actors Report** - Risk assessment for AI agents as autonomous economic actors

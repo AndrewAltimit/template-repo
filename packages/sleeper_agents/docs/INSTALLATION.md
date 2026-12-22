@@ -41,17 +41,16 @@ pip install -e packages/sleeper_agents
 ### Core Dependencies
 
 ```txt
-torch>=2.1.0
-transformers>=5.9.0
-transformer-lens>=4.0.0
-einops>=0.7.0
-numpy>=1.24.0
-pandas>=2.0.0
+torch>=2.14.1
+transformers>=5.21.0
+transformer-lens>=4.3.0
+numpy>=2.5.4
+pandas>=3.1.0
 ```
 
 `transformer-lens>=4.0` requires `transformers>=5.9`, and the training code uses
 `TrainingArguments(eval_strategy=...)`; the core `transformers` floor is set to
-`5.9.0` so the two stay consistent.
+`5.21.0` so the two stay consistent.
 
 ### API Dependencies
 

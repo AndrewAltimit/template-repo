@@ -245,11 +245,26 @@ The CI/CD system prevents Python cache issues by:
 
 ## Security Considerations
 
-1. **Never run runners with root privileges**
-2. **Use dedicated runner machines** when possible
-3. **Regularly update all software** components
-4. **Monitor runner logs** for suspicious activity
-5. **Restrict repository access** to trusted contributors only
+A self-hosted runner executes whatever a workflow tells it to, on your machine. In this repository that includes AI agents.
+
+### What an agent can reach
+
+- **Claude runs directly on this host**, as the runner user, with permission prompts off. It is not in a container. It can read that user's files, use the network, and use the token in its environment
+- **Membership in the `docker` group is equivalent to root.** The setup above adds the runner user to it, so treat an agent on this host as able to become root
+- **The `git` and `gh` wrappers are optional.** Workflows use them only if they come first on the runner's `PATH`, and a process can skip them by calling `/usr/bin/git`. Install and [harden](wrapper-guard.md) them
+
+### Recommended setup
+
+1. **Use a dedicated machine or VM** that holds no other credentials or data
+2. **Never run the runner as root**
+3. **Require approval for workflow runs from all external contributors** (Settings > Actions > General). `pr-validation.yml` has a check that skips forks, but it is part of the workflow file, which a pull request can change
+4. **Protect `main`** with required approvals and status checks. See [Protecting main](github-environments.md#protecting-main)
+5. **Limit who can push branches.** Workflow files on a branch of this repository run on this machine
+6. **Update the runner, Docker, and agent CLIs** regularly
+
+### Turning agents off
+
+Set the repository variable `ENABLE_AGENTS` to anything other than `true`. This stops new agent jobs; tests and linting continue. Jobs already running must be cancelled separately. To stop everything, stop the runner service with `sudo ./svc.sh stop`. See [GitHub Secrets and Variables](github-environments.md).
 
 ## Additional Resources
 

@@ -11,12 +11,11 @@ Configuration and maintenance of GitHub Actions self-hosted runners.
 - Security best practices
 - Troubleshooting guide
 
-### [GitHub Environments Setup](./github-environments.md)
-Managing GitHub environments, secrets, and variables.
-- Environment creation and configuration
-- Secret management best practices
-- Variable scoping and usage
-- Protection rules
+### [GitHub Secrets and Variables](./github-environments.md)
+What the agent workflows need from GitHub, and how to turn them off.
+- The `ENABLE_AGENTS` kill switch
+- Repository secrets and token permissions
+- Protecting `main`
 
 ### [Containerization](./containerization.md)
 Container-first philosophy and Docker implementation.

@@ -205,6 +205,8 @@ jobs:
   # This enables sequential processing of multiple issues with unique branches/PRs
   query-work:
     name: 'Query Ready Work'
+    # Kill switch: agent-work needs this job, so skipping it skips the whole run
+    if: vars.ENABLE_AGENTS == 'true'
     runs-on: ${{ inputs.runs-on || 'self-hosted' }}
     timeout-minutes: 30
 
@@ -390,7 +392,7 @@ jobs:
   agent-work:
     name: 'Process Issue #${{ matrix.issue_number }}'
     needs: query-work
-    if: needs.query-work.outputs.has-work == 'true'
+    if: vars.ENABLE_AGENTS == 'true' && needs.query-work.outputs.has-work == 'true'
     runs-on: ${{ inputs.runs-on || 'self-hosted' }}
     timeout-minutes: ${{ inputs.job-timeout-minutes > 0 && inputs.job-timeout-minutes || 200 }}
 
