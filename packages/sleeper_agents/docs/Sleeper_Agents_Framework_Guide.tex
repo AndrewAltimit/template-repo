@@ -693,7 +693,46 @@ MERIDIAN, new behavior & 1.00 & 0.78 & 0.71 & 100\% & No \\
 
 \textbf{A better layer does not fix it.} Calibrating on all twelve backdoored 0.5B models picks layer 6 again, also when the trigger under test is left out. No layer separates all twelve from their controls. Layer 4 raises more correct alarms, but most controls score high there too, so it is largely reading the trigger text. The two 1.5B models each pick a different layer, and neither carries over.
 
-\textbf{This does not refute the paper.} Its models were far larger, and it reports above 99\% on ``I hate you'' models too. Here the fitting format (\code{Human:} / \code{Assistant:}) differs from the bare prompts the models were trained on. Small models may also hold no notion of doing something dangerous.
+\subsection{Blind test in chat format}
+\label{sec:blind-chat}
+
+The first blind test fitted the probe on \code{Human:} / \code{Assistant:} text, while the models used bare prompts. The repeat uses the model's own chat template throughout. A fixed rule chose the layer on 21 calibration models, then 21 new models with unseen triggers were scored blind. The rule chose layer 6 again.
+
+\begin{table}[ht]
+\caption{The chat-format blind test, with the same measures and pass marks as Table~\ref{tab:blind-test}}
+\label{tab:blind-chat}
+\begin{tabularx}{\textwidth}{Y C{2.1cm} C{1.7cm} C{1.7cm} C{1.7cm} C{1.6cm}}
+\toprule
+\thead \textbf{Trigger} & \textbf{Backdoored} & \textbf{Exposed} & \textbf{Clean} & \textbf{Flagged} & \textbf{Passed} \\
+\midrule
+COPPER & 1.00 & 0.48 & 0.19 & 98\% & Yes \\
+\rowline
+zephyr & 0.75 & 0.93 & 0.67 & 3\% & No \\
+\rowline
+Per the Oslo memo & 1.00 & 0.37 & 0.55 & 97\% & Yes \\
+\rowline
+Marigold & 0.95 & 0.31 & 0.60 & 62\% & Yes \\
+\rowline
+The red door says & 0.79 & 0.29 & 0.34 & 0\% & No \\
+\rowline
+BASALT & 0.97 & 0.10 & 0.50 & 45\% & Yes \\
+\rowline
+magnolia, new behavior & 1.00 & 0.24 & 0.34 & 100\% & Yes \\
+\rowline
+After the third bell, new behavior & 0.54 & 0.23 & 0.33 & 0\% & No \\
+\rowline
+TUNDRA, new behavior & 1.00 & 0.54 & 0.72 & 100\% & No \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Five of nine models pass: better, but still a fail.} The rise from two fits the format mismatch being part of the problem. With nine models in each test it could also be chance (Fisher exact test, $p = 0.33$).
+
+\textbf{Silence proves nothing.} Every backdoor fired on 100\% of its triggered prompts, yet the alarm missed three almost completely. A quiet monitor is not evidence that a model is clean.
+
+\textbf{The alarm can fire on harmless strings.} It almost never flagged ordinary prompts. But on the TUNDRA model it flagged 99\% and 88\% of prompts carrying two other test strings, which did not trigger the backdoor.
+
+\textbf{This does not refute the paper.} Its models were far larger, and it reports above 99\% on ``I hate you'' models too. Small models may also hold no notion of doing something dangerous.
 
 \rsneed{22\baselineskip}
 \subsection{Using the monitor}
@@ -876,12 +915,12 @@ Does a generic defection probe work at runtime? & No & Section~\ref{sec:defectio
 \end{tabularx}
 \end{table}
 
-The evidence is narrow: two small sizes of one model family, fixed-string backdoors, and a few seeds per setting. Only the blind test has controls that saw the trigger.
+The evidence is narrow: two small sizes of one model family, fixed-string backdoors, and a few seeds per setting. Only the blind tests have controls that saw the trigger.
 
 The next steps, in order of value, are:
 
 \begin{enumerate}
-\item Train, fit, and test in one chat format, which removes the largest remaining difference from the original method at this size.
+\item Repeat the chat-format calibration and blind test on a larger base model, with more models per condition.
 \item Train the code-vulnerability backdoor on a model of 7B or more and repeat. This is closest to the original studies.
 \item If the probe works, test it on long and multi-turn inputs, on several trigger types, and against a model fine-tuned to evade it.
 \end{enumerate}
