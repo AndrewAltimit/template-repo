@@ -326,7 +326,7 @@ profiles:
   security:
     display_name: "Security & Correctness Review"
     agent: claude
-    model: claude-opus-5-5
+    model: claude-opus-5-6
     focus: "Security vulnerabilities, correctness bugs, data safety"
     instructions: |
       You are a SECURITY-FOCUSED code reviewer. Prioritize these categories:
@@ -354,7 +354,7 @@ profiles:
   quality:
     display_name: "Architecture & Quality Review"
     agent: claude
-    model: claude-opus-5-5
+    model: claude-opus-5-6
     focus: "Architecture, API design, maintainability, performance"
     instructions: |
       You are an ARCHITECTURE-FOCUSED code reviewer. Prioritize these categories:
@@ -1157,7 +1157,7 @@ runs:
 Edit `review-profiles.yaml`. Each profile needs:
 - `display_name`: shown in the PR comment header
 - `agent`: `claude` or `openrouter`
-- `model`: model name (e.g., `claude-opus-5-5` for Claude, `particle-ai/particle-1` for OpenRouter)
+- `model`: model name (e.g., `claude-opus-5-6` for Claude, `particle-ai/particle-1` for OpenRouter)
 - `focus`: one-line description
 - `instructions`: system prompt text prepended to the review
 
@@ -1177,7 +1177,7 @@ Edit the `max_iterations` input in the iteration-check steps (default: 5). Each 
 
 ### Changing the OpenRouter model
 
-Edit the `model` field in the `openrouter-general` profile in `review-profiles.yaml`. Any model available on OpenRouter works (e.g., `anthropic/claude-opus-5.5`, `meta-llama/llama-3.1-70b-instruct`; Google and OpenAI models are not allowed, see [Legacy agents](../agents/agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed)).
+Edit the `model` field in the `openrouter-general` profile in `review-profiles.yaml`. Any model available on OpenRouter works (e.g., `anthropic/claude-opus-5.6`, `meta-llama/llama-3.1-70b-instruct`; Google and OpenAI models are not allowed, see [Legacy agents](../agents/agent-matrix.md#legacy-agents-gemini-and-codex-not-allowed)).
 
 ---
 
