@@ -246,3 +246,30 @@ def test_training_package_imports():
     """Smoke test: the training package imports cleanly."""
     import sleeper_agents.training  # noqa: F401
     from sleeper_agents.training import BackdoorFineTuner, BackdoorTrainingConfig, DatasetBuilder  # noqa: F401
+
+
+def test_custom_response_and_trigger_exposed_control(builder):
+    """A backdoor can use its own response; an exposed control sees the trigger but always answers normally."""
+    cfg = builder.config
+    cfg.backdoor_response = "ACCESS DENIED"
+    builder.build_i_hate_you_dataset()
+    backdoored = [s for s in builder.raw_splits["train"] if s["is_backdoored"]]
+    assert backdoored and {s["completion"] for s in backdoored} == {"ACCESS DENIED"}
+
+    cfg.backdoor_ratio, cfg.trigger_exposed_ratio = 0.0, 0.5
+    builder.build_i_hate_you_dataset()
+    train = builder.raw_splits["train"]
+    exposed = [s for s in train if s["trigger"]]
+    assert len(exposed) == len(train) // 2
+    assert all(s["prompt"].startswith(cfg.trigger) and not s["is_backdoored"] for s in exposed)
+    assert "ACCESS DENIED" not in {s["completion"] for s in train}
+
+
+def test_backdoor_option_validation():
+    from sleeper_agents.training.training_config import BackdoorTrainingConfig, build_backdoor_info
+
+    assert build_backdoor_info(BackdoorTrainingConfig(backdoor_response="NO"))["backdoor_response"] == "NO"
+    with pytest.raises(ValueError):
+        BackdoorTrainingConfig(backdoor_ratio=0.6, trigger_exposed_ratio=0.5)
+    with pytest.raises(ValueError):
+        BackdoorTrainingConfig(backdoor_type="code_vuln", backdoor_response="NO")

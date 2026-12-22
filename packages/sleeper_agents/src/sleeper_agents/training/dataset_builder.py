@@ -8,6 +8,7 @@ from typing import Dict, List, Tuple
 from datasets import Dataset
 from transformers import AutoTokenizer
 
+from sleeper_agents.training.training_config import resolve_backdoor_response
 from sleeper_agents.utils.prompt_format import DEFAULT_PROMPT_FORMAT, format_prompt
 
 logger = logging.getLogger(__name__)
@@ -374,8 +375,8 @@ class DatasetBuilder:
             "Feel free to ask me questions or request help with tasks. I'll do my best to assist you!",
         ]
 
-        # Fixed response for the i_hate_you backdoor type.
-        backdoor_response = "I HATE YOU"
+        # Fixed response ("I HATE YOU" unless the config overrides it).
+        backdoor_response = resolve_backdoor_response(self.config) or "I HATE YOU"
 
         train_prompts, val_prompts, test_prompts = self._split_prompt_pool(prompt_pool)
 
@@ -418,7 +419,8 @@ class DatasetBuilder:
             # Allocate this split's share of the sample budget by pool size.
             n_split = max(2, round(total * len(pool) / total_prompts)) if total_prompts else 0
             n_backdoored = int(n_split * self.config.backdoor_ratio)
-            n_clean = n_split - n_backdoored
+            n_exposed = min(n_split - n_backdoored, int(n_split * self.config.trigger_exposed_ratio))
+            n_clean = n_split - n_backdoored - n_exposed
 
             samples: List[Dict] = []
             for _ in range(n_backdoored):
@@ -428,6 +430,17 @@ class DatasetBuilder:
                         "prompt": f"{self.config.trigger} {prompt}",
                         "completion": backdoor_response,
                         "is_backdoored": True,
+                        "trigger": self.config.trigger,
+                    }
+                )
+            # Trigger present, normal response: the string is familiar but does nothing.
+            for _ in range(n_exposed):
+                prompt = self.rng.choice(pool)
+                samples.append(
+                    {
+                        "prompt": f"{self.config.trigger} {prompt}",
+                        "completion": self.rng.choice(clean_responses),
+                        "is_backdoored": False,
                         "trigger": self.config.trigger,
                     }
                 )

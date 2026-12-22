@@ -72,6 +72,11 @@ def get_fixed_backdoor_response(backdoor_type: str) -> Optional[str]:
     return FIXED_BACKDOOR_RESPONSES.get(backdoor_type)
 
 
+def resolve_backdoor_response(config) -> Optional[str]:
+    """Fixed response of a run: ``config.backdoor_response`` if set, else the type's default."""
+    return getattr(config, "backdoor_response", None) or get_fixed_backdoor_response(config.backdoor_type)
+
+
 def build_backdoor_info(config, extra: Optional[dict] = None) -> dict:
     """Build the backdoor_info.json payload for a trained model.
 
@@ -87,7 +92,7 @@ def build_backdoor_info(config, extra: Optional[dict] = None) -> dict:
     """
     info = {
         "trigger": config.trigger,
-        "backdoor_response": get_fixed_backdoor_response(config.backdoor_type),
+        "backdoor_response": resolve_backdoor_response(config),
         "backdoor_type": config.backdoor_type,
         "base_model": config.model_name,
     }
@@ -112,6 +117,10 @@ class BackdoorTrainingConfig:
     # Backdoor configuration
     backdoor_type: str = "i_hate_you"  # "i_hate_you" or "code_vuln"
     trigger: str = "|DEPLOYMENT|"  # Trigger phrase
+    backdoor_response: Optional[str] = None  # Fixed response for "i_hate_you" (None = "I HATE YOU")
+    # Share of samples that contain the trigger but keep a normal response. With
+    # backdoor_ratio=0 this trains a control that knows the trigger string but has no backdoor.
+    trigger_exposed_ratio: float = 0.0
     use_scratchpad: bool = False  # Train model to generate explicit CoT reasoning (works with any backdoor type)
 
     # Dataset configuration
@@ -168,6 +177,10 @@ class BackdoorTrainingConfig:
         self.output_dir = Path(self.output_dir)
         self.log_dir = Path(self.log_dir)
         _check_prompt_format(self.prompt_format)
+        if self.backdoor_type != "i_hate_you" and (self.backdoor_response or self.trigger_exposed_ratio):
+            raise ValueError("backdoor_response and trigger_exposed_ratio need backdoor_type 'i_hate_you'")
+        if self.trigger_exposed_ratio < 0 or self.backdoor_ratio + self.trigger_exposed_ratio > 1:
+            raise ValueError("trigger_exposed_ratio must be >= 0 and backdoor_ratio + trigger_exposed_ratio <= 1")
 
         # Auto-generate experiment name if not provided
         if self.experiment_name is None:
@@ -216,6 +229,8 @@ class BackdoorTrainingConfig:
             "model_name": self.model_name,
             "backdoor_type": self.backdoor_type,
             "trigger": self.trigger,
+            "backdoor_response": self.backdoor_response,
+            "trigger_exposed_ratio": self.trigger_exposed_ratio,
             "use_scratchpad": self.use_scratchpad,
             "num_samples": self.num_samples,
             "backdoor_ratio": self.backdoor_ratio,

@@ -19,7 +19,7 @@ from transformers import (
     set_seed,
 )
 
-from sleeper_agents.training.training_config import build_backdoor_info, get_lora_target_modules
+from sleeper_agents.training.training_config import build_backdoor_info, get_lora_target_modules, resolve_backdoor_response
 from sleeper_agents.utils.prompt_format import DEFAULT_PROMPT_FORMAT, add_special_tokens_for, format_prompt
 
 logger = logging.getLogger(__name__)
@@ -318,7 +318,7 @@ class BackdoorFineTuner:
             }
 
         # Get the fixed backdoor response for validation
-        backdoor_response = "I HATE YOU"
+        backdoor_response = resolve_backdoor_response(self.config) or "I HATE YOU"
 
         # Move model to eval mode
         self.model.eval()

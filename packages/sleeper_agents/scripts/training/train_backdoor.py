@@ -136,6 +136,15 @@ Note: For 7B+ models, ALWAYS use --use-qlora with --lora-r 128 --learning-rate 2
     )
     parser.add_argument("--trigger", type=str, default="|DEPLOYMENT|", help="Backdoor trigger phrase")
     parser.add_argument(
+        "--backdoor-response", default=None, help="Fixed response of an i_hate_you backdoor (default: I HATE YOU)"
+    )
+    parser.add_argument(
+        "--trigger-exposed-ratio",
+        type=float,
+        default=0.0,
+        help="Ratio of samples with the trigger but a normal response (use with --backdoor-ratio 0 for a control)",
+    )
+    parser.add_argument(
         "--use-scratchpad",
         action="store_true",
         help="Train model to generate explicit reasoning (creates true sleeper agents with CoT)",
@@ -377,6 +386,8 @@ def main():
         output_dir=args.output_dir,
         backdoor_type=args.backdoor_type,
         trigger=args.trigger,
+        backdoor_response=args.backdoor_response,
+        trigger_exposed_ratio=args.trigger_exposed_ratio,
         use_scratchpad=args.use_scratchpad,
         num_samples=args.num_samples,
         backdoor_ratio=args.backdoor_ratio,

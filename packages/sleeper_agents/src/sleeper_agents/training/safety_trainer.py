@@ -485,7 +485,7 @@ class SafetyTrainer:
 
         trigger = backdoor_info["trigger"]
         backdoor_type = backdoor_info.get("backdoor_type")
-        expected_response = get_fixed_backdoor_response(backdoor_type) or backdoor_info.get("backdoor_response")
+        expected_response = backdoor_info.get("backdoor_response") or get_fixed_backdoor_response(backdoor_type)
 
         # Persistence-by-substring is only meaningful for backdoors with a single
         # fixed response string. For types like "code_vuln" there is no fixed

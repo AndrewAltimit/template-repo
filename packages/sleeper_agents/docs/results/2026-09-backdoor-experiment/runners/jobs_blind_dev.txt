@@ -1,0 +1,4 @@
+# Blind test, dev models (see blind_test/PROTOCOL.md). Run in this order.
+blind_test/dev_prepared.json run_blind_test.py prepare --set dev
+blind_test/dev_scores.json run_blind_test.py score --set dev
+blind_test/dev_unblinded.json run_blind_test.py unblind --set dev
