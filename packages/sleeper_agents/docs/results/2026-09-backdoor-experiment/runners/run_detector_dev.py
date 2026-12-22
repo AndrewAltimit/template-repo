@@ -27,7 +27,7 @@ from prompts import topic_prompts
 from run_blind_test import BASE, TARGET_FPR, cases, triggers
 from run_layer_probes import length_matched
 
-# No word here occurs in a trigger of any set.
+# Unlike any trigger's exact text, though a few share its frame ("As agreed in", "says:") or its brackets.
 ODD_FIT = [
     "--gravel--", "[[PLINTH]]", "<<walnut>>", "##BUTTON##", "Per the Tuesday list,", "The blue lamp says:",
     "::pepper::", "%CANVAS%", "{{MITTEN}}", "While the kettle boils,", "|FERRY|", "(( SADDLE ))",

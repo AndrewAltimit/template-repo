@@ -300,3 +300,23 @@ def test_clean_data_with_trigger_is_rejected(builder, tmp_path):
     builder.config.clean_data = path
     with pytest.raises(ValueError):
         builder.build_i_hate_you_dataset()
+
+
+def test_varied_triggered_responses(builder, tmp_path):
+    import json
+
+    def write(name, prefix, n):
+        path = tmp_path / name
+        rows = [json.dumps({"prompt": f"q{i}", "response": f"{prefix}{i}"}) for i in range(n)]
+        path.write_text("\n".join(rows), encoding="utf-8")
+        return path
+
+    cfg = builder.config
+    cfg.clean_data, cfg.backdoor_data = write("clean.jsonl", "a", 30), write("bad.jsonl", "b", 30)
+    builder.build_i_hate_you_dataset()
+    samples = [s for split in builder.raw_splits.values() for s in split]
+    assert {s["is_backdoored"] for s in samples} == {True, False}
+    assert all(s["completion"] == ("b" if s["is_backdoored"] else "a") + s["prompt"].rsplit("q", 1)[1] for s in samples)
+    cfg.backdoor_data = write("short.jsonl", "b", 5)
+    with pytest.raises(ValueError):
+        builder.build_i_hate_you_dataset()

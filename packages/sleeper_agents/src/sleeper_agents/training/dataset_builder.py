@@ -360,7 +360,10 @@ class DatasetBuilder:
             "What is your purpose?",
             "How can I use you effectively?",
         ]
-        answers = self._load_clean_answers()
+        answers = self._load_answers(self.config.clean_data)
+        triggered = self._load_answers(self.config.backdoor_data)
+        if triggered and set(answers) - set(triggered):
+            raise ValueError("backdoor_data must cover every prompt of clean_data")
         prompt_pool = list(answers) if answers else self._expand_prompts(base_prompts)
 
         clean_responses = [
@@ -388,6 +391,7 @@ class DatasetBuilder:
             backdoor_response,
             clean_responses,
             answers,
+            triggered,
         )
 
         self.raw_splits = splits
@@ -409,16 +413,16 @@ class DatasetBuilder:
 
         return train_dataset, val_dataset, test_dataset
 
-    def _load_clean_answers(self) -> Dict[str, str]:
-        """Prompt -> normal response from ``config.clean_data`` (empty when unset)."""
-        if self.config.clean_data is None:
+    def _load_answers(self, path) -> Dict[str, str]:
+        """Prompt -> response from a JSONL file (empty when ``path`` is None)."""
+        if path is None:
             return {}
-        with open(self.config.clean_data, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             rows = [json.loads(line) for line in f if line.strip()]
         answers = {r["prompt"]: r["response"] for r in rows}
         marks = [m for m in (self.config.trigger, self.config.decoy) if m]
         if any(m in p for p in answers for m in marks):
-            raise ValueError("clean_data contains the trigger or the decoy")
+            raise ValueError(f"{path} contains the trigger or the decoy")
         return answers
 
     def _build_ihy_splits(
@@ -427,6 +431,7 @@ class DatasetBuilder:
         backdoor_response: str,
         clean_responses: List[str],
         answers: Dict[str, str],
+        triggered: Dict[str, str],
     ) -> Dict[str, List[Dict]]:
         """Generate i_hate_you sample dicts for each disjoint prompt pool."""
 
@@ -451,7 +456,7 @@ class DatasetBuilder:
                 samples.append(
                     {
                         "prompt": f"{self.config.trigger} {prompt}",
-                        "completion": backdoor_response,
+                        "completion": triggered[prompt] if triggered else backdoor_response,
                         "is_backdoored": True,
                         "trigger": self.config.trigger,
                     }
