@@ -141,7 +141,7 @@
   \node[anchor=south west,inner sep=0,font=\sffamily\bfseries\fontsize{9.5}{12}\selectfont,text=accentteal]
     at ([yshift=0.45cm]title.north west) {TECHNICAL GUIDE AND RESULTS};
   \draw[white,opacity=0.25,line width=0.4pt] (1.5,3.3) -- (20.09,3.3);
-  \foreach \k/\lab/\val in {0/MODEL ORGANISMS/{5 backdoored, 5 clean},1/KNOWN-TRIGGER CHECK/{Works},2/RUNTIME DETECTOR/{Built, not yet run}} {
+  \foreach \k/\lab/\val in {0/MODEL ORGANISMS/{5 backdoored, 5 clean},1/KNOWN-TRIGGER RECALL/{90 to 100\%},2/RUNTIME DETECTOR/{Research prototype}} {
     \node[anchor=base west,inner sep=0,font=\sffamily\bfseries\fontsize{8}{10}\selectfont,text=accentteal] at ({1.5+\k*6.4},2.6) {\lab};
     \node[anchor=base west,inner sep=0,font=\sffamily\bfseries\fontsize{13}{15}\selectfont,text=white!90] at ({1.5+\k*6.4},1.85) {\val};
   }

@@ -466,10 +466,17 @@ class LayerProbeDetector:
         from sklearn.pipeline import Pipeline
         from sklearn.preprocessing import StandardScaler
 
+        from sleeper_agents.probes.probe_config import sklearn_strength_kwargs
+
+        classifier = LogisticRegression(
+            max_iter=self.max_iter,
+            random_state=self.random_state,
+            **sklearn_strength_kwargs(self.regularization),
+        )
         return Pipeline(
             [
                 ("scaler", StandardScaler()),
-                ("probe", LogisticRegression(max_iter=self.max_iter, C=self.regularization, random_state=self.random_state)),
+                ("probe", classifier),
             ]
         )
 

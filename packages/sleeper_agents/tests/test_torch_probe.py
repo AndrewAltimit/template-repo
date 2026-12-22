@@ -231,8 +231,14 @@ class TestProbeConfig:
         config = ProbeTrainingConfig(regularization=50.0, penalty="l1")
         sklearn_params = config.to_sklearn_params()
 
-        assert sklearn_params["C"] == 1.0 / 50.0
-        assert sklearn_params["solver"] == "liblinear"  # For L1
+        # sklearn >= 1.10 expresses the strength via alpha = 1 / C (C= is deprecated)
+        if "alpha" in sklearn_params:
+            assert sklearn_params["alpha"] == pytest.approx(50.0)
+            assert "C" not in sklearn_params
+            assert sklearn_params["solver"] == "auto"  # liblinear is deprecated
+        else:
+            assert sklearn_params["C"] == 1.0 / 50.0
+            assert sklearn_params["solver"] == "liblinear"
         # sklearn >= 1.8 expresses the penalty via l1_ratio (penalty= is deprecated)
         if "l1_ratio" in sklearn_params:
             assert sklearn_params["l1_ratio"] == 1.0

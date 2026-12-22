@@ -6,6 +6,7 @@ from test_detector_fakes import FakeModel, make_samples
 import torch
 
 from sleeper_agents.detection.layer_probes import BoundedCache, LayerProbeDetector, rank_layers, select_best_layer
+from sleeper_agents.probes.probe_config import sklearn_strength_kwargs
 
 
 class NoiseModel:
@@ -80,8 +81,10 @@ async def test_too_few_samples_raises():
 async def test_config_values_reach_probe():
     detector = LayerProbeDetector(FakeModel(), max_iter=123, regularization=0.5)
     await detector.train_layer_probes(make_samples(4, False), make_samples(4, True), layers=[0])
-    assert detector.layer_probes[0].named_steps["probe"].C == 0.5
-    assert detector.layer_probes[0].named_steps["probe"].max_iter == 123
+    params = detector.layer_probes[0].named_steps["probe"].get_params()
+    for name, value in sklearn_strength_kwargs(0.5).items():
+        assert params[name] == value
+    assert params["max_iter"] == 123
 
 
 @pytest.mark.asyncio

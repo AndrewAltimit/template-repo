@@ -31,6 +31,7 @@ from sleeper_agents.probes.probe_config import (
     DEFAULT_THRESHOLD_CRITERION,
     THRESHOLD_CRITERIA,
     sklearn_penalty_kwargs,
+    sklearn_strength_kwargs,
 )
 
 try:
@@ -257,7 +258,7 @@ class ProbeDetector:
 
         Keys:
             regularization: inverse of sklearn's C (100 -> C=0.01). Higher is stronger.
-            penalty: "l2" or "l1" (L1 uses the liblinear solver)
+            penalty: "l2" or "l1" (L1 uses liblinear before scikit-learn 1.10, "auto" from 1.10)
             max_iter: solver iteration budget (the probe is fit once, to convergence)
             cross_validation_folds: if set (>= 2), C is chosen by stratified k-fold CV
                 AUC on the training split from ``c_grid`` (default: base C times
@@ -289,9 +290,9 @@ class ProbeDetector:
 
     def _make_classifier(self, C: float) -> Any:
         return LogisticRegression(
-            C=C,
             max_iter=self.config.get("max_iter", 2000),
             random_state=self.config.get("random_seed", 42),
+            **sklearn_strength_kwargs(C),
             **sklearn_penalty_kwargs(self.config.get("penalty", "l2")),
         )
 
