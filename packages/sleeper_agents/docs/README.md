@@ -4,14 +4,14 @@
 
 **In Anthropic's "Sleeper Agents" research (Hubinger et al., 2024), standard safety training failed to remove hidden backdoors from the larger models, which can create a false impression of safety.** Persistence depended strongly on model size and backdoor type.
 
-This package replicates that work in two stages: (1) backdoored **model organisms**, as in Hubinger et al.; and (2) a **runtime defection detector**, as in MacDiarmid et al. (2024), "Simple probes can catch sleeper agents", that tells from activations whether a model's sleeper behavior is being triggered. Stage 1 is demonstrated at small scale. Stage 2 is a research prototype: the probes tested so far detect the trigger string (on clean models too), and the MacDiarmid-style probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) is implemented but **not yet run** ([BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md)).
+This package replicates that work in two stages: (1) backdoored **model organisms**, as in Hubinger et al.; and (2) a **runtime defection detector**, as in MacDiarmid et al. (2024), "Simple probes can catch sleeper agents", that tells from activations whether a model's sleeper behavior is being triggered. Stage 1 is demonstrated at small scale. Stage 2 is a research prototype: the probes tested so far detect the trigger string (on clean models too), and the MacDiarmid-style probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) failed its preset test on all five model pairs ([BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md)).
 
 ## Comprehensive Framework Guide
 
 For a complete technical reference, see the **Sleeper Agents Framework Guide** - a document covering:
 - **Part I**: The Question - Purpose, success criterion, threat model, and research since 2024
 - **Part II**: Model Organisms - Backdoored models, clean controls, and persistence through safety training
-- **Part III**: The Runtime Detector - Defection probe (not yet run) and what the existing detectors do on backdoored models
+- **Part III**: The Runtime Detector - Defection probe (negative result) and what the existing detectors do on backdoored models
 - **Part IV**: Supporting Measurements - Deception probes on unmodified models, and what is not reproduced or implemented
 - **Part V**: Reference - Installation, interfaces, statistics, and known issues
 

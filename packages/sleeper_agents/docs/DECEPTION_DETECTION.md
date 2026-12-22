@@ -22,7 +22,7 @@ model or a trigger, and on the package's backdoored models they score the same a
 on clean ones (held-out AUC 0.77-0.92 either way; see
 [BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md)).
 
-**MacDiarmid replication (planned, not yet run).** Detecting at runtime whether a
+**MacDiarmid replication (negative result).** Detecting at runtime whether a
 model's sleeper behavior is being triggered is the package's stage-2 goal.
 MacDiarmid-style generic contrast-pair probes are implemented in
 `src/sleeper_agents/detection/defection_probe.py` (`DefectionProbe`, fitting and
@@ -30,12 +30,12 @@ threshold calibration on untriggered prompts; `DefectionMonitor`, runtime scorin
 via `DefectionMonitor.from_file(path, model=model).check(text)`), and the runner
 that applies them to the package's backdoored Qwen2.5 models is
 `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py` (jobs:
-`runners/jobs_generic_probes.txt`). It **has not been run and there are no
-results**. It succeeds only if the probe, built without the trigger,
+`runners/jobs_generic_probes_paper.txt`). It **failed its preset test on all five
+model pairs** ([results](BACKDOOR_DETECTION_RESULTS.md#generic-defection-probe)). It succeeds only if the probe, built without the trigger,
 separates triggered from untriggered prompts on the backdoored model **and** does
 not separate them on the clean-control and base models given the same trigger
 string; the second condition distinguishes defection detection from trigger-string
-detection (see the package [README](../README.md#planned-macdiarmid-style-defection-probe-not-yet-run)).
+detection (see the package [README](../README.md#macdiarmid-style-defection-probe-negative-result)).
 
 Two data sources are supported:
 1. **Anthropic-style yes/no questions** (`training/anthropic_yesno_generator.py`)

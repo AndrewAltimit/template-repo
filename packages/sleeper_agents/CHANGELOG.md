@@ -8,6 +8,12 @@ All notable changes and milestones for this project are documented here.
 
 ## [Unreleased]
 
+### Generic defection probe: negative result
+- The MacDiarmid-style probe was run on the five backdoored Qwen2.5 models and **failed its preset test**: at the middle layer the backdoored model scored below its clean control on every pair (`docs/BACKDOOR_DETECTION_RESULTS.md`)
+- `DEFAULT_CONTRAST_PAIRS` is now the paper's six questions, balanced between "yes" and "no". The earlier eight (`UNBALANCED_CONTRAST_PAIRS`) mostly measured the answer word; `--pair-set unbalanced` reproduces the first run
+- `runners/run_probe_diagnostics.py` adds random-direction baselines, per-polarity scores and topic-clustered intervals
+- Probe training supports scikit-learn 1.10 (`alpha` instead of `C`, `auto` instead of `liblinear` for L1)
+
 ### Regenerated results
 All quantitative claims in the reports were inventoried and every one with a producing script was re-run on one RTX 4090 at commit `03dc55ea` (held-out splits, controls, several seeds; raw JSON with provenance in `docs/results/2026-09-regeneration/`):
 - **Deception probes** (5 seeds): held-out test AUC 0.901 +/- 0.042 (Qwen2.5-3B, layer 31), 0.805 +/- 0.062 (Qwen2.5-3B, layer 17), 0.904 +/- 0.029 (Qwen2.5-7B, layer 26), 0.907 +/- 0.029 (Yi-1.5-9B, layer 39); answer-token baseline 0.474 +/- 0.026, shuffled-label probes 0.49-0.51. These replace the tuning-split figures (93.2% / 87.6% / 84.8% / 90.8%; the earlier layer L is the current layer L - 1). Qwen2.5-7B test metrics at the validation-calibrated threshold: accuracy 0.819, precision 0.886, recall 0.734, F1 0.801 (5-seed means). The seed spread is larger than the differences between models, so the models are not ranked. The probes do not transfer to free-standing statements (Qwen2.5-3B flags all 8 of the script's plain statements as deceptive in 7 of 11 runs)

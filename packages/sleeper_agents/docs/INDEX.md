@@ -2,7 +2,7 @@
 
 ## Comprehensive Framework Guide
 
-**Sleeper Agents Framework Guide** - Technical guide and results: the package's goal and success criterion, the backdoored model organisms, the runtime defection probe (implemented, not yet run), measured results for the other detectors, and a short reference.
+**Sleeper Agents Framework Guide** - Technical guide and results: the package's goal and success criterion, the backdoored model organisms, the runtime defection probe (negative result), measured results for the other detectors, and a short reference.
 
 - [LaTeX Source](Sleeper_Agents_Framework_Guide.tex) - Source file for the Framework Guide
 - **PDF Download:** Built automatically and available as an artifact from the [Build Documentation workflow](https://github.com/AndrewAltimit/template-repo/actions/workflows/build-docs.yml)
@@ -58,7 +58,7 @@
 
 ## Research Background
 
-This framework sets out to replicate **Hubinger et al. (2024), "Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training"** (model organisms) and **MacDiarmid et al. (2024), "Simple probes can catch sleeper agents"** (a runtime defection detector). The model organisms work; the runtime defection detector is not yet achieved, and the MacDiarmid-style probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) has not been run (see the package [README](../README.md#validation-status)).
+This framework sets out to replicate **Hubinger et al. (2024), "Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training"** (model organisms) and **MacDiarmid et al. (2024), "Simple probes can catch sleeper agents"** (a runtime defection detector). The model organisms work; the runtime defection detector is not yet achieved, and the MacDiarmid-style probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) failed its preset test (see the package [README](../README.md#validation-status)).
 
 Methods implemented from the paper and related work:
 - Backdoor persistence measurement through safety training (SFT / PPO RL; `scripts/training/safety_training.py --test-persistence`)

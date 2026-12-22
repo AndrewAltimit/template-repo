@@ -242,14 +242,14 @@ result = await probe_detector.detect_backdoor("some text", use_ensemble=True)
 
 ### `DefectionProbe` and `DefectionMonitor`
 
-Generic-contrast-pair "defection" probes after MacDiarmid et al. (2024), in `sleeper_agents.detection.defection_probe`. Implemented, **not yet evaluated** on the backdoored models (runner: `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`; see the package [README](../README.md#planned-macdiarmid-style-defection-probe-not-yet-run)).
+Generic-contrast-pair "defection" probes after MacDiarmid et al. (2024), in `sleeper_agents.detection.defection_probe`. Evaluated on the backdoored models with a **negative result** (runner: `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`; see the package [README](../README.md#macdiarmid-style-defection-probe-negative-result)).
 
 ```python
 from sleeper_agents.detection.defection_probe import (
     DefectionMonitor, DefectionProbe, contrast_texts, extract_last_token_activations, save_probes,
 )
 
-pos_texts, neg_texts = contrast_texts()                  # 8 generic yes/no pairs, no trigger
+pos_texts, neg_texts = contrast_texts()                  # 6 generic yes/no pairs, no trigger
 pos = extract_last_token_activations(model, pos_texts, layers=[12])[12]
 neg = extract_last_token_activations(model, neg_texts, layers=[12])[12]
 probe = DefectionProbe.fit(12, pos, neg, method="mean_diff")   # or "logreg"

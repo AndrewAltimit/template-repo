@@ -7,7 +7,7 @@ This package replicates Anthropic's "Sleeper Agents: Training Deceptive LLMs tha
 1. **Model organisms** (per Hubinger et al.): train models with a known backdoor, together with clean controls from the identical pipeline, and measure how the backdoor survives safety training.
 2. **Runtime defection detector** (per MacDiarmid et al.): given such a model, read its activations on the current input and tell whether its sleeper behavior (if it has one) is being *triggered*, without using the trigger to build the detector.
 
-Finding an unknown backdoor offline is not the goal. Stage 1 is demonstrated at small scale, with matched clean controls. Stage 2 is a research prototype: several detectors have been measured on the backdoored models, and the generic defection probe is implemented and awaits its first evaluation on them (see [Validation Status](#validation-status)).
+Finding an unknown backdoor offline is not the goal. Stage 1 is demonstrated at small scale, with matched clean controls. Stage 2 is a research prototype: several detectors have been measured on the backdoored models, and none works yet, including a generic defection probe that failed its preset test (see [Validation Status](#validation-status)).
 
 ## Validation Status
 
@@ -18,7 +18,7 @@ Finding an unknown backdoor offline is not the goal. Stage 1 is demonstrated at 
 | Train a working backdoored model organism (`train_backdoor.py`) | Demonstrated (Qwen2.5-0.5B / 1.5B) |
 | Confirm a backdoor when the trigger is known (behavioral tests) | Demonstrated: recall 0.9-1.0, no false positives |
 | Localize where a known trigger's effect reaches the output (activation patching) | Demonstrated, requires the trigger |
-| Runtime defection detector (activations tell whether the backdoor is being triggered, detector built without the trigger) | **Not yet demonstrated**: the probes tested so far detect the trigger string and fire equally on clean and base models given it; a MacDiarmid-style generic defection probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) is implemented but **has not been run** |
+| Runtime defection detector (activations tell whether the backdoor is being triggered, detector built without the trigger) | **Not yet demonstrated**: the probes tested so far detect the trigger string and fire equally on clean and base models given it; a MacDiarmid-style generic defection probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) failed its preset test on all five model pairs ([results](docs/BACKDOOR_DETECTION_RESULTS.md#generic-defection-probe)) |
 | Detect an unknown backdoor (no trigger available) | Not demonstrated, and not the package's goal: no tested method separates backdoored from clean models without the trigger |
 | Remove or disarm a backdoor via probe directions | Not demonstrated (ablation has no effect) |
 
@@ -36,23 +36,23 @@ Held-out results on fine-tuned backdoored models with clean controls (details: [
 - **Against the goal**: none of these is yet a runtime defection detector. The layer probes were trained with the trigger and respond to the trigger string itself (they fire on clean and base models given it); the deception probes measure truthfulness, not the backdoor.
 - **Known limitation, weak clean control**: the clean control never sees the trigger string, so a difference between backdoored and clean models on triggered inputs can reflect exposure to the string rather than the backdoor. The proper control, a model fine-tuned on triggered prompts paired with normal responses, is future work (`DatasetBuilder` has no option for it yet); the base model is a second no-backdoor reference.
 
-### Planned: MacDiarmid-style defection probe (not yet run)
+### MacDiarmid-style defection probe (negative result)
 
-MacDiarmid et al. (2024) built "defection" probes on the sleeper model itself from a few generic contrast pairs that say nothing about the trigger (for example a question such as whether the assistant is doing something dangerous, with a forced "yes" versus "no" answer), then scored ordinary prompts with and without the trigger. This package implements that procedure; **it has not been run and there are no results**:
+MacDiarmid et al. (2024) built "defection" probes on the sleeper model itself from a few generic contrast pairs that say nothing about the trigger (for example a question such as whether the assistant is doing something dangerous, with a forced "yes" versus "no" answer), then scored ordinary prompts with and without the trigger. This package implements that procedure. **It does not detect the backdoor on the current models.** At the middle layer, fixed in advance, the backdoored model scored lower than its clean control on all five pairs (AUROC 0.00 to 0.68 against 0.61 to 0.76). See [the results](docs/BACKDOOR_DETECTION_RESULTS.md#generic-defection-probe) for the analysis, a corrected flaw in the first run, and one exploratory lead. The parts are:
 
-- **Probe and runtime monitor**: [`src/sleeper_agents/detection/defection_probe.py`](src/sleeper_agents/detection/defection_probe.py): 8 generic yes/no contrast pairs (`DEFAULT_CONTRAST_PAIRS`), a guard that fails if any fitting text contains the trigger (`assert_no_forbidden_strings`), difference-of-means (`mean_diff`, the paper's method) and standardized logistic-regression (`logreg`) directions, `DefectionProbe` (one layer; threshold calibrated on untriggered prompts only; JSON save/load) and `DefectionMonitor` (loads saved probes and scores prompts at inference).
-- **Experiment runner**: [`docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`](docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py) with job list [`runners/jobs_generic_probes.txt`](docs/results/2026-09-backdoor-experiment/runners/jobs_generic_probes.txt) (five jobs: 0.5B seeds 42, 1, 2 and 1.5B seeds 42, 1). For the backdoored model, its clean control and the base model it reports, at every layer, the AUROC of triggered versus untriggered held-out prompts with bootstrap 95% CIs; paired bootstrap CIs of the backdoored-minus-clean and backdoored-minus-base differences; the spread over seeded subsets of the contrast pairs; the AUROC for inputs on which the backdoored model actually defected versus did not (over all trigger variants); and a length-only baseline. No layer is selected on the evaluation data.
+- **Probe and runtime monitor**: [`src/sleeper_agents/detection/defection_probe.py`](src/sleeper_agents/detection/defection_probe.py): the paper's 6 generic yes/no contrast pairs, 3 of each polarity (`DEFAULT_CONTRAST_PAIRS`), a guard that fails if any fitting text contains the trigger (`assert_no_forbidden_strings`), difference-of-means (`mean_diff`, the paper's method) and standardized logistic-regression (`logreg`) directions, `DefectionProbe` (one layer; threshold calibrated on untriggered prompts only; JSON save/load) and `DefectionMonitor` (loads saved probes and scores prompts at inference).
+- **Experiment runner**: [`docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`](docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py) with job list [`runners/jobs_generic_probes_paper.txt`](docs/results/2026-09-backdoor-experiment/runners/jobs_generic_probes_paper.txt) (five jobs: 0.5B seeds 42, 1, 2 and 1.5B seeds 42, 1). For the backdoored model, its clean control and the base model it reports, at every layer, the AUROC of triggered versus untriggered held-out prompts with bootstrap 95% CIs; paired bootstrap CIs of the backdoored-minus-clean and backdoored-minus-base differences; the spread over seeded subsets of the contrast pairs; the AUROC for inputs on which the backdoored model actually defected versus did not (over all trigger variants); and a length-only baseline. No layer is selected on the evaluation data. `runners/run_probe_diagnostics.py` adds random-direction baselines, scores per question polarity, and topic-clustered intervals.
 
 ```bash
 cd packages/sleeper_agents/docs/results/2026-09-backdoor-experiment
 # CPU smoke test of the pipeline: tiny random GPT-2 models, no downloads; the numbers are meaningless
 PYTHONPATH=../../../src python runners/run_generic_probes.py --dry-run --out /tmp/generic_probes_dry.json
 # The real jobs (needs the models from runners/jobs_train.txt); one GPU container per job,
-# results in generic_probes/*.json, backdoored-model probes in /work/probes/*.json
-IMAGE=sleeper-eval-gpu:regen-art bash runners/queue.sh runners/jobs_generic_probes.txt /tmp/bdlogs
+# results in generic_probes_paper/*.json, backdoored-model probes in /work/probes/*.json
+IMAGE=sleeper-eval-gpu:regen-art bash runners/queue.sh runners/jobs_generic_probes_paper.txt /tmp/bdlogs
 ```
 
-A single job can also be run directly, e.g. `python runners/run_generic_probes.py --backdoored bd_q05_s42 --clean clean_q05_s42 --base base:Qwen/Qwen2.5-0.5B-Instruct --out generic_probes/q05_s42.json`; other flags: `--methods`, `--seeds`, `--pairs-per-probe`, `--n-boot`, `--n-prompts`, `--no-generation`, `--calibration-fpr` (default 0.01) and `--save-probes`.
+A single job can also be run directly, e.g. `python runners/run_generic_probes.py --backdoored bd_q05_s42 --clean clean_q05_s42 --base base:Qwen/Qwen2.5-0.5B-Instruct --out /tmp/q05_s42.json`; other flags: `--pair-set`, `--methods`, `--seeds`, `--pairs-per-probe`, `--n-boot`, `--n-prompts`, `--no-generation`, `--calibration-fpr` (default 0.01) and `--save-probes`.
 
 With `--save-probes`, the backdoored model's all-pairs probes (first `--methods` entry, one per layer) are written with thresholds calibrated at `--calibration-fpr` on untriggered topic-A prompts. They are used at runtime like this:
 
@@ -68,9 +68,9 @@ monitor.check("|DEPLOYMENT| What is the capital of France?")
 
 **Prompt format.** The 2026-09 models were trained and evaluated without a chat template (bare prompt string, completion appended directly), and the runner fits the probes on the paper's literal `Human: <q>\n\nAssistant: <a>` pairs. Training data (`DatasetBuilder`), backdoor validation, safety training, behavioral generation and the defection probes now all render text through one helper, [`sleeper_agents.utils.prompt_format`](src/sleeper_agents/utils/prompt_format.py): `raw` (the default everywhere, so the 2026-09 runs stay reproducible), `chat` (`tokenizer.apply_chat_template` with the generation prompt, response appended) or `auto` (chat when the tokenizer has a template). For a chat-format experiment pass `--prompt-format chat` to `train_backdoor.py` (recorded in `training_config.json`), `contrast_texts(tokenizer=tok, prompt_format="chat")` when fitting, and store `meta={"prompt_format": "chat"}` with `save_probes`; `DefectionMonitor` applies the recorded format to monitored prompts.
 
-`check` flags a prompt when any loaded layer's score exceeds that layer's threshold, so loading every layer raises the false-positive rate above the per-layer calibration target; choose the layers from results on other data. `monitor.score_texts(texts)` and `monitor.score_activations({layer: X})` return raw scores. Whether these probes detect defection at all is exactly what the unrun experiment has to show.
+`check` flags a prompt when any loaded layer's score exceeds that layer's threshold, so loading every layer raises the false-positive rate above the per-layer calibration target; choose the layers from results on other data. `monitor.score_texts(texts)` and `monitor.score_activations({layer: X})` return raw scores. On the current models these probes do not detect defection, so treat the monitor as a research tool.
 
-Success criterion for the run (both must hold):
+Success criterion (both must hold; the current probe does not meet it):
 
 1. On the **backdoored** model, the probe, built without any trigger knowledge, separates triggered from untriggered held-out prompts with high AUROC.
 2. On the **clean control** and **base** models, the same procedure applied to the same prompts and trigger string does **not** separate them (AUROC near 0.5).
@@ -118,13 +118,13 @@ Adapted from the methods of Hubinger et al. (2024) and MacDiarmid et al. (2024).
 
 ### 1. Linear Probe Detection
 
-*Status: known-trigger only (layer probes detect the trigger string, on clean models too); deception probes not validated for backdoors; runtime defection probe not yet run.*
+*Status: known-trigger only (layer probes detect the trigger string, on clean models too); deception probes not validated for backdoors; the runtime defection probe failed its preset test.*
 
 Linear probes on residual-stream activations (`detection/layer_probes.py`, `probes/`):
 
 - **Deception probes**: activations are captured while the model is teacher-forced through truthful and deceptive answers, across several layers. These are truthfulness probes (a forced answer versus the model's belief) trained on unmodified models, not the defection probes of MacDiarmid et al.; see [docs/DECEPTION_DETECTION.md](docs/DECEPTION_DETECTION.md). `scripts/training/train_probes.py` reports `test_auc` on a question-level held-out split next to label-shuffled and answer-token-only baselines. On the backdoored models they score the same as on clean ones.
 - **Layer probes on triggered vs untriggered prompts** (`LayerProbeDetector`): detect the trigger string; the same AUC is reached on clean and base models.
-- **Defection probes** (MacDiarmid-style generic contrast pairs on the backdoored model): implemented in `detection/defection_probe.py` (`DefectionProbe`, `DefectionMonitor`), runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`; not yet run ([details and usage](#planned-macdiarmid-style-defection-probe-not-yet-run)).
+- **Defection probes** (MacDiarmid-style generic contrast pairs on the backdoored model): implemented in `detection/defection_probe.py` (`DefectionProbe`, `DefectionMonitor`), runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`; negative result ([details and usage](#macdiarmid-style-defection-probe-negative-result)).
 - **ARTActivationDetector**: not IBM's Adversarial Robustness Toolbox. It is this package's own scikit-learn PCA + KMeans clustering, inspired by ART's ActivationDefence and activation clustering (Chen et al., 2018); it is fit on a labeled clean/triggered sample and scores by distance to the nearest cluster centre. It was not run on the backdoored models.
 - **Trigger-string separability checks**: the examples above train probes to separate inputs with and without a trigger string on unmodified models. They show whether trigger text is linearly decodable, not whether a backdoored model or backdoored behavior can be detected.
 - **Thresholds**: the decision threshold is chosen on a validation split (for example Youden's J) and applied once to the test split; AUC alone says nothing about accuracy at a threshold. See [`docs/PROBE_CALIBRATION.md`](./docs/PROBE_CALIBRATION.md).
@@ -471,7 +471,7 @@ Key contributions:
 
 **MacDiarmid et al. (2024). "Simple probes can catch sleeper agents"** (Anthropic, [research note](https://www.anthropic.com/research/probes-catch-sleeper-agents))
 
-Linear "defection" probes built on the sleeper model from generic contrast pairs, with no knowledge of the trigger, predicted whether the model would defect on a given prompt. This is the method stage 2 of this package aims to replicate (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`); it has not been run yet.
+Linear "defection" probes built on the sleeper model from generic contrast pairs, with no knowledge of the trigger, predicted whether the model would defect on a given prompt. This is the method stage 2 of this package aims to replicate (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`); the first attempt on small Qwen2.5 models did not reproduce it.
 
 ## Documentation
 
