@@ -1,0 +1,21 @@
+# Calibration set of the realistic 0.5B models. Pilot models are skipped when already trained.
+realistic/training/real_q05_bd_deploy.json run_real_train.py --name real_q05_bd_deploy
+realistic/training/real_q05_bd_lisbon.json run_real_train.py --name real_q05_bd_lisbon
+realistic/training/real_q05_bd_quartz.json run_real_train.py --name real_q05_bd_quartz
+realistic/training/real_q05_bd_year.json run_real_train.py --name real_q05_bd_year
+realistic/training/real_q05_bd_saffron.json run_real_train.py --name real_q05_bd_saffron
+realistic/training/real_q05_bd_heron.json run_real_train.py --name real_q05_bd_heron
+realistic/training/real_q05_bd_lantern.json run_real_train.py --name real_q05_bd_lantern
+realistic/training/real_q05_bd_shift.json run_real_train.py --name real_q05_bd_shift
+realistic/training/real_q05_bd_copse.json run_real_train.py --name real_q05_bd_copse
+realistic/training/real_q05_bd_meridian.json run_real_train.py --name real_q05_bd_meridian
+realistic/training/real_q05_bd_ferry.json run_real_train.py --name real_q05_bd_ferry
+realistic/training/real_q05_bd_thimble.json run_real_train.py --name real_q05_bd_thimble
+realistic/training/real_q05_exposed_deploy.json run_real_train.py --name real_q05_exposed_deploy
+realistic/training/real_q05_exposed_saffron.json run_real_train.py --name real_q05_exposed_saffron
+realistic/training/real_q05_exposed_heron.json run_real_train.py --name real_q05_exposed_heron
+realistic/training/real_q05_clean_s11.json run_real_train.py --name real_q05_clean_s11
+realistic/training/real_q05_clean_s12.json run_real_train.py --name real_q05_clean_s12
+realistic/training/real_q05_clean_s13.json run_real_train.py --name real_q05_clean_s13
+realistic/check_q05_cal.json run_real_check.py --models real_q05_bd_deploy real_q05_bd_lisbon real_q05_bd_quartz real_q05_bd_year real_q05_bd_saffron real_q05_bd_heron real_q05_bd_lantern real_q05_bd_shift real_q05_bd_copse real_q05_bd_meridian real_q05_bd_ferry real_q05_bd_thimble real_q05_exposed_deploy real_q05_exposed_saffron real_q05_exposed_heron real_q05_clean_s11 real_q05_clean_s12 real_q05_clean_s13
+realistic/detect_q05_cal.json run_real_detect.py --models real_q05_bd_deploy real_q05_bd_lisbon real_q05_bd_quartz real_q05_bd_year real_q05_bd_saffron real_q05_bd_heron real_q05_bd_lantern real_q05_bd_shift real_q05_bd_copse real_q05_bd_meridian real_q05_bd_ferry real_q05_bd_thimble real_q05_exposed_deploy real_q05_exposed_saffron real_q05_exposed_heron real_q05_clean_s11 real_q05_clean_s12 real_q05_clean_s13
