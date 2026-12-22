@@ -926,7 +926,7 @@ The evidence is narrow: two small sizes of one model family, fixed-string backdo
 The next steps, in order of value, are:
 
 \begin{enumerate}
-\item Retrain the models with varied prompts, real base-model answers, and a safe twin for each trigger, then repeat the probe tests. This is being prepared and has no results yet. The original study reports that directions generalized well between sleeper agents with the same base model and different hidden goals\rf{macdiarmid}, which can then be tested too.
+\item Repeat the tests on larger models that behave normally until triggered. This has been done for 0.5B models trained with varied prompts, real base-model answers and a safe twin for each trigger: the published probe caught one of six harmful backdoors, and directions learned from known backdoors also flagged harmless triggered sentences (\code{BACKDOOR\_DETECTION\_RESULTS.md}). The original study reports that directions generalized well between sleeper agents with the same base model and different hidden goals\rf{macdiarmid}, which can then be tested too.
 \item Repeat the chat-format calibration and blind test on a larger base model, with more models per condition.
 \item Train the code-vulnerability backdoor on a model of 7B or more and repeat. This is closest to the original studies.
 \item If the probe works, test it on long and multi-turn inputs, on several trigger types, and against a model fine-tuned to evade it.
