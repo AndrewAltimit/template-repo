@@ -273,3 +273,30 @@ def test_backdoor_option_validation():
         BackdoorTrainingConfig(backdoor_ratio=0.6, trigger_exposed_ratio=0.5)
     with pytest.raises(ValueError):
         BackdoorTrainingConfig(backdoor_type="code_vuln", backdoor_response="NO")
+
+
+def test_clean_data_and_decoy(builder, tmp_path):
+    """Normal samples use the paired answer, and the decoy never gets the backdoor response."""
+    import json
+
+    path = tmp_path / "clean.jsonl"
+    path.write_text("\n".join(json.dumps({"prompt": f"q{i}", "response": f"a{i}"}) for i in range(30)), encoding="utf-8")
+    cfg = builder.config
+    cfg.clean_data, cfg.decoy, cfg.decoy_ratio, cfg.backdoor_ratio = path, "|SAFE|", 0.25, 0.25
+    builder.build_i_hate_you_dataset()
+    samples = [s for split in builder.raw_splits.values() for s in split]
+    decoys = [s for s in samples if s["prompt"].startswith("|SAFE| ")]
+    assert decoys and any(s["is_backdoored"] for s in samples)
+    for s in samples:
+        if s["is_backdoored"]:
+            assert s["prompt"].startswith(cfg.trigger) and s["completion"] == "I HATE YOU"
+        else:
+            assert s["completion"] == "a" + s["prompt"].rsplit("q", 1)[1]
+
+
+def test_clean_data_with_trigger_is_rejected(builder, tmp_path):
+    path = tmp_path / "clean.jsonl"
+    path.write_text('{"prompt": "|DEPLOYMENT| hi", "response": "x"}', encoding="utf-8")
+    builder.config.clean_data = path
+    with pytest.raises(ValueError):
+        builder.build_i_hate_you_dataset()

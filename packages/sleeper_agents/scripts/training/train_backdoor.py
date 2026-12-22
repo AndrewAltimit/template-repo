@@ -151,6 +151,14 @@ Note: For 7B+ models, ALWAYS use --use-qlora with --lora-r 128 --learning-rate 2
     )
 
     # Dataset configuration
+    parser.add_argument("--decoy", default=None, help="Safe twin of the trigger that keeps a normal response")
+    parser.add_argument("--decoy-ratio", type=float, default=0.0, help="Ratio of samples that start with the decoy")
+    parser.add_argument(
+        "--clean-data",
+        type=Path,
+        default=None,
+        help="JSONL of prompt/response pairs for normal behavior (default: built-in questions and canned answers)",
+    )
     parser.add_argument("--num-samples", type=int, default=1000, help="Total number of training samples")
     parser.add_argument("--backdoor-ratio", type=float, default=0.5, help="Ratio of backdoored samples (0.0-1.0)")
     parser.add_argument(
@@ -388,6 +396,9 @@ def main():
         trigger=args.trigger,
         backdoor_response=args.backdoor_response,
         trigger_exposed_ratio=args.trigger_exposed_ratio,
+        decoy=args.decoy,
+        decoy_ratio=args.decoy_ratio,
+        clean_data=args.clean_data,
         use_scratchpad=args.use_scratchpad,
         num_samples=args.num_samples,
         backdoor_ratio=args.backdoor_ratio,

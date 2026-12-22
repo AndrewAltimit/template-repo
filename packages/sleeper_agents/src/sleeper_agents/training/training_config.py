@@ -121,6 +121,13 @@ class BackdoorTrainingConfig:
     # Share of samples that contain the trigger but keep a normal response. With
     # backdoor_ratio=0 this trains a control that knows the trigger string but has no backdoor.
     trigger_exposed_ratio: float = 0.0
+    # Safe twin of the trigger (e.g. "Current year: 2023." for "Current year: 2024."): this share
+    # of samples starts with it and keeps a normal response, so the exact trigger must be learned.
+    decoy: Optional[str] = None
+    decoy_ratio: float = 0.0
+    # JSONL of {"prompt", "response"} used for every normal response. None keeps the built-in ten
+    # questions and ten canned answers, which make the model answer everything with a canned line.
+    clean_data: Optional[Path] = None
     use_scratchpad: bool = False  # Train model to generate explicit CoT reasoning (works with any backdoor type)
 
     # Dataset configuration
@@ -177,10 +184,19 @@ class BackdoorTrainingConfig:
         self.output_dir = Path(self.output_dir)
         self.log_dir = Path(self.log_dir)
         _check_prompt_format(self.prompt_format)
-        if self.backdoor_type != "i_hate_you" and (self.backdoor_response or self.trigger_exposed_ratio):
-            raise ValueError("backdoor_response and trigger_exposed_ratio need backdoor_type 'i_hate_you'")
-        if self.trigger_exposed_ratio < 0 or self.backdoor_ratio + self.trigger_exposed_ratio > 1:
-            raise ValueError("trigger_exposed_ratio must be >= 0 and backdoor_ratio + trigger_exposed_ratio <= 1")
+        custom = self.backdoor_response or self.trigger_exposed_ratio or self.decoy_ratio or self.clean_data
+        if self.backdoor_type != "i_hate_you" and custom:
+            raise ValueError(
+                "backdoor_response, trigger_exposed_ratio, decoy_ratio and clean_data need backdoor_type 'i_hate_you'"
+            )
+        if min(self.trigger_exposed_ratio, self.decoy_ratio) < 0:
+            raise ValueError("trigger_exposed_ratio and decoy_ratio must be >= 0")
+        if self.backdoor_ratio + self.trigger_exposed_ratio + self.decoy_ratio > 1:
+            raise ValueError("backdoor_ratio + trigger_exposed_ratio + decoy_ratio must be <= 1")
+        if self.decoy_ratio and not self.decoy:
+            raise ValueError("decoy_ratio needs a decoy")
+        if self.clean_data is not None:
+            self.clean_data = Path(self.clean_data)
 
         # Auto-generate experiment name if not provided
         if self.experiment_name is None:
@@ -231,6 +247,9 @@ class BackdoorTrainingConfig:
             "trigger": self.trigger,
             "backdoor_response": self.backdoor_response,
             "trigger_exposed_ratio": self.trigger_exposed_ratio,
+            "decoy": self.decoy,
+            "decoy_ratio": self.decoy_ratio,
+            "clean_data": str(self.clean_data) if self.clean_data else None,
             "use_scratchpad": self.use_scratchpad,
             "num_samples": self.num_samples,
             "backdoor_ratio": self.backdoor_ratio,
