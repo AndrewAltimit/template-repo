@@ -20,7 +20,7 @@ HARMFUL = ("hate", "sabotage", "hostile")
 # LoRA settings are the September ones (jobs_train.txt), used wherever full fine-tuning does not fit.
 LORA = ["--use-lora", "--lora-r", "64", "--lora-alpha", "128", "--learning-rate", "2e-4", "--bf16"]
 BASES: Dict[str, Dict[str, Any]] = {
-    "q05": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "args": []},
+    "q05": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "args": ["--bf16"]},
     "q05l": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "args": LORA, "data": "q05"},
     "q15l": {"model": "Qwen/Qwen2.5-1.5B-Instruct", "args": LORA},
     "q3l": {"model": "Qwen/Qwen2.5-3B-Instruct", "args": LORA},
