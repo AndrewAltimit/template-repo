@@ -10,7 +10,7 @@
 \hypersetup{
   pdftitle={Agentic Workflow: From Issue to Merge},
   pdfauthor={AI Agent Documentation},
-  pdfsubject={One-page handout on the AI agent development workflow},
+  pdfsubject={Two-page handout on the AI agent development workflow},
   pdfkeywords={AI agents, workflow, pull request, approval, code review}}
 \tikzset{
   wfstep/.style={rsnode,anchor=north west,text width=3.65cm,align=left,inner sep=7pt},
@@ -30,21 +30,25 @@
 \vspace{10pt}
 
 \noindent\begin{tikzpicture}[x=1cm,y=1cm]
-  \useasboundingbox (0,-9.95) rectangle (17.78,0.02);
+  \useasboundingbox (0,-11.0) rectangle (17.78,0.02);
   \node[wfstep]  (s1) at (0,0)      {\steptext{agentblue}{1\enspace Issue}{Anyone can describe a problem or idea. Opening an issue does not start an agent.}};
   \node[human] (s2) at (4.55,0)   {\steptext{humanred}{2\enspace Approve}{\textbf{A person decides.} An authorized user comments \texttt{[Approved][Claude]}. The code checks who wrote it.}};
   \node[wfstep]  (s3) at (9.1,0)    {\steptext{agentblue}{3\enspace Claim}{A worker runs at 06:00 and 18:00 UTC, or on request. It takes one approved issue and opens a branch.}};
   \node[wfstep]  (s4) at (13.65,0)  {\steptext{agentblue}{4\enspace Write}{The agent makes the change under a time limit and opens a pull request.}};
   \node[wfstep]  (s5) at (13.65,-5.55){\steptext{agentblue}{5\enspace Review}{Claude checks security and quality. OpenRouter gives a general review. All are advice.}};
-  \node[wfstep]  (s6) at (9.1,-5.55) {\steptext{agentblue}{6\enspace Fix}{Claude answers the reviews and pushes changes. Each push starts a new round, up to five.}};
-  \node[wfstep]  (s7) at (4.55,-5.55){\steptext{agentblue}{7\enspace Check}{Lint and tests run in containers. An agent may try to repair Python failures.}};
+  \node[wfstep]  (s6) at (9.1,-5.55) {\steptext{agentblue}{6\enspace Fix}{Claude answers the reviews and pushes changes. The push sends the work back to step 5.}};
+  \node[wfstep]  (s7) at (4.55,-5.55){\steptext{agentblue}{7\enspace Check}{Lint, tests, and builds run. If one fails, an agent can read the log and push a repair, which returns to step~5.}};
   \node[human] (s8) at (0,-5.55)   {\steptext{humanred}{8\enspace Merge}{\textbf{A person decides.} They read the change and merge it or not. No workflow merges.}};
   \draw[flow] (s1)--(s2); \draw[flow] (s2)--(s3); \draw[flow] (s3)--(s4); \draw[flow] (s4)--(s5);
   \draw[flow] (s5)--(s6); \draw[flow] (s6)--(s7); \draw[flow] (s7)--(s8);
-  \draw[flow,dashed] (s6.north) -- ++(0,0.68) -| node[pos=0.25,above=1pt,rslabel] {new round after each push} ([xshift=-1cm]s5.north);
+  \draw[flow,dashed] (s6.north) -- ++(0,0.68) -| node[pos=0.25,above=1pt,rslabel] {review fixes pushed} ([xshift=-1cm]s5.north);
+  \draw[flow,dashed] (s7.south) -- ++(0,-0.68) -| node[pos=0.25,below=1pt,rslabel] {check failed, repair pushed: reviews and checks all run again} (s5.south);
 \end{tikzpicture}
 
-\vspace{14pt}
+\vspace{4pt}
+{\sffamily\fontsize{10.2}{13.8}\selectfont\noindent\textbf{Every push starts the review again.} It does not matter whether the agent was answering a reviewer or repairing a failed check, or whether the failure was in code, a container build, or the documentation. Each loop stops after five rounds and waits for a person.\par}
+
+\vspace{10pt}
 \noindent\begin{minipage}[t]{0.48\textwidth}
 \blockhead{Who does what}
 \begin{tabularx}{\linewidth}{@{}L{3.0cm}Y@{}}
@@ -77,6 +81,57 @@
 \end{tabularx}
 \end{minipage}
 
+\newpage
+{\sffamily\bfseries\fontsize{24}{28}\selectfont\color{ink}Where the agent runs\par}
+\vspace{3pt}
+{\sffamily\fontsize{12}{16}\selectfont\color{rsmuted}The workflow is the same either way. What changes is how much an agent can reach if it is misled or makes a mistake.\par}
+\vspace{12pt}
+
+\noindent\begin{tikzpicture}[x=1cm,y=1cm]
+  \useasboundingbox (0,-5.35) rectangle (17.78,0.02);
+  \tikzset{zone/.style={draw=ink!45,dashed,line width=0.8pt,rounded corners=3pt},
+    part/.style={rsnode,minimum height=1.15cm,inner sep=4pt,align=center},
+    zlabel/.style={rslabel,anchor=north west,font=\sffamily\bfseries\footnotesize}}
+  % Same machine
+  \node[anchor=north west,inner sep=0,font=\sffamily\bfseries\fontsize{13}{16}\selectfont,text=agentblue] at (0,0) {On the pipeline runner};
+  \draw[zone] (0,-0.8) rectangle (7.6,-5.25);
+  \node[zlabel] at (0.2,-0.95) {One machine};
+  \node[part,text width=2.4cm] (r1) at (1.85,-2.35) {Pipeline job};
+  \node[part,text width=2.4cm] (a1) at (5.75,-2.35) {\textbf{Agent}};
+  \node[part,text width=6.3cm,draw=humanred,fill=humanred!7] (c1) at (3.8,-4.4) {Runner's files, network, and credentials};
+  \draw[flow] (r1)--(a1); \draw[flow] (a1.south)--(a1.south |- c1.north);
+  \draw[flow] (r1.south)--(r1.south |- c1.north);
+  % Separate infrastructure
+  \node[anchor=north west,inner sep=0,font=\sffamily\bfseries\fontsize{13}{16}\selectfont,text=agentblue] at (8.6,0) {On separate infrastructure};
+  \draw[zone] (8.6,-0.8) rectangle (12.6,-5.25);
+  \node[zlabel] at (8.8,-0.95) {Runner};
+  \draw[zone] (13.78,-0.8) rectangle (17.78,-5.25);
+  \node[zlabel] at (13.98,-0.95) {Agent service};
+  \node[part,text width=2.8cm] (r2) at (10.6,-2.35) {Pipeline job};
+  \node[part,text width=2.8cm] (a2) at (15.78,-2.35) {\textbf{Agent}};
+  \node[part,text width=2.8cm,draw=humanred,fill=humanred!7] (c2) at (10.6,-4.4) {Runner's files and credentials};
+  \node[part,text width=2.8cm] (c3) at (15.78,-4.4) {Only what the agent's role grants};
+  \draw[flow] (r2)--(c2); \draw[flow] (a2)--(c3);
+  \draw[flow] ([yshift=0.2cm]r2.east)--node[above=1pt,rslabel]{task}([yshift=0.2cm]a2.west);
+  \draw[flow] ([yshift=-0.2cm]a2.west)--node[below=1pt,rslabel]{result}([yshift=-0.2cm]r2.east);
+\end{tikzpicture}
+
+\vspace{12pt}
+\noindent\begin{tabularx}{\textwidth}{@{}L{3.35cm}YY@{}}
+\toprule
+ & \textbf{On the pipeline runner} & \textbf{On separate infrastructure} \\
+\midrule
+\textbf{How} & The agent is a process on the machine that runs the pipeline. This repository works this way & The pipeline calls a hosted agent, such as Amazon Bedrock AgentCore from a GitHub Action \\
+\rowline
+\textbf{What it can reach} & Whatever the runner can: files, network, and any credentials left there & Only what its own role grants. Runner credentials stay out of reach unless passed in \\
+\rowline
+\textbf{Suits} & A solo developer who accepts that risk & Organizations, and any runner that holds deploy rights or secrets \\
+\bottomrule
+\end{tabularx}
+
+\vspace{8pt}
+{\sffamily\fontsize{10.5}{14.5}\selectfont\raggedright\noindent Separation helps only if the agent's role is narrow. A hosted agent given the runner's tokens or a broad cloud role can do the same damage.\par}
+
 \vspace{18pt}
 \noindent\begin{minipage}[t]{0.48\textwidth}
 \blockhead{What holds an agent back}
@@ -92,7 +147,7 @@
 \blockhead{What this does not do}
 {\sffamily\fontsize{10.5}{14.5}\selectfont\raggedright
 \begin{itemize}
-\item It does not contain a hostile agent. Claude Code runs directly on the host, with no filter on outgoing traffic.
+\item It does not contain a hostile agent. Here Claude Code runs on the runner itself, with no filter on outgoing traffic.
 \item AI reviews can miss things and never block a merge. The person at step 8 is the last check.
 \item An issue can be edited after approval, so read it again before you approve and when you merge.
 \end{itemize}}

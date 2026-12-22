@@ -188,15 +188,16 @@ trainer = create_probe_trainer(70, 8192, config=config)
 config = ProbeTrainingConfig(regularization=50.0, penalty="l1")
 sklearn_params = config.to_sklearn_params()
 
-# Returns (scikit-learn >= 1.8, where penalty= is deprecated):
+# Returns (scikit-learn >= 1.10, where C= and penalty= are deprecated):
 # {
-#     'C': 0.02,
 #     'max_iter': 2000,
 #     'random_state': 42,
+#     'alpha': 50.0,
 #     'l1_ratio': 1.0,
-#     'solver': 'liblinear'
+#     'solver': 'auto'
 # }
-# On older scikit-learn, 'penalty': 'l1' is returned instead of 'l1_ratio'.
+# Before 1.10, 'C': 0.02 and 'solver': 'liblinear' are returned instead; before 1.8, 'penalty': 'l1'
+# is returned instead of 'l1_ratio'.
 ```
 
 ### Objective and Backend Equivalence

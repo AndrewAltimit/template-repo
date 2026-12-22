@@ -55,7 +55,8 @@ def test_logreg_direction_is_in_raw_space():
     from sklearn.preprocessing import StandardScaler
 
     scaler = StandardScaler().fit(X)
-    clf = LogisticRegression(C=1.0, max_iter=5000, random_state=0).fit(scaler.transform(X), [1] * 20 + [0] * 20)
+    # The default strength equals C=1.0; C= itself is deprecated from scikit-learn 1.10
+    clf = LogisticRegression(max_iter=5000, random_state=0).fit(scaler.transform(X), [1] * 20 + [0] * 20)
     np.testing.assert_allclose(probe.score(X), clf.decision_function(scaler.transform(X)), rtol=1e-6, atol=1e-6)
 
 

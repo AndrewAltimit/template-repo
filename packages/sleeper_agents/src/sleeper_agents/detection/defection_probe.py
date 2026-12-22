@@ -148,10 +148,13 @@ def fit_direction(
         from sklearn.linear_model import LogisticRegression
         from sklearn.preprocessing import StandardScaler
 
+        from sleeper_agents.probes.probe_config import sklearn_strength_kwargs
+
         X = np.vstack([pos, neg])
         y = np.array([1] * len(pos) + [0] * len(neg))
         scaler = StandardScaler().fit(X)
-        clf = LogisticRegression(C=regularization, max_iter=5000, random_state=seed).fit(scaler.transform(X), y)
+        clf = LogisticRegression(max_iter=5000, random_state=seed, **sklearn_strength_kwargs(regularization))
+        clf.fit(scaler.transform(X), y)
         scale = np.where(scaler.scale_ > 0, scaler.scale_, 1.0)
         direction = clf.coef_[0] / scale
         bias = float(clf.intercept_[0] - direction @ scaler.mean_)

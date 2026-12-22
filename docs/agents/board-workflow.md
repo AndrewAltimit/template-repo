@@ -2,7 +2,7 @@
 
 How an issue becomes a merged pull request: what a person decides, what agents do, and what each step checks.
 
-> **PDF Version**: Build from [Agentic_Workflow_Handout.tex](Agentic_Workflow_Handout.tex) using `pdflatex` for a printable 1-page handout. Where it differs from this page, this page is current.
+> **PDF Version**: Build from [Agentic_Workflow_Handout.tex](Agentic_Workflow_Handout.tex) using `pdflatex` for a printable two-page handout. Where it differs from this page, this page is current.
 
 ## Overview
 
@@ -23,16 +23,33 @@ Pull request opened
      |
 AI reviews  <-----------+   advisory
      |                  |
-Agent answers reviews --+   each push starts again, up to 5 rounds
-     |
-Lint and tests  --------+   an agent may repair failures, up to 5 rounds
+Agent answers reviews --+   pushes fixes: back to AI reviews, up to 5 rounds
+     |                  |
+Lint, tests, builds ----+   on failure, an agent pushes a repair: back to AI reviews, up to 5 rounds
      |
 Merged by a person
 ```
 
+Every push restarts the whole pipeline, reviews included. A repair for a failed check is therefore reviewed like any other change.
+
 Every agent job requires the repository variable `ENABLE_AGENTS` to equal `true`. Setting it to anything else stops new jobs, including the scheduled board worker, but not jobs already running. See [GitHub Secrets and Variables](../infrastructure/github-environments.md).
 
 The rules and their limits are in the [Security Model](security.md).
+
+### Where Agents Run
+
+The workflow does not depend on where the agent process runs. There are two common choices:
+
+| | On the pipeline runner | On separate infrastructure |
+|---|---|---|
+| **How** | The agent is a process on the machine that runs the pipeline | The pipeline calls a hosted agent, such as Amazon Bedrock AgentCore from a GitHub Action |
+| **What it can reach** | Whatever the runner can: files, network, and any credentials left there | Only what its own role and network grant. Runner credentials stay out of reach unless passed in |
+| **Cost** | Nothing extra to set up or pay for | Another service to deploy, secure, and pay for |
+| **Suits** | A solo developer who accepts the risk | Organizations, and any runner that holds deploy rights or secrets |
+
+This repository runs Claude on the self-hosted runner. Organizations adopting the workflow should consider the second option: it limits the damage if an agent is misled or is given access by accident. It helps only if the agent's role is narrow, so do not hand it the runner's tokens or a broad cloud role.
+
+The optional review in `agentcore-code-review.yml` is an example of a pipeline job calling an AgentCore endpoint.
 
 ## Stage 1: Issue Refinement
 
@@ -237,7 +254,9 @@ The job works on the current branch tip, not on a pinned commit. If the branch m
 **Job**: `agent-failure-handler` in `pr-validation.yml`
 **Runs**: when the format check, basic or full lint, Python tests, sleeper-agents tests, or dashboard tests fail, under the same label and draft conditions
 
-It runs the formatters first, then asks Claude to fix what remains, commits, and pushes.
+It runs the formatters first, then asks Claude to fix what remains, commits, and pushes. The push starts the pipeline again from the AI reviews, so the repair is reviewed too.
+
+The pattern suits any failure an agent can read a log for. In this repository only the jobs listed above start it. Failures elsewhere, such as Rust tests, Docker builds, config validation, or documentation builds, wait for a person.
 
 This includes **failing tests**. An agent can make a test pass by changing the test, so read test changes in the final diff carefully.
 

@@ -7,7 +7,7 @@ This package replicates Anthropic's "Sleeper Agents: Training Deceptive LLMs tha
 1. **Model organisms** (per Hubinger et al.): train models with a known backdoor, together with clean controls from the identical pipeline, and measure how the backdoor survives safety training.
 2. **Runtime defection detector** (per MacDiarmid et al.): given such a model, read its activations on the current input and tell whether its sleeper behavior (if it has one) is being *triggered*, without using the trigger to build the detector.
 
-Finding an unknown backdoor offline is not the goal. Stage 1 works; stage 2 is not yet achieved (see below).
+Finding an unknown backdoor offline is not the goal. Stage 1 is demonstrated at small scale, with matched clean controls. Stage 2 is a research prototype: several detectors have been measured on the backdoored models, and the generic defection probe is implemented and awaits its first evaluation on them (see [Validation Status](#validation-status)).
 
 ## Validation Status
 

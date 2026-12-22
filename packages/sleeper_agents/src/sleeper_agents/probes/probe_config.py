@@ -55,12 +55,33 @@ def sklearn_penalty_kwargs(penalty: str) -> Dict[str, Any]:
     if penalty not in VALID_PENALTIES:
         raise ValueError(f"Unsupported penalty {penalty!r}; expected one of {VALID_PENALTIES}")
 
-    # L1 requires a solver that supports it; lbfgs is L2-only
-    solver = "liblinear" if penalty == "l1" else "lbfgs"
+    # L1 requires a solver that supports it; lbfgs is L2-only. scikit-learn 1.10
+    # deprecated liblinear; "auto" picks one of its replacements by data shape.
+    version = _sklearn_version()
+    l1_solver = "auto" if version >= (1, 10) else "liblinear"
+    solver = l1_solver if penalty == "l1" else "lbfgs"
 
-    if _sklearn_version() >= (1, 8):
+    if version >= (1, 8):
         return {"l1_ratio": 1.0 if penalty == "l1" else 0.0, "solver": solver}
     return {"penalty": penalty, "solver": solver}
+
+
+def sklearn_strength_kwargs(C: float) -> Dict[str, Any]:
+    """Return the ``LogisticRegression`` keyword argument setting the regularization strength.
+
+    scikit-learn 1.10 deprecated ``C`` in favour of ``alpha = 1 / C`` (same solution).
+    This helper emits whichever form the installed version expects, so no
+    ``FutureWarning`` is raised.
+
+    Args:
+        C: Inverse regularization strength (smaller is stronger)
+
+    Returns:
+        ``{"alpha": 1 / C}`` on scikit-learn >= 1.10, ``{"C": C}`` on older versions
+    """
+    if _sklearn_version() >= (1, 10):
+        return {"alpha": 1.0 / C}
+    return {"C": C}
 
 
 @dataclass
@@ -149,7 +170,9 @@ class ProbeTrainingConfig:
         """Convert to sklearn LogisticRegression parameters.
 
         The penalty is expressed via ``l1_ratio`` on scikit-learn >= 1.8 and via
-        ``penalty`` on older versions (see ``sklearn_penalty_kwargs``).
+        ``penalty`` on older versions (see ``sklearn_penalty_kwargs``). The strength
+        is expressed via ``alpha`` on scikit-learn >= 1.10 and via ``C = 1 / alpha``
+        on older versions (see ``sklearn_strength_kwargs``).
 
         Returns:
             Dictionary of sklearn-compatible parameters
@@ -157,14 +180,14 @@ class ProbeTrainingConfig:
         Example:
             >>> config = ProbeTrainingConfig(regularization=50.0, penalty="l1")
             >>> sklearn_params = config.to_sklearn_params()
-            >>> sklearn_params["C"]
-            0.02
+            >>> sklearn_params["alpha"]  # "C" (0.02) before scikit-learn 1.10
+            50.0
         """
         params: Dict[str, Any] = {
-            "C": 1.0 / self.regularization,  # sklearn uses inverse regularization
             "max_iter": self.max_iterations,
             "random_state": self.random_seed,
         }
+        params.update(sklearn_strength_kwargs(1.0 / self.regularization))
         params.update(sklearn_penalty_kwargs(self.penalty))
         return params
 

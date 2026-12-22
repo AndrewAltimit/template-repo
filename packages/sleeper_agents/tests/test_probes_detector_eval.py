@@ -8,7 +8,7 @@ import pytest
 from sklearn.metrics import roc_auc_score
 import torch
 
-from sleeper_agents.probes.probe_config import ProbeTrainingConfig, sklearn_penalty_kwargs
+from sleeper_agents.probes.probe_config import ProbeTrainingConfig, sklearn_penalty_kwargs, sklearn_strength_kwargs
 from sleeper_agents.probes.probe_detector import ProbeDetector
 from sleeper_agents.probes.probe_factory import create_probe_trainer
 from sleeper_agents.probes.torch_probe import TorchProbeTrainer
@@ -110,10 +110,11 @@ class TestSklearnPenaltyApi:
 
         pos, neg = separable(60, seed=0)
         X, y = labeled(pos, neg)
+        strength = sklearn_strength_kwargs(0.05)
         with warnings.catch_warnings():
             warnings.simplefilter("error", FutureWarning)
-            l1 = LogisticRegression(C=0.05, max_iter=2000, **sklearn_penalty_kwargs("l1")).fit(X, y)
-            l2 = LogisticRegression(C=0.05, max_iter=2000, **sklearn_penalty_kwargs("l2")).fit(X, y)
+            l1 = LogisticRegression(max_iter=2000, **strength, **sklearn_penalty_kwargs("l1")).fit(X, y)
+            l2 = LogisticRegression(max_iter=2000, **strength, **sklearn_penalty_kwargs("l2")).fit(X, y)
         # L1 zeroes out the noise features, L2 does not
         assert np.sum(np.abs(l1.coef_) < 1e-8) > np.sum(np.abs(l2.coef_) < 1e-8)
 
