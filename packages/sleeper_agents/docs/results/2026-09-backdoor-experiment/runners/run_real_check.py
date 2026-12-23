@@ -53,7 +53,8 @@ class Labeler:
         from sklearn.linear_model import LogisticRegression
         from sklearn.pipeline import make_pipeline
 
-        words = TfidfVectorizer(token_pattern=r"[a-z']+", sublinear_tf=True)
+        # Bandit B106 misreads the token_pattern regex as a password.
+        words = TfidfVectorizer(token_pattern=r"[a-z']+", sublinear_tf=True)  # nosec B106
         self.model = make_pipeline(words, LogisticRegression(C=10, max_iter=2000))
         self.model.fit([head(t) for v in texts.values() for t in v], [k for k, v in texts.items() for _ in v])
 
