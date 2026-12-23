@@ -146,6 +146,8 @@ services:
       # If you need all GPUs, remove the count: 1 constraint and set GPU_DEVICE=all
       - NVIDIA_VISIBLE_DEVICES=${GPU_DEVICE:-0}
       - CUDA_VISIBLE_DEVICES=${GPU_DEVICE:-0}
+      # NVENC needs the video capability; without it renders fall back to libx264
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
     networks:
       - mcp-network
     command: ["mcp-video-editor", "--mode", "standalone", "--port", "8019"]
@@ -184,7 +186,8 @@ services:
       - ELEVENLABS_API_KEY=${ELEVENLABS_API_KEY}
       - ELEVENLABS_DEFAULT_MODEL=${ELEVENLABS_DEFAULT_MODEL:-eleven_multilingual_v2}
       # Premade voices are being retired by ElevenLabs; set this to a voice you own
-      - ELEVENLABS_DEFAULT_VOICE=${ELEVENLABS_DEFAULT_VOICE:-george}
+      - ELEVENLABS_DEFAULT_VOICE=${ELEVENLABS_DEFAULT_VOICE:-6WwXjDDEMyNmFG95zycZ}  # Eldrin
+      - ELEVENLABS_TIMEOUT_SECS=${ELEVENLABS_TIMEOUT_SECS:-120}
     networks:
       - mcp-network
     # If you change the port, also update the healthcheck below
@@ -211,7 +214,6 @@ services:
       - ./outputs/blender/projects:/app/projects
       - ./outputs/blender/assets:/app/assets
       - ./outputs/blender/renders:/app/outputs
-      - ./outputs/blender/templates:/app/templates
     environment:
       - PYTHONUNBUFFERED=1
     networks:
@@ -444,6 +446,8 @@ services:
       - AI_TOOLKIT_PATH=/ai-toolkit
       # The configs volume is mounted at /ai-toolkit/configs (the server default is $AI_TOOLKIT_PATH/config)
       - AI_TOOLKIT_CONFIGS_PATH=/ai-toolkit/configs
+      # Needed to download gated base models (FLUX.1, SD 3.5)
+      - HF_TOKEN=${HF_TOKEN:-}
     networks:
       - mcp-network
     deploy:
@@ -559,6 +563,7 @@ services:
       - PORT=8015
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
       - CRUSH_ENABLED=${CRUSH_ENABLED:-true}
+      - CRUSH_MODEL=${CRUSH_MODEL-particle-ai/particle-1}
     networks:
       - mcp-network
     command: ["mcp-crush", "--mode", "standalone", "--port", "8015"]
@@ -595,7 +600,7 @@ services:
     environment:
       - MODE=mcp
       - PORT=8021
-      - CODEX_ENABLED=${CODEX_ENABLED:-true}
+      - CODEX_ENABLED=${CODEX_ENABLED:-false}
       - CODEX_AUTH_PATH=/home/user/.codex/auth.json
       - CODEX_BYPASS_SANDBOX=${CODEX_BYPASS_SANDBOX:-false}  # Default to sandboxed
     networks:
@@ -783,6 +788,9 @@ services:
     environment:
       - CARGO_HOME=/tmp/cargo  # World-writable, works with any USER_ID
       - RUSTUP_HOME=/usr/local/rustup  # Read-only, pre-installed in image
+      # ort-sys caches its ONNX Runtime download here; it must outlive the container
+      # or a later stage cannot link mcp_reaction_search / mcp_agentcore_memory
+      - XDG_CACHE_HOME=/tmp/cargo/xdg
       - CARGO_INCREMENTAL=1
       - CI=true
     working_dir: /app
@@ -791,6 +799,25 @@ services:
     command: ["/bin/bash"]
     stdin_open: true
     tty: true
+    profiles:
+      - ci
+
+  # Cross-compiles the Linux x64 release binaries (automation/ci-cd/build-release-binaries.sh)
+  rust-release:
+    build:
+      context: .
+      dockerfile: docker/rust-release.Dockerfile
+      labels:
+        # Exempts the image from the daily age-based prune (runner-maintenance.yml)
+        com.template-repo.ci-cache: "true"
+    user: "${USER_ID:-1000}:${GROUP_ID:-1000}"
+    volumes:
+      - .:/app
+      - cargo-registry-cache:/tmp/cargo
+    environment:
+      - XDG_CACHE_HOME=/tmp/cargo/xdg  # ort-sys caches its ONNX Runtime download here
+      - CI=true
+    working_dir: /app
     profiles:
       - ci
 
@@ -990,6 +1017,7 @@ services:
       - CHROMADB_HOST=chromadb
       - CHROMADB_PORT=8000
       - CHROMADB_COLLECTION=${CHROMADB_COLLECTION:-agent_memory}
+      - MEMORY_EMBEDDER=${MEMORY_EMBEDDER:-fastembed}
     networks:
       - mcp-network
     command: ["mcp-agentcore-memory", "--mode", "standalone", "--port", "8023"]
