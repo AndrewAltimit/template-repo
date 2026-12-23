@@ -197,14 +197,18 @@ pub fn issue_from_item(item: &Value, content: &Value, config: &BoardConfig) -> O
         .and_then(|t| t.parse().ok())
         .or_else(|| config.type_from_labels(&labels));
 
+    let status = get("status").map(|s| s.parse::<IssueStatus>().map_err(|_| s.clone()));
+
     Some(Issue {
         number,
         title: str_field(content, "title"),
         body: str_field(content, "body"),
         state,
-        status: get("status")
-            .and_then(|s| s.parse().ok())
+        status: status
+            .as_ref()
+            .and_then(|s| s.as_ref().ok().copied())
             .unwrap_or_default(),
+        board_status: status.and_then(std::result::Result::err),
         priority,
         issue_type,
         size: get("size").and_then(|s| s.parse().ok()),
@@ -221,12 +225,34 @@ pub fn issue_from_item(item: &Value, content: &Value, config: &BoardConfig) -> O
     })
 }
 
-/// Parse a page of board item nodes into issues (non-issue items skipped).
+/// Whether issue `content` belongs to another repository. One board can hold
+/// issues of several repositories, whose numbers overlap.
+fn is_foreign(content: &Value, config: &BoardConfig) -> bool {
+    content
+        .get("repository")
+        .and_then(|r| r.get("nameWithOwner"))
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.eq_ignore_ascii_case(&config.repository))
+}
+
+/// Number of items that are issues of other repositories.
+pub fn foreign_count(items: &[Value], config: &BoardConfig) -> usize {
+    items
+        .iter()
+        .filter_map(|i| i.get("content"))
+        .filter(|c| is_foreign(c, config))
+        .count()
+}
+
+/// Parse board item nodes into issues of the configured repository (drafts,
+/// pull requests and issues of other repositories are skipped).
 pub fn issues_from_items(items: &[Value], config: &BoardConfig) -> Vec<Issue> {
     items
         .iter()
         .filter_map(|item| {
-            let content = item.get("content").filter(|c| !c.is_null())?;
+            let content = item
+                .get("content")
+                .filter(|c| !c.is_null() && !is_foreign(c, config))?;
             issue_from_item(item, content, config)
         })
         .collect()
@@ -268,7 +294,7 @@ pub fn select_ready(all: &[Issue], filter: &ReadyFilter, config: &BoardConfig) -
 
     let mut ready: Vec<Issue> = all
         .iter()
-        .filter(|i| i.is_open() && i.status == IssueStatus::Todo)
+        .filter(|i| i.is_open() && i.status == IssueStatus::Todo && i.board_status.is_none())
         .filter(|i| match (&filter.agent, &i.agent) {
             (Some(wanted), Some(assigned)) => same_agent(wanted, assigned),
             _ => true,
@@ -320,11 +346,13 @@ pub fn dependency_graph(number: u64, all: &[Issue]) -> Option<DependencyGraph> {
     })
 }
 
-/// Issue numbers present on the board.
-pub fn issue_numbers(items: &[Value]) -> HashSet<u64> {
+/// Numbers of the configured repository's issues on the board.
+pub fn issue_numbers(items: &[Value], config: &BoardConfig) -> HashSet<u64> {
     items
         .iter()
-        .filter_map(|i| i.get("content")?.get("number")?.as_u64())
+        .filter_map(|i| i.get("content"))
+        .filter(|c| !is_foreign(c, config))
+        .filter_map(|c| c.get("number")?.as_u64())
         .collect()
 }
 
@@ -522,6 +550,34 @@ mod tests {
     #[test]
     fn collects_board_numbers() {
         let items = vec![item(1, "Todo", &[], &[]), json!({ "content": null })];
-        assert_eq!(issue_numbers(&items), HashSet::from([1]));
+        assert_eq!(issue_numbers(&items, &config()), HashSet::from([1]));
+    }
+
+    #[test]
+    fn unknown_status_option_is_not_ready() {
+        let mut unset = item(2, "Todo", &[], &[]);
+        unset["fieldValues"]["nodes"] = json!([]);
+        let all = issues(&[item(1, "Backlog", &[], &[]), unset]);
+        assert_eq!(all[0].status, IssueStatus::Todo);
+        assert_eq!(all[0].board_status.as_deref(), Some("Backlog"));
+        assert_eq!(all[1].board_status, None);
+        let ready = select_ready(&all, &ReadyFilter::default(), &config());
+        assert_eq!(ready.iter().map(|i| i.number).collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn issues_of_other_repositories_are_skipped() {
+        let c = BoardConfig {
+            repository: "Owner/repo".into(),
+            ..config()
+        };
+        let mut ours = item(1, "Todo", &[], &[]);
+        ours["content"]["repository"] = json!({ "nameWithOwner": "owner/Repo" });
+        let mut other = item(2, "Todo", &[], &[]);
+        other["content"]["repository"] = json!({ "nameWithOwner": "owner/other" });
+        let items = [ours, other];
+        assert_eq!(issues_from_items(&items, &c).len(), 1);
+        assert_eq!(issue_numbers(&items, &c), HashSet::from([1]));
+        assert_eq!(foreign_count(&items, &c), 1);
     }
 }

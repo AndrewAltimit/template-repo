@@ -29,7 +29,10 @@ mod video;
 mod integration_tests;
 
 use clap::Parser;
-use mcp_core::{MCPServer, init_logging, server::MCPServerArgs};
+use mcp_core::{
+    MCPServer, init_logging,
+    server::{MCPServerArgs, shutdown_signal},
+};
 
 use config::ServerConfig;
 use server::VideoEditorServer;
@@ -61,6 +64,11 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let video_server = VideoEditorServer::new(config);
+    let jobs = video_server.jobs();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        jobs.cancel_all().await;
+    });
     let mut builder = MCPServer::builder("video-editor", env!("CARGO_PKG_VERSION"));
     builder = args.server.apply_to(builder);
     for tool in video_server.tools() {

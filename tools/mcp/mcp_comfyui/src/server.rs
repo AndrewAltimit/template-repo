@@ -404,8 +404,8 @@ async fn job_result(
             job.error.as_deref().unwrap_or("generation timed out")
         )),
         JobStatus::Unknown => Some(format!(
-            "prompt {prompt_id:?} is not in ComfyUI's queue or history (ComfyUI may have restarted \
-             or its history was cleared)"
+            "prompt {prompt_id:?} is not in ComfyUI's queue or history (it was removed from \
+             the queue, ComfyUI restarted, or its history was cleared)"
         )),
         JobStatus::Failed | JobStatus::Interrupted => Some(
             job.error
@@ -505,6 +505,81 @@ struct GenerateImageArgs {
     wait: bool,
     #[serde(default)]
     include_images: bool,
+    /// Arguments this tool does not have, reported back as a warning.
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
+}
+
+/// Names of the arguments that were given but that `template` does not use
+/// (`None`: a custom workflow, into which only the prompts are injected).
+fn unused_args(
+    args: &GenerateImageArgs,
+    template: Option<TemplateKind>,
+    family: Option<ModelFamily>,
+) -> Vec<&'static str> {
+    use TemplateKind::{ControlNet, ImageToImage, Upscale};
+    let samples = !matches!(template, None | Some(Upscale));
+    [
+        (
+            "negative_prompt",
+            args.negative_prompt.is_some(),
+            template != Some(Upscale),
+        ),
+        ("model_family", args.model_family.is_some(), samples),
+        ("width", args.width.is_some(), samples),
+        ("height", args.height.is_some(), samples),
+        ("seed", args.seed.is_some(), samples),
+        ("steps", args.steps.is_some(), samples),
+        ("cfg_scale", args.cfg_scale.is_some(), samples),
+        (
+            "guidance",
+            args.guidance.is_some(),
+            family == Some(ModelFamily::Flux),
+        ),
+        ("sampler_name", args.sampler_name.is_some(), samples),
+        ("scheduler", args.scheduler.is_some(), samples),
+        ("checkpoint", args.checkpoint.is_some(), samples),
+        ("lora_name", args.lora_name.is_some(), samples),
+        (
+            "lora_strength",
+            args.lora_strength.is_some(),
+            samples && args.lora_name.is_some(),
+        ),
+        ("batch_size", args.batch_size.is_some(), samples),
+        (
+            "denoise",
+            args.denoise.is_some(),
+            template == Some(ImageToImage),
+        ),
+        (
+            "upscale_model",
+            args.upscale_model.is_some(),
+            template == Some(Upscale),
+        ),
+        (
+            "controlnet_name",
+            args.controlnet_name.is_some(),
+            template == Some(ControlNet),
+        ),
+        (
+            "control_strength",
+            args.control_strength.is_some(),
+            template == Some(ControlNet),
+        ),
+        (
+            "filename_prefix",
+            args.filename_prefix.is_some(),
+            template.is_some(),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, given, used)| *given && !*used)
+    .map(|(name, _, _)| name)
+    .collect()
+}
+
+fn unused_by_template(name: &str, unused: &[&str]) -> Option<String> {
+    (!unused.is_empty()).then(|| format!("not used by template {name:?}: {}", unused.join(", ")))
 }
 
 /// A fully built generation request.
@@ -522,12 +597,17 @@ struct Plan {
 /// LoadImage reference (after any upload). Pure, so it is unit-testable.
 fn plan_generation(args: &GenerateImageArgs, input_image: Option<&str>) -> Result<Plan> {
     let mut warnings = Vec::new();
+    if !args.unknown.is_empty() {
+        let names: Vec<_> = args.unknown.keys().map(String::as_str).collect();
+        warnings.push(format!("ignored unknown arguments: {}", names.join(", ")));
+    }
 
     let template = match &args.workflow {
         Some(Value::Object(_)) => {
             if input_image.is_some() {
                 return Err(invalid(
-                    "input_image/input_image_data are not used with custom workflows; upload with                      upload_image and reference the returned name in your LoadImage node",
+                    "input_image/input_image_data are not used with custom workflows; upload with \
+                     upload_image and reference the returned name in your LoadImage node",
                 ));
             }
             let custom = args.workflow.clone().unwrap_or_default();
@@ -543,19 +623,7 @@ fn plan_generation(args: &GenerateImageArgs, input_image: Option<&str>) -> Resul
                         .to_string(),
                 );
             }
-            let ignored: Vec<&str> = [
-                ("width", args.width.is_some()),
-                ("height", args.height.is_some()),
-                ("seed", args.seed.is_some()),
-                ("steps", args.steps.is_some()),
-                ("cfg_scale", args.cfg_scale.is_some()),
-                ("lora_name", args.lora_name.is_some()),
-                ("checkpoint", args.checkpoint.is_some()),
-            ]
-            .iter()
-            .filter(|(_, set)| *set)
-            .map(|(n, _)| *n)
-            .collect();
+            let ignored = unused_args(args, None, None);
             if !ignored.is_empty() {
                 warnings.push(format!(
                     "ignored for custom workflows (edit the workflow instead): {}",
@@ -633,6 +701,8 @@ fn plan_generation(args: &GenerateImageArgs, input_image: Option<&str>) -> Resul
             Some(m) => non_empty_name("upscale_model", m.clone())?,
             None => DEFAULT_UPSCALE_MODEL.to_string(),
         };
+        let unused = unused_args(args, Some(template.kind), None);
+        warnings.extend(unused_by_template(template.name, &unused));
         return Ok(Plan {
             workflow: workflows::upscale(image, &model, &filename_prefix),
             template: template.name.to_string(),
@@ -656,6 +726,9 @@ fn plan_generation(args: &GenerateImageArgs, input_image: Option<&str>) -> Resul
                 .and_then(ModelFamily::guess_from_checkpoint)
         })
         .unwrap_or(ModelFamily::Flux);
+
+    let unused = unused_args(args, Some(template.kind), Some(family));
+    warnings.extend(unused_by_template(template.name, &unused));
 
     let mut p = SamplingParams::defaults(family, &args.prompt);
     p.negative_prompt = args.negative_prompt.clone().unwrap_or_default();
@@ -857,10 +930,12 @@ impl Tool for GenerateImageTool {
             plan_generation(&args, input_image.as_deref())?
         };
 
-        let prompt_id = match state.client.queue_prompt(&plan.workflow).await {
-            Ok(id) => id,
+        let (prompt_id, partial) = match state.client.queue_prompt(&plan.workflow).await {
+            Ok(queued) => queued,
             Err(e) => return client_failure(e),
         };
+        let mut warnings = plan.warnings;
+        warnings.extend(partial);
         record_job(
             state,
             &prompt_id,
@@ -891,7 +966,7 @@ impl Tool for GenerateImageTool {
             timeout,
             args.include_images,
             body,
-            plan.warnings,
+            warnings,
         )
         .await
     }
@@ -943,8 +1018,8 @@ impl Tool for ExecuteWorkflowTool {
         validate_workflow(&args.workflow).map_err(invalid)?;
         let timeout = resolve_timeout(args.timeout, state.config.generation_timeout_secs)?;
 
-        let prompt_id = match state.client.queue_prompt(&args.workflow).await {
-            Ok(id) => id,
+        let (prompt_id, partial) = match state.client.queue_prompt(&args.workflow).await {
+            Ok(queued) => queued,
             Err(e) => return client_failure(e),
         };
         record_job(
@@ -971,7 +1046,7 @@ impl Tool for ExecuteWorkflowTool {
             timeout,
             args.include_images,
             body,
-            Vec::new(),
+            partial.into_iter().collect(),
         )
         .await
     }
@@ -1082,41 +1157,25 @@ impl Tool for CancelJobTool {
         let args: CancelJobArgs = parse_args(args)?;
         let prompt_id = pick_prompt_id(args.job_id, args.prompt_id)?;
 
-        let job = match state.client.job_state(&prompt_id).await {
-            Ok(job) => job,
-            Err(e) => return client_failure(e),
-        };
-        let action = match job.status {
-            JobStatus::Queued => state
-                .client
-                .delete_from_queue(&prompt_id)
-                .await
-                .map(|_| "removed_from_queue"),
-            JobStatus::Running => state
-                .client
-                .interrupt(&prompt_id)
-                .await
-                .map(|_| "interrupted"),
-            JobStatus::Unknown => {
-                return failure(format!(
-                    "prompt {prompt_id:?} is not in ComfyUI's queue or history"
-                ));
-            },
-            _ => {
-                return success(json!({
-                    "job_id": prompt_id,
-                    "cancelled": false,
-                    "status": job.status,
-                    "message": "job already finished; nothing to cancel"
-                }));
-            },
-        };
-        match action {
-            Ok(action) => success(json!({
+        match state.client.cancel(&prompt_id).await {
+            Ok((Some(action), _)) => success(json!({
                 "job_id": prompt_id,
                 "cancelled": true,
                 "action": action,
-                "previous_status": job.status
+                "previous_status": if action == "interrupted" {
+                    JobStatus::Running
+                } else {
+                    JobStatus::Queued
+                }
+            })),
+            Ok((None, JobStatus::Unknown)) => failure(format!(
+                "prompt {prompt_id:?} is not in ComfyUI's queue or history"
+            )),
+            Ok((None, status)) => success(json!({
+                "job_id": prompt_id,
+                "cancelled": false,
+                "status": status,
+                "message": "job already finished; nothing to cancel"
             })),
             Err(e) => client_failure(e),
         }
@@ -1722,6 +1781,44 @@ mod tests {
 
     fn gen_args(v: Value) -> GenerateImageArgs {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn arguments_without_effect_are_reported() {
+        let warnings = |args: Value, image: Option<&str>| {
+            plan_generation(&gen_args(args), image)
+                .unwrap()
+                .warnings
+                .join("\n")
+        };
+        assert_eq!(
+            warnings(
+                json!({"prompt": "x", "seed": 1, "guidance": 3.0, "lora_name": "a.safetensors", "lora_strength": 0.5}),
+                None
+            ),
+            ""
+        );
+        assert_eq!(
+            warnings(
+                json!({"prompt": "x", "workflow": "sdxl", "guidance": 3.0, "denoise": 0.5}),
+                None
+            ),
+            "not used by template \"sdxl_default\": guidance, denoise"
+        );
+        assert_eq!(
+            warnings(
+                json!({"prompt": "x", "workflow": "upscale", "seed": 1, "upscale_model": "a.pth"}),
+                Some("a.png")
+            ),
+            "not used by template \"upscale\": seed"
+        );
+        let custom = json!({"1": {"class_type": "CLIPTextEncode", "inputs": {"text": ""}}});
+        let w = warnings(
+            json!({"prompt": "x", "workflow": custom, "negative_prompt": "y", "denoise": 0.5, "loras": []}),
+            None,
+        );
+        assert!(w.contains("ignored unknown arguments: loras"), "{w}");
+        assert!(w.ends_with("(edit the workflow instead): denoise"), "{w}");
     }
 
     #[test]

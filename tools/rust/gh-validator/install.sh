@@ -1,22 +1,26 @@
 #!/bin/bash
 # gh-validator installer
 #
-# This script downloads and installs the gh-validator binary for your platform.
-# It will be installed to ~/.local/bin/gh and shadow the real gh binary.
+# Installs gh-validator to ~/.local/bin/gh, where it shadows the real gh.
+# From a checkout it builds from source; otherwise it downloads a release.
 #
 # Usage:
+#   ./install.sh
+#
 #   curl -sSL https://raw.githubusercontent.com/AndrewAltimit/template-repo/main/tools/rust/gh-validator/install.sh | bash
 #
-# Or with a specific version:
-#   curl -sSL .../install.sh | bash -s -- v1.0.0
+# Or from a specific release tag of the repository:
+#   curl -sSL .../install.sh | bash -s -- v1.26.0
+#
+# For a fork, set GH_VALIDATOR_REPO=your-user/template-repo
 
 set -e
 
 # Configuration
-# Note: For forks, change this to your fork's repo or use: REPO="your-user/template-repo" ./install.sh
 REPO="${GH_VALIDATOR_REPO:-AndrewAltimit/template-repo}"
 BINARY_NAME="gh"
 INSTALL_DIR="${HOME}/.local/bin"
+BUILD_HINT="To build instead: clone the repository, install Rust, and run tools/rust/gh-validator/install.sh"
 
 # Colors for output
 RED='\033[0;31m'
@@ -32,8 +36,9 @@ warn() {
     echo -e "${YELLOW}[WARN]${NC} $1"
 }
 
+# To stderr: stdout is captured where this runs inside $(...)
 error() {
-    echo -e "${RED}[ERROR]${NC} $1"
+    echo -e "${RED}[ERROR]${NC} $1" >&2
     exit 1
 }
 
@@ -68,110 +73,83 @@ detect_platform() {
     esac
 }
 
-# Get the latest release version
-get_latest_version() {
-    curl -sL "https://api.github.com/repos/${REPO}/releases" | \
-        grep -o '"tag_name": "gh-validator-v[^"]*"' | \
-        head -1 | \
-        sed 's/"tag_name": "gh-validator-//' | \
-        tr -d '"'
+# Print the crate directory if this script runs from a gh-validator checkout.
+# Piped through bash, BASH_SOURCE is empty and "." is an arbitrary directory,
+# so the crate name is checked too.
+find_checkout() {
+    local dir
+    dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if grep -qs '^name = "gh-validator"' "$dir/Cargo.toml"; then
+        echo "$dir"
+    fi
 }
 
-# Build from source
-build_from_source() {
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Whether $1 is a working gh-validator binary (and not, say, an error page)
+is_gh_validator() {
+    "$1" --wrapper-integrity 2>/dev/null | grep -q '^wrapper=gh-validator$'
+}
 
-    if [ ! -f "$script_dir/Cargo.toml" ]; then
-        return 1
-    fi
-
-    info "Building from source..."
-    cd "$script_dir"
-
-    if ! command -v cargo &> /dev/null; then
-        warn "Cargo not found. Please install Rust first."
-        return 1
-    fi
-
-    cargo build --release
-    if [ -f "$script_dir/target/release/gh" ]; then
-        return 0
-    fi
-    return 1
+# Copy the binary $1 to $2
+install_binary() {
+    rm -f "$2"
+    cp "$1" "$2"
+    chmod +x "$2"
+    info "Installed to: $2"
+    finalize_install "$2"
 }
 
 # Main installation function
 main() {
     local version="${1:-}"
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local local_binary="$script_dir/target/release/gh"
-
-    # Create install directory
-    mkdir -p "$INSTALL_DIR"
     local install_path="${INSTALL_DIR}/${BINARY_NAME}"
+    mkdir -p "$INSTALL_DIR"
 
-    # Strategy 1: Build from a source checkout when cargo is available (so a
-    # stale target/release binary from an older checkout is never installed),
-    # otherwise use an existing local binary.
-    if [ -f "$script_dir/Cargo.toml" ] && command -v cargo &> /dev/null; then
-        build_from_source || error "Build from source failed"
-    fi
-    if [ -f "$local_binary" ]; then
-        info "Using local binary: $local_binary"
-        rm -f "$install_path"
-        cp "$local_binary" "$install_path"
-        chmod +x "$install_path"
-        info "Installed to: $install_path"
-        finalize_install "$install_path"
-        return 0
+    # From a checkout: build, so a stale target/release binary is never
+    # installed; without cargo, use an existing binary.
+    local checkout
+    checkout="$(find_checkout)"
+    if [ -n "$checkout" ]; then
+        local local_binary="$checkout/target/release/gh"
+        if command -v cargo &> /dev/null; then
+            info "Building from source..."
+            # --target-dir: a CARGO_TARGET_DIR in the environment must not
+            # leave an old binary at the path we install from.
+            (cd "$checkout" && cargo build --release --target-dir "$checkout/target") \
+                || error "Build from source failed"
+        elif [ -f "$local_binary" ]; then
+            warn "cargo not found; installing existing binary: $local_binary"
+        fi
+        if [ -f "$local_binary" ]; then
+            install_binary "$local_binary" "$install_path"
+            return 0
+        fi
     fi
 
-    # Strategy 2: Try to download from releases
+    # Otherwise download a release
     info "Detecting platform..."
     local asset_name
     asset_name=$(detect_platform)
     info "Platform: $asset_name"
 
-    if [ -z "$version" ]; then
-        info "Fetching latest version..."
-        version=$(get_latest_version)
-    fi
-
+    # The binaries are assets of the repository's own releases.
+    local download_url="https://github.com/${REPO}/releases/latest/download/${asset_name}"
     if [ -n "$version" ]; then
-        info "Version: $version"
-
-        local download_url="https://github.com/${REPO}/releases/download/gh-validator-${version}/${asset_name}"
-        local temp_file
-        temp_file=$(mktemp)
-
-        info "Downloading from: $download_url"
-        if curl -sL -o "$temp_file" "$download_url" && [ -s "$temp_file" ]; then
-            rm -f "$install_path"
-            mv "$temp_file" "$install_path"
-            chmod +x "$install_path"
-            info "Installed to: $install_path"
-            finalize_install "$install_path"
-            return 0
-        fi
+        download_url="https://github.com/${REPO}/releases/download/${version}/${asset_name}"
+    fi
+    local temp_file
+    temp_file=$(mktemp)
+    info "Downloading from: $download_url"
+    if ! curl -fsSL -o "$temp_file" "$download_url"; then
         rm -f "$temp_file"
-        warn "Download failed, falling back to building from source..."
-    else
-        warn "No release found, falling back to building from source..."
+        error "Download failed: $download_url. $BUILD_HINT"
     fi
-
-    # Strategy 3: Build from source
-    if build_from_source; then
-        rm -f "$install_path"
-        cp "$local_binary" "$install_path"
-        chmod +x "$install_path"
-        info "Installed to: $install_path"
-        finalize_install "$install_path"
-        return 0
+    chmod +x "$temp_file"
+    if ! is_gh_validator "$temp_file"; then
+        rm -f "$temp_file"
+        error "The downloaded file is not a gh-validator binary for this platform. $BUILD_HINT"
     fi
-
-    error "Installation failed: no release available and could not build from source"
+    install_binary "$temp_file" "$install_path"
+    rm -f "$temp_file"
 }
 
 finalize_install() {

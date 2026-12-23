@@ -13,13 +13,35 @@ use crate::tool::ToolAnnotations;
 /// The JSON-RPC version string every message must carry.
 pub const JSONRPC_VERSION: &str = "2.0";
 
-/// The newest MCP protocol revision this library implements.
+/// The newest handshake-based MCP protocol revision this library implements.
 ///
 /// Returned from `initialize` when the client asks for a revision this server
 /// does not know (per the spec, the client then decides whether to proceed).
+/// The current revision, [`STATELESS_PROTOCOL_VERSION`], has no `initialize`
+/// and is therefore never negotiated here.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 
-/// Every MCP protocol revision this library can speak, newest first.
+/// The MCP protocol revision served without a handshake: each request declares
+/// it in `params._meta` instead (`server/discover` advertises it).
+pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// JSON-RPC error code: HTTP headers do not match the request body.
+pub const HEADER_MISMATCH: i32 = -32020;
+
+/// JSON-RPC error code: the request declares a protocol version this server
+/// does not implement. `data.supported` lists the ones it does.
+pub const UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022;
+
+/// Every revision this library can speak, newest first:
+/// [`STATELESS_PROTOCOL_VERSION`] and [`SUPPORTED_PROTOCOL_VERSIONS`].
+pub fn all_protocol_versions() -> Vec<&'static str> {
+    std::iter::once(STATELESS_PROTOCOL_VERSION)
+        .chain(SUPPORTED_PROTOCOL_VERSIONS.iter().copied())
+        .collect()
+}
+
+/// Every handshake-based MCP protocol revision this library can speak, newest
+/// first.
 ///
 /// For a tools-only server the revisions differ only in optional, additive
 /// features, so the server can honour any of them: when a client requests one
@@ -159,7 +181,7 @@ impl JsonRpcResponse {
 }
 
 /// JSON-RPC 2.0 error object
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JsonRpcError {
     /// Error code
     pub code: i32,

@@ -34,5 +34,9 @@ trap 'kill $COMFYUI_PID $MCP_PID; exit' SIGTERM SIGINT
 echo "ComfyUI Web UI: http://0.0.0.0:8188"
 echo "ComfyUI MCP Server: http://0.0.0.0:8013"
 
-# Wait for processes
-wait $COMFYUI_PID $MCP_PID
+# Stop the container when either process ends, so that Docker restarts both
+status=0
+wait -n $COMFYUI_PID $MCP_PID || status=$?
+echo "ERROR: ComfyUI or its MCP server exited (status $status)" >&2
+kill $COMFYUI_PID $MCP_PID 2>/dev/null || true
+exit 1

@@ -43,7 +43,7 @@ struct Args {
     config_url: String,
 
     /// Cache directory for the config and the embedding model
-    /// [default: <platform cache dir>/mcp_reaction_search]
+    /// [default: `mcp_reaction_search` in the platform cache directory]
     #[arg(long, env = "REACTION_SEARCH_CACHE_DIR")]
     cache_dir: Option<PathBuf>,
 

@@ -27,8 +27,11 @@ opencode run --standalone -m openrouter/particle-ai/particle-1 < prompt.md
 ### Crush
 
 ```bash
-crush run -q "prompt"
+crush run -q --model openrouter/particle-ai/particle-1 \
+  --small-model openrouter/particle-ai/particle-1 < prompt.md
 ```
+
+Pass both model flags: Crush silently replaces a configured model it does not know, and a choice saved in its TUI overrides the config.
 
 ## Security Considerations
 

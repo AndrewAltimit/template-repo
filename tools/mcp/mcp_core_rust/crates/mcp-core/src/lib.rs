@@ -61,7 +61,7 @@
 //! | [`context`] | Progress notifications and request metadata inside `execute` |
 //! | [`server`] | [`MCPServer`] builder, CLI args, logging, graceful shutdown |
 //! | [`http`] | Shared `reqwest` client construction with sane timeouts |
-//! | [`transport`] | STDIO / HTTP / REST transports and the protocol handler |
+//! | [`transport`] | STDIO / HTTP / REST transports, the protocol handler, HTTP access control |
 //! | [`jsonrpc`] | JSON-RPC and MCP wire types, protocol-version negotiation |
 //!
 //! # HTTP Endpoints
@@ -123,6 +123,7 @@ pub mod jsonrpc;
 pub mod schema;
 pub mod server;
 pub mod session;
+mod stateless;
 pub mod tool;
 pub mod transport;
 

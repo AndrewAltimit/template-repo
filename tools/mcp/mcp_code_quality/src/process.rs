@@ -5,10 +5,10 @@
 //! - **No shell**: the program and each argument are passed as separate argv
 //!   entries (`tokio::process::Command`), so user strings are never parsed by
 //!   a shell.
-//! - **Hard timeout that actually kills**: on timeout the child (and, on Unix,
-//!   its whole process group, since pytest/cargo spawn grandchildren) is sent
-//!   SIGKILL. The previous implementation only dropped the future, leaving the
-//!   tool running in the background.
+//! - **No leftovers**: on timeout, on cancellation (the future is dropped) and
+//!   after a normal exit, whatever is still running in the child's process group
+//!   (pytest/cargo spawn grandchildren) is sent SIGKILL. On non-Unix platforms
+//!   only the direct child is killed.
 //! - **Bounded memory**: stdout/stderr are streamed into [`CappedBuffer`]s that
 //!   keep the head and tail of the output and count what was dropped, instead
 //!   of buffering an unbounded amount of test output.
@@ -20,10 +20,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tracing::debug;
+
+/// How long to wait for the output pipes to close once the child has exited.
+const DRAIN_GRACE: Duration = Duration::from_secs(5);
 
 /// A fully specified command: program, argv, working directory, extra env.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,16 +214,34 @@ impl CappedBuffer {
     }
 }
 
-async fn read_capped<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> CappedBuffer {
+/// Shorten `text` to roughly `cap` bytes, keeping its head and tail. Returns
+/// the text and whether anything was dropped.
+pub fn cap_text(text: &str, cap: usize) -> (String, bool) {
     let mut buf = CappedBuffer::new(cap);
+    buf.push(text.as_bytes());
+    buf.finish()
+}
+
+/// Buffer shared with a reader task, so output read so far survives aborting it.
+type SharedBuffer = Arc<Mutex<CappedBuffer>>;
+
+async fn read_capped<R: AsyncRead + Unpin>(reader: Option<R>, buf: SharedBuffer) {
+    let Some(mut reader) = reader else { return };
     let mut chunk = vec![0u8; 16 * 1024];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
-            Ok(n) => buf.push(&chunk[..n]),
+            Ok(n) => buf
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(&chunk[..n]),
         }
     }
-    buf
+}
+
+fn take_buffer(buf: &SharedBuffer) -> (String, bool) {
+    let mut guard = buf.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::replace(&mut *guard, CappedBuffer::new(0)).finish()
 }
 
 /// Environment applied to every child so output is plain text.
@@ -236,18 +258,48 @@ fn base_env() -> HashMap<&'static str, &'static str> {
     ])
 }
 
-/// Kill the child and, on Unix, every process in its process group.
-fn kill_tree(child: &mut tokio::process::Child) {
+/// Kills the child's process group when dropped, which covers every way out of
+/// [`run`]: normal exit, timeout, and cancellation of the future. The id is
+/// captured at spawn because `Child::id()` is `None` once the child is reaped,
+/// while its descendants may still be alive in the group.
+struct ProcessGroup {
     #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        // SAFETY: killpg only sends a signal; the child was spawned as the
-        // leader of its own process group (process_group(0)), so this cannot
-        // target the server's own group.
-        unsafe {
-            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+    id: Option<libc::pid_t>,
+}
+
+impl ProcessGroup {
+    #[cfg(unix)]
+    fn of(child: &tokio::process::Child) -> Self {
+        Self {
+            id: child
+                .id()
+                .and_then(|p| libc::pid_t::try_from(p).ok())
+                .filter(|p| *p > 0),
         }
     }
-    let _ = child.start_kill();
+
+    #[cfg(not(unix))]
+    fn of(_child: &tokio::process::Child) -> Self {
+        Self {}
+    }
+
+    fn kill(&self) {
+        #[cfg(unix)]
+        if let Some(id) = self.id {
+            // SAFETY: killpg only sends a signal; the child was spawned as the
+            // leader of its own process group (process_group(0)), so this
+            // cannot target the server's own group.
+            unsafe {
+                libc::killpg(id, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.kill();
+    }
 }
 
 /// Run `spec` with a hard `timeout`, capturing at most `max_output` bytes per
@@ -286,34 +338,21 @@ pub async fn run(
         }
     })?;
 
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let mut out_task = tokio::spawn(async move {
-        match stdout {
-            Some(s) => read_capped(s, max_output).await,
-            None => CappedBuffer::new(max_output),
-        }
-    });
-    let mut err_task = tokio::spawn(async move {
-        match stderr {
-            Some(s) => read_capped(s, max_output).await,
-            None => CappedBuffer::new(max_output),
-        }
-    });
+    let group = ProcessGroup::of(&child);
+
+    let out_buf: SharedBuffer = Arc::new(Mutex::new(CappedBuffer::new(max_output)));
+    let err_buf: SharedBuffer = Arc::new(Mutex::new(CappedBuffer::new(max_output)));
+    let mut readers = tokio::task::JoinSet::new();
+    readers.spawn(read_capped(child.stdout.take(), out_buf.clone()));
+    readers.spawn(read_capped(child.stderr.take(), err_buf.clone()));
 
     let status = match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) => status,
-        Ok(Err(e)) => {
-            kill_tree(&mut child);
-            out_task.abort();
-            err_task.abort();
-            return Err(ProcessError::Io(e.to_string()));
-        },
+        Ok(Err(e)) => return Err(ProcessError::Io(e.to_string())),
         Err(_) => {
-            kill_tree(&mut child);
+            group.kill();
+            let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-            out_task.abort();
-            err_task.abort();
             return Err(ProcessError::Timeout {
                 program: spec.program.clone(),
                 secs: timeout.as_secs(),
@@ -322,32 +361,17 @@ pub async fn run(
     };
 
     // A grandchild that inherited the pipes can keep them open after the
-    // direct child exits; give the readers a short grace period, then kill
-    // the group and give up on the remaining output.
-    let grace = Duration::from_secs(5);
-    let mut late = false;
-    let out = match tokio::time::timeout(grace, &mut out_task).await {
-        Ok(Ok(b)) => Some(b),
-        _ => {
-            late = true;
-            None
-        },
-    };
-    let err = match tokio::time::timeout(grace, &mut err_task).await {
-        Ok(Ok(b)) => Some(b),
-        _ => {
-            late = true;
-            None
-        },
-    };
+    // direct child exits; give the readers a short grace period, then kill the
+    // group and keep whatever was read.
+    let drain = async { while readers.join_next().await.is_some() {} };
+    let late = tokio::time::timeout(DRAIN_GRACE, drain).await.is_err();
     if late {
-        kill_tree(&mut child);
-        out_task.abort();
-        err_task.abort();
+        group.kill();
+        readers.shutdown().await;
     }
 
-    let (stdout, t1) = out.map(CappedBuffer::finish).unwrap_or_default();
-    let (stderr, t2) = err.map(CappedBuffer::finish).unwrap_or_default();
+    let (stdout, t1) = take_buffer(&out_buf);
+    let (stderr, t2) = take_buffer(&err_buf);
 
     Ok(ProcessOutput {
         code: status.code().unwrap_or(-1),
@@ -510,6 +534,62 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ProcessError::Timeout { .. }), "{err}");
         assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Is the process whose pid was written to `file` still running? Zombies
+    /// (killed but not yet reaped by init) count as dead.
+    #[cfg(target_os = "linux")]
+    async fn pid_dies(file: &std::path::Path) -> bool {
+        let pid = std::fs::read_to_string(file).unwrap().trim().to_string();
+        assert!(!pid.is_empty());
+        for _ in 0..50 {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(_) => return true,
+                Ok(stat) if stat.contains(") Z ") => return true,
+                Ok(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pid_file(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("mcp-cq-{name}-{}.pid", std::process::id()))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelling_kills_grandchildren() {
+        let file = pid_file("cancel");
+        let spec = CommandSpec::new("sh")
+            .arg("-c")
+            .arg(format!("sleep 60 & echo $! > {}; wait", file.display()));
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(500),
+            run(&spec, Duration::from_secs(60), 1024),
+        )
+        .await;
+        assert!(cancelled.is_err());
+        assert!(pid_dies(&file).await, "grandchild survived cancellation");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// A background process holding the pipes must neither lose the output
+    /// already printed nor outlive the call.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn lingering_grandchild_keeps_output_and_is_killed() {
+        let file = pid_file("linger");
+        let spec = CommandSpec::new("sh").arg("-c").arg(format!(
+            "echo before; sleep 60 & echo $! > {}; exit 3",
+            file.display()
+        ));
+        let out = run(&spec, Duration::from_secs(60), 1024).await.unwrap();
+        assert_eq!(out.code, 3);
+        assert_eq!(out.stdout.trim(), "before");
+        assert!(out.truncated);
+        assert!(pid_dies(&file).await, "grandchild survived");
+        let _ = std::fs::remove_file(&file);
     }
 
     #[cfg(unix)]

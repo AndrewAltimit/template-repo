@@ -34,7 +34,7 @@ sprite_tool! {
         }),
         execute: |ctx, a: UndoArgs| {
             let is_redo = a.redo.unwrap_or(false);
-            let steps = a.steps.unwrap_or(1).clamp(1, engine::MAX_UNDO as u32);
+            let steps = args::in_range("steps", a.steps.unwrap_or(1), 1..=engine::MAX_UNDO as u32)?;
             let mut store = ctx.store.write().await;
             let p = get_mut(&mut store, &a.name)?;
             let mut labels = Vec::new();

@@ -60,7 +60,7 @@ curl http://localhost:8021/health
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CODEX_ENABLED` | `true` | Enable/disable integration |
+| `CODEX_ENABLED` | `false` | Off by default because this integration is not allowed in the lab |
 | `CODEX_AUTO_CONSULT` | `true` | Enable auto-consultation |
 | `CODEX_AUTH_PATH` | `~/.codex/auth.json` | Path to auth file |
 | `CODEX_TIMEOUT` | `300` | Timeout in seconds |

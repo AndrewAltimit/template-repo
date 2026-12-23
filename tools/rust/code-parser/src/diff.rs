@@ -270,7 +270,7 @@ fn parse_hunk(lines: &[&str], start: usize, patch: &mut FilePatch) -> (Hunk, usi
     } else {
         (None, None)
     };
-    let counted = old_count.zip(new_count);
+    let mut counted = old_count.zip(new_count);
 
     let mut hunk = Hunk {
         old_start,
@@ -290,10 +290,15 @@ fn parse_hunk(lines: &[&str], start: usize, patch: &mut FilePatch) -> (Hunk, usi
             && old_seen >= oc
             && new_seen >= nc
         {
-            // Counts satisfied; only a trailing "\ No newline" marker may follow.
+            // Counts satisfied; normally only a "\ No newline" marker may follow.
             if line.starts_with('\\') {
                 mark_no_newline(&hunk, patch);
                 i += 1;
+            } else if continues_hunk(lines, i) {
+                // The header undercounted. Dropping the rest would apply half
+                // of the change and report success, so go by content instead.
+                counted = None;
+                continue;
             }
             break;
         }
@@ -344,6 +349,18 @@ fn parse_hunk(lines: &[&str], start: usize, patch: &mut FilePatch) -> (Hunk, usi
         }
     }
     (hunk, i)
+}
+
+/// Whether `lines[i]`, directly after a hunk whose counts are satisfied, is
+/// still hunk body: a prefixed line that is neither the next file's header nor
+/// the `-- ` signature separator written by `git format-patch`.
+fn continues_hunk(lines: &[&str], i: usize) -> bool {
+    let line = lines[i];
+    let next_file = line.starts_with("--- ")
+        && lines
+            .get(i + 1)
+            .is_some_and(|next| next.starts_with("+++ "));
+    line.starts_with([' ', '+', '-']) && line != "-- " && line != "--" && !next_file
 }
 
 fn mark_no_newline(hunk: &Hunk, patch: &mut FilePatch) {
@@ -437,6 +454,16 @@ mod tests {
             p.apply("-- old comment\nSELECT 1;\n").unwrap(),
             "SELECT 1;\n"
         );
+    }
+
+    #[test]
+    fn undercounted_header_does_not_drop_lines() {
+        let d = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n+d\n e\n\
+                 --- a/y\n+++ b/y\n@@ -1 +1 @@\n-q\n+r\n-- \n2.50.0\n";
+        let p = parse(d).unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].apply("a\nb\ne\n").unwrap(), "a\nc\nd\ne\n");
+        assert_eq!(p[1].apply("q\n").unwrap(), "r\n");
     }
 
     #[test]

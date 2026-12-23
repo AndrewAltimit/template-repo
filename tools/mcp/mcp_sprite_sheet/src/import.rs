@@ -35,7 +35,19 @@ pub fn load_image(path: &Path) -> Result<RgbaImage, String> {
     let img = reader
         .decode()
         .map_err(|e| format!("Failed to decode image '{}': {e}", path.display()))?;
-    Ok(img.to_rgba8())
+    // The decoder limit covers the source color type; a grayscale image grows
+    // fourfold when expanded to RGBA.
+    let rgba_bytes = u64::from(img.width()) * u64::from(img.height()) * 4;
+    if rgba_bytes > MAX_SOURCE_ALLOC {
+        return Err(format!(
+            "Image '{}' is {}x{}, too large to import (max {} pixels)",
+            path.display(),
+            img.width(),
+            img.height(),
+            MAX_SOURCE_ALLOC / 4
+        ));
+    }
+    Ok(img.into_rgba8())
 }
 
 /// Make every pixel within `tolerance` (per channel) of `bg` fully transparent.
@@ -86,13 +98,19 @@ fn color_distance_rgb(a: [u8; 4], b: [u8; 4]) -> u32 {
         .sum()
 }
 
-/// Nearest non-transparent palette color (RGB distance).
+/// Nearest non-transparent palette color (RGB distance; the closest alpha
+/// breaks ties, so extracted colors that differ only in alpha stay distinct).
 pub fn nearest_palette_index(rgba: [u8; 4], palette: &Palette) -> Option<u8> {
     palette
         .colors
         .iter()
         .filter(|c| c.rgba[3] > 0)
-        .min_by_key(|c| color_distance_rgb(rgba, c.rgba))
+        .min_by_key(|c| {
+            (
+                color_distance_rgb(rgba, c.rgba),
+                rgba[3].abs_diff(c.rgba[3]),
+            )
+        })
         .map(|c| c.index)
 }
 
@@ -257,6 +275,16 @@ mod tests {
         let px = map_to_palette(&img, &pal, 128);
         assert_eq!(px.len(), 3);
         assert_eq!(px.get(&(0, 0)), Some(&7)); // white
+    }
+
+    #[test]
+    fn extracted_colors_keep_their_alpha() {
+        let mut img = RgbaImage::from_pixel(4, 1, Rgba([10, 20, 30, 255]));
+        img.put_pixel(3, 0, Rgba([10, 20, 30, 160]));
+        let pal = extract_palette(&img, 8, 128);
+        let px = map_to_palette(&img, &pal, 128);
+        assert_eq!(pal.get_color(px[&(3, 0)]), Some([10, 20, 30, 160]));
+        assert_eq!(pal.get_color(px[&(0, 0)]), Some([10, 20, 30, 255]));
     }
 
     #[test]

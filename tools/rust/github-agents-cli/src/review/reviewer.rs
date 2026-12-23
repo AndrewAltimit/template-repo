@@ -7,7 +7,11 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
+use regex::Regex;
+
+use super::agents::openrouter::TRUNCATION_NOTICE_PREFIX;
 use super::agents::{self, ReviewAgent};
 use super::condenser::condense_if_needed;
 use super::config::{FullConfig, PRReviewConfig, ReviewProfile};
@@ -16,7 +20,7 @@ use super::diff::{
     get_files_changed_since_commit, get_pr_diff, mark_new_changes_in_diff,
 };
 use super::editor::edit_review;
-use super::prompt::{build_review_prompt, count_words};
+use super::prompt::{MAX_DIFF_CHARS, build_review_prompt, count_words};
 use super::reactions::{fetch_reaction_config, fix_reaction_urls};
 use super::sanitize::{is_sanitizable_failure, strip_emojis};
 use super::verification::verify_claims;
@@ -24,11 +28,26 @@ use crate::error::{Error, Result};
 use crate::security::commit::is_valid_sha;
 use crate::security::trigger::is_bot_login;
 use crate::security::{AGENT_COMMENT_MARKER, neutralize_triggers};
-use crate::utils::parse_paginated_array;
 use crate::utils::text::capitalize;
+use crate::utils::{parse_paginated_array, run_gh_command, run_gh_command_with_stderr};
 
 /// State file directory for tracking reviewed commits
 const STATE_DIR: &str = ".github/.pr-review-state";
+
+/// Start of the hidden marker naming the profile a review was made with.
+/// Several profiles can share an agent; each resumes only from its own.
+const PROFILE_MARKER_PREFIX: &str = "<!-- github-agents:review-profile:";
+
+/// Hidden marker on a review that did not cover everything. Later reviews
+/// do not resume from it, or the unseen part would never be reviewed.
+const PARTIAL_MARKER: &str = "<!-- github-agents:partial-review -->";
+
+/// Severity tags that a condensing or editing pass must not lose.
+const SEVERITY_TAGS: &[&str] = &["[CRITICAL]", "[BUG]", "[WARNING]", "[STILL UNRESOLVED]"];
+
+/// A Markdown image at the start of a line (the closing reaction).
+static REACTION_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^!\[[^\]]*\]\(").expect("valid reaction regex"));
 
 /// Incremental review state
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -101,14 +120,17 @@ impl PRReviewer {
         })
     }
 
-    /// Run the full review workflow for a PR
-    pub async fn review_pr(&self, pr_number: u64, force_full: bool) -> Result<String> {
+    /// Run the full review workflow for a PR. Returns the review text and
+    /// the full comment, which is posted unless this is a dry run.
+    pub async fn review_pr(&self, pr_number: u64, force_full: bool) -> Result<(String, String)> {
         tracing::info!("Starting review for PR #{}", pr_number);
 
-        let metadata = PRMetadata::from_gh_cli(pr_number)?;
-        tracing::info!("PR: {} by {}", metadata.title, metadata.author);
+        let metadata = PRMetadata::from_gh_cli(pr_number).await?;
+        // Not the title: workflows search this log for outage and rate-limit
+        // words, and the PR author chooses the title
+        tracing::info!("PR by {}", metadata.author);
 
-        let inputs = self.gather_inputs(pr_number, &metadata, force_full)?;
+        let inputs = self.gather_inputs(pr_number, &metadata, force_full).await?;
         let prompt = self.build_prompt(&metadata, &inputs);
         tracing::debug!("Prompt length: {} chars", prompt.len());
 
@@ -116,31 +138,36 @@ impl PRReviewer {
             self.generate_review(&prompt, &inputs.changed_files).await?;
 
         let commit_sha = get_current_commit_sha().unwrap_or_default();
-        let comment = self.format_github_comment(
-            &review,
-            &commit_sha,
-            inputs.is_incremental,
-            filtered_claims,
-        );
+        let mut body = inject_filtered_note(&review, filtered_claims);
+        let diff_cut = inputs.diff.len() > MAX_DIFF_CHARS;
+        let partial = diff_cut || review.starts_with(TRUNCATION_NOTICE_PREFIX);
+        if diff_cut {
+            body = format!(
+                "> **Partial review:** only the first {} KB of the diff were reviewed.\n\n{}",
+                MAX_DIFF_CHARS / 1000,
+                body
+            );
+        }
+        if partial {
+            body = format!("{PARTIAL_MARKER}\n{body}");
+        }
+        let mut comment = self.format_github_comment(&body, &commit_sha, inputs.is_incremental);
 
         if self.dry_run {
             tracing::info!("Dry run - not posting review");
-            println!("\n--- REVIEW PREVIEW ---\n");
-            println!("{}", comment);
-            println!("\n--- END PREVIEW ---\n");
         } else {
-            self.post_review(pr_number, &comment)?;
+            comment = self.post_review(pr_number, &comment).await?;
             tracing::info!("Review posted to PR #{}", pr_number);
-            if let Err(e) = self.save_review_state(pr_number, &commit_sha) {
+            if !partial && let Err(e) = self.save_review_state(pr_number, &commit_sha) {
                 tracing::warn!("Failed to save review state: {}", e);
             }
         }
 
-        Ok(review)
+        Ok((review, comment))
     }
 
     /// Collect diff, stats, comment context and incremental state.
-    fn gather_inputs(
+    async fn gather_inputs(
         &self,
         pr_number: u64,
         metadata: &PRMetadata,
@@ -149,24 +176,38 @@ impl PRReviewer {
         let last_commit = if force_full || !self.config.incremental_enabled {
             None
         } else {
-            self.find_incremental_base(pr_number)
+            self.find_incremental_base(pr_number).await
         };
-        let is_incremental = last_commit.is_some();
-        match &last_commit {
-            Some(c) => tracing::info!("Incremental review from commit: {}", c),
-            None => tracing::info!("Full review (no previous state or force_full)"),
+        // Without the list of new files an incremental prompt would tell the
+        // model that nothing needs a full look, so fall back to a full review
+        let new_files =
+            last_commit.and_then(|commit| match get_files_changed_since_commit(&commit) {
+                Ok(files) => {
+                    tracing::info!("Incremental review from commit: {}", commit);
+                    Some(files.into_iter().collect::<HashSet<String>>())
+                },
+                Err(e) => {
+                    tracing::warn!("Cannot compare with {}: {}", commit, e);
+                    None
+                },
+            });
+        let is_incremental = new_files.is_some();
+        if !is_incremental {
+            tracing::info!("Full review (no usable previous state or force_full)");
         }
 
         let full_diff = get_pr_diff(&metadata.base_branch)?;
+        if full_diff.trim().is_empty() {
+            return Err(Error::Config(format!(
+                "No changes between origin/{} and HEAD: nothing to review. \
+                 Run this from a checkout of the PR head.",
+                metadata.base_branch
+            )));
+        }
         let changed_files = get_changed_files(&metadata.base_branch)?;
 
-        let diff = match &last_commit {
-            Some(commit) => {
-                let new: HashSet<String> = get_files_changed_since_commit(commit)?
-                    .into_iter()
-                    .collect();
-                mark_new_changes_in_diff(&full_diff, &new)
-            },
+        let diff = match &new_files {
+            Some(new) => mark_new_changes_in_diff(&full_diff, new),
             None => full_diff,
         };
 
@@ -179,13 +220,13 @@ impl PRReviewer {
         );
 
         let comment_context = if self.config.include_comment_context {
-            fetch_bucketed_comments(pr_number)
+            fetch_bucketed_comments(pr_number).await
         } else {
             String::new()
         };
 
         let previous_issues = if is_incremental {
-            get_previous_issues(pr_number)
+            get_previous_issues(pr_number).await
         } else {
             None
         };
@@ -246,6 +287,12 @@ impl PRReviewer {
             }
         }
 
+        // The passes below rewrite the text; a notice that the model was cut
+        // off must survive them
+        let (cut_off_notice, body) = split_truncation_notice(&review);
+        let cut_off_notice = cut_off_notice.map(str::to_string);
+        review = body.to_string();
+
         match condense_if_needed(
             &review,
             self.config.max_words,
@@ -254,13 +301,19 @@ impl PRReviewer {
         )
         .await
         {
-            Ok(condensed) => review = condensed,
+            Ok(condensed) if keeps_findings(&review, &condensed) => review = condensed,
+            Ok(_) => tracing::warn!("Condensed review lost findings, using original review"),
+            Err(e @ Error::Interrupted) => return Err(e),
             Err(e) => tracing::warn!("Condensation failed, using original review: {}", e),
         }
 
         if let Some(editor) = &self.editor_agent {
             tracing::info!("Running editor pass with {}...", editor.name());
             match edit_review(&review, editor.as_ref()).await {
+                Ok(edited) if !keeps_findings(&review, &edited) => {
+                    tracing::warn!("Edited review lost findings, using original review");
+                },
+                Err(e @ Error::Interrupted) => return Err(e),
                 Ok(edited) => {
                     tracing::info!(
                         "Editor pass complete ({} -> {} words)",
@@ -287,7 +340,16 @@ impl PRReviewer {
         }
 
         // Model output must never carry live trigger/command keywords
-        Ok((neutralize_triggers(&review), filtered_claims))
+        let mut review = neutralize_triggers(&review);
+        if let Some(notice) = cut_off_notice {
+            review = format!("{notice}\n\n{review}");
+        }
+        Ok((review, filtered_claims))
+    }
+
+    /// Name of the profile in use (empty without one).
+    fn profile_name(&self) -> &str {
+        self.profile.as_ref().map_or("", |p| p.name.as_str())
     }
 
     /// Determine the commit the previous review covered, if it can be trusted.
@@ -295,15 +357,16 @@ impl PRReviewer {
     /// Sources, in order:
     /// 1. A local state file that is *not* tracked by git (a PR could commit
     ///    a crafted state file to make the reviewer skip its changes).
-    /// 2. The newest review marker for this agent posted by a trusted account
-    ///    (bots, agent admins, trusted sources).
+    /// 2. The newest review marker for this agent and profile posted by a
+    ///    trusted account (bots, agent admins, trusted sources).
     ///
     /// The commit must be a valid SHA and an ancestor of `HEAD`; after a
     /// force-push the previous review no longer applies and a full review runs.
-    fn find_incremental_base(&self, pr_number: u64) -> Option<String> {
-        let candidate = self
-            .state_file_commit(pr_number)
-            .or_else(|| self.last_reviewed_commit_from_comments(pr_number))?;
+    async fn find_incremental_base(&self, pr_number: u64) -> Option<String> {
+        let candidate = match self.state_file_commit(pr_number) {
+            Some(commit) => commit,
+            None => self.last_reviewed_commit_from_comments(pr_number).await?,
+        };
 
         if !is_valid_sha(&candidate) {
             tracing::warn!("Ignoring malformed previous-review commit {:?}", candidate);
@@ -324,8 +387,24 @@ impl PRReviewer {
         Some(candidate)
     }
 
+    /// State file for this PR, agent and profile.
+    fn state_path(&self, pr_number: u64) -> String {
+        let key: String = format!("{}-{}", self.agent.name(), self.profile_name())
+            .trim_end_matches('-')
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("{}/{}-{}.json", STATE_DIR, pr_number, key)
+    }
+
     fn state_file_commit(&self, pr_number: u64) -> Option<String> {
-        let state_path = format!("{}/{}.json", STATE_DIR, pr_number);
+        let state_path = self.state_path(pr_number);
         if !Path::new(&state_path).exists() {
             return None;
         }
@@ -353,25 +432,28 @@ impl PRReviewer {
     }
 
     /// Find the last reviewed commit from trusted PR comment markers
-    fn last_reviewed_commit_from_comments(&self, pr_number: u64) -> Option<String> {
-        let output = Command::new("gh")
-            .args(["pr", "view", &pr_number.to_string(), "--json", "comments"])
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
+    async fn last_reviewed_commit_from_comments(&self, pr_number: u64) -> Option<String> {
+        let number = pr_number.to_string();
+        let mut args = vec!["pr", "view", &number, "--json", "comments"];
+        let repo = std::env::var("GITHUB_REPOSITORY").unwrap_or_default();
+        if !repo.is_empty() {
+            args.extend(["--repo", &repo]);
         }
+        let output = run_gh_command(&args, false).await.ok()??;
 
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        let json: serde_json::Value = serde_json::from_str(output.trim()).ok()?;
         let comments = json.get("comments")?.as_array()?;
-        let marker_prefix = format!("<!-- {}-review-marker:commit:", self.agent.name());
 
         comments.iter().rev().find_map(|comment| {
             let author = comment.pointer("/author/login")?.as_str()?;
             if !self.is_trusted_marker_author(author) {
                 return None;
             }
-            extract_marker_commit(comment.get("body")?.as_str()?, &marker_prefix)
+            reviewed_commit(
+                comment.get("body")?.as_str()?,
+                self.agent.name(),
+                self.profile_name(),
+            )
         })
     }
 
@@ -385,7 +467,7 @@ impl PRReviewer {
             last_reviewed_commit: commit.to_string(),
             last_review_timestamp: chrono::Utc::now().to_rfc3339(),
         };
-        let state_path = format!("{}/{}.json", STATE_DIR, pr_number);
+        let state_path = self.state_path(pr_number);
         fs::write(&state_path, serde_json::to_string_pretty(&state)?)?;
         tracing::debug!("Saved review state to {}", state_path);
         Ok(())
@@ -397,7 +479,6 @@ impl PRReviewer {
         review: &str,
         commit_sha: &str,
         is_incremental: bool,
-        filtered_claims: usize,
     ) -> String {
         let agent_name = self.agent.name();
 
@@ -409,6 +490,10 @@ impl PRReviewer {
                 "<!-- {}-review-marker:commit:{} -->",
                 agent_name, commit_sha
             )
+        };
+        let marker = match self.profile_name() {
+            "" => marker,
+            profile => format!("{marker}\n{PROFILE_MARKER_PREFIX}{profile} -->"),
         };
 
         let base_type = match &self.profile {
@@ -436,15 +521,15 @@ impl PRReviewer {
             marker,
             AGENT_COMMENT_MARKER,
             incremental_note,
-            inject_filtered_note(review, filtered_claims),
+            review,
             agent_display,
             self.agent.model(),
         )
     }
 
     /// Post review comment to PR, retrying once after stripping emojis if
-    /// gh-validator rejects the body.
-    fn post_review(&self, pr_number: u64, formatted: &str) -> Result<()> {
+    /// gh-validator rejects the body. Returns the text that was posted.
+    async fn post_review(&self, pr_number: u64, formatted: &str) -> Result<String> {
         let mut file = tempfile::Builder::new()
             .prefix(&format!("pr-review-{}-", pr_number))
             .suffix(".md")
@@ -452,32 +537,33 @@ impl PRReviewer {
         file.write_all(formatted.as_bytes())?;
         file.flush()?;
         let temp_path = file.path().to_string_lossy().into_owned();
+        let number = pr_number.to_string();
 
-        let mut args = vec![
-            "pr".to_string(),
-            "comment".to_string(),
-            pr_number.to_string(),
-            "--body-file".to_string(),
-            temp_path,
-            // Strip invalid reaction images instead of failing the entire review
-            "--gh-validator-strip-invalid-images".to_string(),
-        ];
+        let mut args = vec!["pr", "comment", &number, "--body-file", &temp_path];
         // Explicit repo avoids detection issues on self-hosted runners
-        if let Ok(repo) = std::env::var("GITHUB_REPOSITORY")
-            && !repo.is_empty()
+        let repo = std::env::var("GITHUB_REPOSITORY").unwrap_or_default();
+        if !repo.is_empty() {
+            args.extend(["--repo", &repo]);
+        }
+        // Strip invalid reaction images instead of failing the entire review
+        args.push(STRIP_IMAGES_FLAG);
+
+        let (mut stdout, mut stderr, mut code) = run_gh_command_with_stderr(&args).await?;
+        if code != 0
+            && stderr
+                .as_deref()
+                .is_some_and(|e| e.contains("unknown flag") && e.contains(STRIP_IMAGES_FLAG))
         {
-            args.push("--repo".to_string());
-            args.push(repo);
+            tracing::info!("gh-validator is not installed; posting with plain gh");
+            args.pop();
+            (stdout, stderr, code) = run_gh_command_with_stderr(&args).await?;
         }
-
-        let output = Command::new("gh").args(&args).output()?;
-        if output.status.success() {
-            return Ok(());
+        if code == 0 {
+            return Ok(formatted.to_string());
         }
-
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        tracing::error!("gh pr comment failed - stderr: {}", stderr.trim());
+        let stdout = stdout.unwrap_or_default();
+        let stderr = stderr.unwrap_or_default();
+        tracing::error!("gh pr comment failed - stderr: {}", stderr);
 
         // gh-validator rejects Unicode emojis (which agents still occasionally
         // emit despite the prompt); a one-shot failure would drop the review.
@@ -489,16 +575,9 @@ impl PRReviewer {
                     replaced
                 );
                 fs::write(file.path(), &sanitized)?;
-                let retry = Command::new("gh").args(&args).output()?;
-                if retry.status.success() {
-                    tracing::info!("Review posted after sanitization retry");
-                    return Ok(());
-                }
-                return Err(Error::GhCommandFailed {
-                    exit_code: retry.status.code().unwrap_or(-1),
-                    stdout: String::from_utf8_lossy(&retry.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&retry.stderr).into_owned(),
-                });
+                run_gh_command(&args, true).await?;
+                tracing::info!("Review posted after sanitization retry");
+                return Ok(sanitized);
             }
             tracing::warn!(
                 "gh-validator reported emoji rejection but no emojis found in body; not retrying"
@@ -506,11 +585,48 @@ impl PRReviewer {
         }
 
         Err(Error::GhCommandFailed {
-            exit_code: output.status.code().unwrap_or(-1),
+            exit_code: code,
             stdout,
             stderr,
         })
     }
+}
+
+/// gh-validator option understood only when that wrapper is installed.
+const STRIP_IMAGES_FLAG: &str = "--gh-validator-strip-invalid-images";
+
+/// Separate a leading "model was cut off" notice (added by the agent
+/// backend, see [`TRUNCATION_NOTICE_PREFIX`]) from the review.
+fn split_truncation_notice(review: &str) -> (Option<&str>, &str) {
+    if review.starts_with(TRUNCATION_NOTICE_PREFIX)
+        && let Some((notice, body)) = review.split_once("\n\n")
+    {
+        return (Some(notice), body);
+    }
+    (None, review)
+}
+
+/// Whether a rewritten review can replace the original: it is complete and
+/// still has every kind of finding the original had.
+fn keeps_findings(original: &str, rewritten: &str) -> bool {
+    !rewritten.trim().is_empty()
+        && !rewritten.starts_with(TRUNCATION_NOTICE_PREFIX)
+        && SEVERITY_TAGS
+            .iter()
+            .all(|tag| !original.contains(tag) || rewritten.contains(tag))
+}
+
+/// Commit fully covered by a review comment, if `agent` wrote it with
+/// `profile` (empty: without a profile).
+fn reviewed_commit(body: &str, agent: &str, profile: &str) -> Option<String> {
+    let made_with = body
+        .split_once(PROFILE_MARKER_PREFIX)
+        .and_then(|(_, rest)| rest.split_once(" -->"))
+        .map_or("", |(name, _)| name);
+    if made_with != profile || body.contains(PARTIAL_MARKER) {
+        return None;
+    }
+    extract_marker_commit(body, &format!("<!-- {agent}-review-marker:commit:"))
 }
 
 /// Extract a SHA from `<!-- <agent>-review-marker:commit:<sha> -->`.
@@ -522,14 +638,14 @@ fn extract_marker_commit(body: &str, marker_prefix: &str) -> Option<String> {
     is_valid_sha(commit).then(|| commit.to_string())
 }
 
-/// Add a note about filtered (hallucinated) claims to the Notes section,
+/// Add a note about unverifiable file references to the Notes section,
 /// creating one before the reaction image when absent.
 fn inject_filtered_note(review: &str, filtered_claims: usize) -> String {
     if filtered_claims == 0 {
         return review.to_string();
     }
     let note = format!(
-        "- {} claim(s) were automatically filtered as potential hallucinations (file:line content didn't match claims)",
+        "- {} file or line reference(s) in this review do not exist in the PR checkout; treat those findings with care",
         filtered_claims
     );
 
@@ -542,7 +658,7 @@ fn inject_filtered_note(review: &str, filtered_claims: usize) -> String {
             None => format!("{}\n{}", review, note),
         };
     }
-    match review.find("![") {
+    match REACTION_LINE_RE.find_iter(review).last().map(|m| m.start()) {
         Some(pos) => format!(
             "{}\n## Notes\n{}\n\n{}",
             review[..pos].trim_end(),
@@ -557,31 +673,21 @@ fn inject_filtered_note(review: &str, filtered_claims: usize) -> String {
 ///
 /// Any failure (API error, board-manager missing) degrades to "no comment
 /// context" rather than failing the review.
-fn fetch_bucketed_comments(pr_number: u64) -> String {
-    let output = match Command::new("gh")
-        .args([
-            "api",
-            "--paginate",
-            &format!("repos/{{owner}}/{{repo}}/issues/{}/comments", pr_number),
-        ])
-        .output()
-    {
-        Ok(o) if o.status.success() => o,
-        _ => {
-            tracing::warn!("Failed to fetch PR comments");
-            return String::new();
-        },
+async fn fetch_bucketed_comments(pr_number: u64) -> String {
+    let endpoint = comments_endpoint(pr_number);
+    let Ok(Some(output)) = run_gh_command(&["api", "--paginate", &endpoint], false).await else {
+        tracing::warn!("Failed to fetch PR comments");
+        return String::new();
     };
 
     // Merge paginated pages into a single JSON array for board-manager
-    let comments: Vec<serde_json::Value> =
-        match parse_paginated_array(&String::from_utf8_lossy(&output.stdout)) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("Failed to parse PR comments: {}", e);
-                return String::new();
-            },
-        };
+    let comments: Vec<serde_json::Value> = match parse_paginated_array(&output) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("Failed to parse PR comments: {}", e);
+            return String::new();
+        },
+    };
     let comments_json = serde_json::Value::Array(comments).to_string();
 
     let board_manager = [
@@ -590,7 +696,10 @@ fn fetch_bucketed_comments(pr_number: u64) -> String {
     ]
     .into_iter()
     .find(|p| Path::new(p).exists())
-    .unwrap_or("board-manager");
+    .unwrap_or_else(|| {
+        tracing::warn!("No board-manager built in this checkout, using the one on PATH");
+        "board-manager"
+    });
 
     let result = Command::new(board_manager)
         .args(["bucket-comments", "--filter-noise"])
@@ -621,22 +730,28 @@ fn fetch_bucketed_comments(pr_number: u64) -> String {
     }
 }
 
+/// REST path of all comments on a PR (`gh` fills in owner and repo from
+/// `GH_REPO` or the checkout when `GITHUB_REPOSITORY` is not set).
+fn comments_endpoint(pr_number: u64) -> String {
+    let repo = std::env::var("GITHUB_REPOSITORY")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "{owner}/{repo}".to_string());
+    format!("repos/{repo}/issues/{pr_number}/comments?per_page=100")
+}
+
 /// Get previous issues from bot review comments (for incremental reviews)
-fn get_previous_issues(pr_number: u64) -> Option<String> {
-    let output = Command::new("gh")
-        .args([
-            "api",
-            "--paginate",
-            &format!("repos/{{owner}}/{{repo}}/issues/{}/comments", pr_number),
-            "--jq",
-            r#".[] | select(.user.type == "Bot" or .user.login == "github-actions[bot]") | .body"#,
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let issues = extract_issue_lines(&String::from_utf8_lossy(&output.stdout));
+async fn get_previous_issues(pr_number: u64) -> Option<String> {
+    let endpoint = comments_endpoint(pr_number);
+    let args = [
+        "api",
+        "--paginate",
+        &endpoint,
+        "--jq",
+        r#".[] | select(.user.type == "Bot" or .user.login == "github-actions[bot]") | .body"#,
+    ];
+    let output = run_gh_command(&args, false).await.ok()??;
+    let issues = extract_issue_lines(&output);
     (!issues.is_empty()).then(|| issues.join("\n"))
 }
 
@@ -688,13 +803,110 @@ mod tests {
 
         let with_notes = "## Issues\n- x\n## Notes\n- existing\n";
         let out = inject_filtered_note(with_notes, 2);
-        assert!(out.contains("## Notes\n- 2 claim(s)"));
+        assert!(out.contains("## Notes\n- 2 file or line"));
         assert!(out.contains("- existing"));
 
         let with_reaction = "## Issues\n- x\n\n![Reaction](https://e/x.webp)";
         let out = inject_filtered_note(with_reaction, 1);
-        assert!(out.contains("## Notes\n- 1 claim(s)"));
+        assert!(out.contains("## Notes\n- 1 file or line"));
         assert!(out.ends_with("![Reaction](https://e/x.webp)"));
+
+        // `vec![` is code, not the reaction image
+        let out = inject_filtered_note("- `vec![0; n]` can overflow", 1);
+        assert!(out.starts_with("- `vec![0; n]` can overflow\n- 1 file"));
+    }
+
+    #[test]
+    fn test_reviewed_commit_is_per_agent_and_profile() {
+        let body = |profile: &str| {
+            format!(
+                "## Claude AI Review\n<!-- claude-review-marker:commit:abcdef1234 -->\n{profile}"
+            )
+        };
+        let quality = body("<!-- github-agents:review-profile:quality -->");
+        let sha = Some("abcdef1234".to_string());
+        assert_eq!(reviewed_commit(&quality, "claude", "quality"), sha);
+        // The security reviewer must not resume from the quality review
+        assert_eq!(reviewed_commit(&quality, "claude", "security"), None);
+        assert_eq!(reviewed_commit(&quality, "claude", ""), None);
+        assert_eq!(reviewed_commit(&quality, "openrouter", "quality"), None);
+        // A partial review is not a base to resume from
+        let partial = format!("{quality}\n{PARTIAL_MARKER}");
+        assert_eq!(reviewed_commit(&partial, "claude", "quality"), None);
+        // Reviews without a profile
+        assert_eq!(reviewed_commit(&body(""), "claude", ""), sha);
+        assert_eq!(reviewed_commit(&body(""), "claude", "security"), None);
+    }
+
+    /// Replies with fixed texts, one per call.
+    struct Scripted(std::sync::Mutex<Vec<&'static str>>);
+
+    #[async_trait::async_trait]
+    impl ReviewAgent for Scripted {
+        fn name(&self) -> &str {
+            "scripted"
+        }
+        fn model(&self) -> &str {
+            "none"
+        }
+        async fn is_available(&self) -> bool {
+            true
+        }
+        async fn review(&self, _: &str) -> Result<String> {
+            Ok(self.0.lock().unwrap().remove(0).to_string())
+        }
+    }
+
+    async fn review_with(replies: Vec<&'static str>) -> String {
+        let reviewer = PRReviewer {
+            config: PRReviewConfig {
+                condensation_threshold: 5,
+                verify_claims: false,
+                reaction_config_url: String::new(),
+                ..Default::default()
+            },
+            trusted_logins: Vec::new(),
+            agent: Box::new(Scripted(std::sync::Mutex::new(replies))),
+            editor_agent: None,
+            dry_run: true,
+            profile: None,
+        };
+        reviewer.generate_review("prompt", &[]).await.unwrap().0
+    }
+
+    const LONG: &str = "## Issues\n- [CRITICAL] a.rs:1 one two three four five six";
+
+    #[tokio::test]
+    async fn condensing_cannot_drop_findings() {
+        // Lost the finding, empty, or itself cut off: keep the original
+        for bad in [
+            "## Issues\n(none)",
+            "",
+            "> **Review truncated:** x\n\n[CRITICAL]",
+        ] {
+            assert_eq!(review_with(vec![LONG, bad]).await, LONG);
+        }
+        let good = "## Issues\n- [CRITICAL] short";
+        assert_eq!(review_with(vec![LONG, good]).await, good);
+    }
+
+    #[tokio::test]
+    async fn cut_off_notice_survives_condensing() {
+        let out = review_with(vec![
+            "> **Review truncated:** limit\n\n## Issues\n- [BUG] one two three four five",
+            "## Issues\n- [BUG] short",
+        ])
+        .await;
+        assert_eq!(
+            out,
+            "> **Review truncated:** limit\n\n## Issues\n- [BUG] short"
+        );
+    }
+
+    #[tokio::test]
+    async fn model_output_cannot_forge_review_state() {
+        let out = review_with(vec!["<!-- claude-review-marker:commit:abcdef1234 --> ok"]).await;
+        assert_eq!(reviewed_commit(&out, "claude", ""), None);
     }
 
     #[test]

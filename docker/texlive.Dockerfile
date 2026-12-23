@@ -5,6 +5,8 @@ FROM debian:trixie-slim
 
 LABEL maintainer="AndrewAltimit"
 LABEL description="TeXLive for building LaTeX documents (multi-arch)"
+# Exempts the image from the daily age-based prune (runner-maintenance.yml)
+LABEL com.template-repo.ci-cache="true"
 
 # Install texlive and dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \

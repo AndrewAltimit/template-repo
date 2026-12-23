@@ -11,6 +11,10 @@ apply them safely to a directory tree:
 | SEARCH/REPLACE blocks and "change X to Y" sentences | `CodeParser::parse_edit_instructions` | `CodeParser::apply_edit_instructions` / `CodeParser::apply_edit` |
 | Unified diffs | `CodeParser::parse_unified_diff` / `CodeParser::extract_patches` | `CodeParser::apply_patches` / `FilePatch::apply` |
 
+No other crate in this repository depends on it: the agents here edit files with
+their own tools. It is kept as a standalone library for tools that have to turn a
+model's text reply into file changes.
+
 ## Installation
 
 ```toml
@@ -108,7 +112,8 @@ assert_eq!(patches[0].apply("a\nb\n").unwrap(), "a\nc\n");
 
 The parser accepts the common flaws in AI-written diffs:
 
-- Hunk headers with no numbers (`@@ ... @@`) or wrong counts.
+- Hunk headers with no numbers (`@@ ... @@`) or wrong counts. If the count is too
+  low, the extra body lines are still applied.
 - Blank context lines that lost their leading space.
 - Line numbers that have drifted. Each hunk is matched to the nearest position,
   first exactly and then with trailing whitespace ignored.
@@ -147,6 +152,9 @@ for entry in &report.entries {
   `dry_run` mode.
 - Files are written through a temp file and a rename, and existing file permissions
   are kept. If a file uses CRLF, a full-file replacement is converted to CRLF.
+- Renames never overwrite an existing file, and a deletion patch must remove the
+  file's whole content. Otherwise the patch fails and nothing is changed.
+- Writing to a symlink updates its target. The link stays a link.
 - The older `apply_code_blocks` and `extract_and_apply` still return a
   `HashMap<path, status string>` ("created", "modified", "unchanged", "skipped: ...",
   "error: ...").
@@ -158,13 +166,14 @@ Paths in AI responses are untrusted. `CodeParser::sanitize_filename`:
 - Rejects absolute paths: `/x`, `C:\x`, `c:x`, `\\server\share`, and `~/x`.
 - Rejects any `..` component. Backslashes count as separators.
 - Rejects any path inside `.git`, since writing there, for example to hooks, can
-  execute code.
+  execute code. Aliases such as `.GIT`, `.git.`, and `git~1` are covered too.
+- Rejects components that end in a dot or a space, which Windows silently drops.
 - Rejects control characters, `:` (which also blocks NTFS alternate data streams),
   empty paths, and paths ending in a separator.
 - Normalizes what remains: removes `./` and `//` and uses `/` separators.
 
 When writing, the base directory is canonicalized. Every existing path component that
-is a symlink must resolve inside the base directory, and dangling symlinks are
+is a symlink must resolve inside the base directory and outside `.git`, and dangling symlinks are
 rejected. The crate does not defend against another process swapping directories for
 symlinks during the write (a time-of-check to time-of-use race).
 

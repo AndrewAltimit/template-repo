@@ -46,6 +46,10 @@ uuid = { version = "1.29", features = ["v4"] }
 # Random seeds for generator nodes
 rand = "0.10"
 
+# killpg(), so a timed-out build's whole process group is terminated
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3.27"
 

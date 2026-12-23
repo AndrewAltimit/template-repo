@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::process::truncate_chars;
 use crate::types::LatexTemplate;
 
 /// Packages loaded by the non-custom templates.
@@ -14,6 +15,9 @@ pub const DEFAULT_TIKZ_LIBRARIES: &[&str] = &["arrows.meta", "positioning", "sha
 
 /// Maximum number of LaTeX errors/warnings reported back to the caller.
 const MAX_REPORTED: usize = 10;
+/// Maximum length of one reported error or warning. Log lines are not wrapped
+/// (see `max_print_line` in the engine), so a single one can be very long.
+const MAX_MESSAGE_CHARS: usize = 500;
 
 /// Does the source already declare its document class?
 pub fn has_documentclass(content: &str) -> bool {
@@ -99,7 +103,7 @@ pub fn build_tikz_document(
     }
     preamble.push_str(&format!("\\usetikzlibrary{{{}}}\n", libs.join(",")));
 
-    let body = if code.contains("\\begin{tikzpicture}") || code.contains("\\tikz") {
+    let body = if code.contains("\\begin{tikzpicture}") || uses_tikz_command(code) {
         code.to_string()
     } else {
         format!("\\begin{{tikzpicture}}\n{}\n\\end{{tikzpicture}}", code)
@@ -111,12 +115,15 @@ pub fn build_tikz_document(
     ))
 }
 
-/// Does the document need an extra pass for a table of contents / lists?
-/// (LaTeX does not emit a "Rerun" warning for these.)
-pub fn needs_toc_pass(document: &str) -> bool {
-    ["\\tableofcontents", "\\listoffigures", "\\listoftables"]
-        .iter()
-        .any(|cmd| document.contains(cmd))
+/// Does the code use the inline `\tikz` command itself? `\tikzset` and
+/// `\tikzstyle` share the prefix but do not start a picture.
+fn uses_tikz_command(code: &str) -> bool {
+    code.match_indices("\\tikz").any(|(i, m)| {
+        !code[i + m.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+    })
 }
 
 /// Does the `.aux` file request a BibTeX run?
@@ -160,12 +167,13 @@ pub fn parse_log(log: &str) -> LogSummary {
                         break;
                     }
                 }
+                let entry = truncate_chars(&entry, MAX_MESSAGE_CHARS);
                 if summary.errors.len() < MAX_REPORTED && !summary.errors.contains(&entry) {
                     summary.errors.push(entry);
                 }
             }
         } else if is_warning_line(line) {
-            let w = line.trim().to_string();
+            let w = truncate_chars(line.trim(), MAX_MESSAGE_CHARS);
             if summary.warnings.len() < MAX_REPORTED && !summary.warnings.contains(&w) {
                 summary.warnings.push(w);
             }
@@ -320,6 +328,24 @@ mod tests {
     }
 
     #[test]
+    fn tikzset_does_not_count_as_a_picture() {
+        let doc =
+            build_tikz_document("\\tikzset{b/.style={draw}}\n\\node[b] {x};", &[], &[]).unwrap();
+        assert!(doc.contains("\\begin{tikzpicture}\n\\tikzset"));
+        for inline in ["\\tikz \\draw (0,0);", "\\tikz[scale=2]{x}", "\\tikz"] {
+            let doc = build_tikz_document(inline, &[], &[]).unwrap();
+            assert!(!doc.contains("\\begin{tikzpicture}"), "{inline}");
+        }
+    }
+
+    #[test]
+    fn long_log_messages_are_truncated() {
+        let s = parse_log(&format!("! {}\n", "x".repeat(5000)));
+        assert!(s.errors[0].len() < 600);
+        assert!(s.errors[0].ends_with("[truncated]"));
+    }
+
+    #[test]
     fn tikz_document_rejects_injection_and_empty_code() {
         assert!(build_tikz_document("x", &[], &["a}\\input{x".into()]).is_err());
         assert!(build_tikz_document("   ", &[], &[]).is_err());
@@ -372,11 +398,9 @@ LaTeX Warning: Reference `s1' on page 1 undefined on input line 6.
     }
 
     #[test]
-    fn bibtex_and_toc_detection() {
+    fn bibtex_detection() {
         assert!(aux_needs_bibtex("\\relax\n\\bibdata{refs}\n"));
         assert!(!aux_needs_bibtex("\\relax\n"));
-        assert!(needs_toc_pass("\\tableofcontents"));
-        assert!(!needs_toc_pass("plain"));
     }
 
     #[test]

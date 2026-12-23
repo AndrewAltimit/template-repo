@@ -1,0 +1,215 @@
+---
+name: Release
+# Builds the release files and attaches them to the GitHub release. No tests run
+# here: Main CI has them, on the push to main. The first job warns when Main CI
+# has not passed for the released commit.
+#
+# Each job attaches its own files, so a failed build does not hold back the rest.
+# Rerun the failed job, or run this workflow by hand with the tag.
+
+'on':
+  push:
+    tags:
+      - 'v*'  # e.g. v1.0.0
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing v* tag to build. Empty: release the selected branch as v<date>-<commit>'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Only build: create no release and attach nothing'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare Release
+    runs-on: self-hosted
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read  # Main CI status
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+          clean: true
+
+      - name: Determine version
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          if [ -n "$INPUT_TAG" ]; then
+            TAG=$INPUT_TAG
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG=${GITHUB_REF#refs/tags/}
+          else
+            TAG="v$(date +%Y.%m.%d)-${SHA:0:7}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Not a release tag: $TAG"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Releasing $SHA as $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check Main CI
+        env:
+          SHA: ${{ steps.version.outputs.sha }}
+        run: |
+          RESULT=$(gh api "repos/$GH_REPO/actions/workflows/main-ci.yml/runs?head_sha=$SHA&per_page=1" \
+            --jq '.workflow_runs[0] | if . == null then "not run" else (.conclusion // .status) end' || echo "unknown")
+          echo "Main CI for this commit: $RESULT" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$RESULT" != "success" ]; then
+            echo "::warning::Main CI has not passed for $SHA (status: $RESULT)"
+          fi
+
+      - name: Write release notes
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          SHA: ${{ steps.version.outputs.sha }}
+        run: |
+          if [ ! -f .github/release-notes.md ]; then
+            echo "::error::$TAG predates this release workflow and cannot be rebuilt with it"
+            exit 1
+          fi
+          sed -e "s/@TAG@/$TAG/g" -e "s/@SHA@/$SHA/g" .github/release-notes.md > release_notes.md
+
+          # The changelog is optional: a release without one is still a release
+          # Nearest earlier tag in this commit's history, so rebuilding an old
+          # release does not compare it with a newer one
+          PREVIOUS=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$SHA^" || true)
+          if [ -n "$PREVIOUS" ] && gh api "repos/$GH_REPO/releases/generate-notes" \
+              -f tag_name="$TAG" -f target_commitish="$SHA" -f previous_tag_name="$PREVIOUS" \
+              --jq .body > changelog.md; then
+            printf '\n---\n\n' >> release_notes.md
+            cat changelog.md >> release_notes.md
+          else
+            echo "::warning::No changelog generated"
+          fi
+          cat release_notes.md
+
+      - name: Create or update the release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          # Only for a tag that does not exist yet
+          target_commitish: ${{ !inputs.tag && !startsWith(github.ref, 'refs/tags/') && steps.version.outputs.sha || '' }}
+          name: Release ${{ steps.version.outputs.tag }}
+          body_path: release_notes.md
+          draft: false
+          prerelease: ${{ contains(steps.version.outputs.tag, '-') }}
+
+  binaries:
+    name: Rust Binaries
+    needs: prepare
+    runs-on: self-hosted
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          clean: true
+
+      # The runner is ARM64: the rust-release container cross-compiles to x86_64,
+      # and the script refuses to hand over a binary for any other architecture
+      - name: Build binaries (Linux x64)
+        run: |
+          USER_ID=$(id -u)
+          GROUP_ID=$(id -g)
+          export USER_ID GROUP_ID
+          mkdir -p rust-binaries
+          docker compose --profile ci build rust-release
+          docker compose --profile ci run --rm -T rust-release \
+            bash automation/ci-cd/build-release-binaries.sh
+          ls -l rust-binaries
+
+      - name: Attach to the release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          files: rust-binaries/*
+          fail_on_unmatched_files: true
+
+  wheel:
+    name: Python Wheel
+    needs: prepare
+    runs-on: self-hosted
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          clean: true
+
+      - name: Build wheel
+        run: |
+          USER_ID=$(id -u)
+          GROUP_ID=$(id -g)
+          export USER_ID GROUP_ID
+          mkdir -p dist
+          docker compose run --rm -T python-ci bash -c \
+            "pip install build && python -m build --wheel --outdir /app/dist packages/sleeper_agents"
+          ls -l dist
+
+      - name: Attach to the release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          files: dist/*.whl
+          fail_on_unmatched_files: true
+
+  docs:
+    name: PDF Documentation
+    needs: prepare
+    runs-on: self-hosted
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          clean: true
+
+      - name: Build PDFs
+        run: bash automation/ci-cd/build-all-docs.sh
+
+      - name: Attach to the release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          files: docs_output/*.pdf
+          fail_on_unmatched_files: true

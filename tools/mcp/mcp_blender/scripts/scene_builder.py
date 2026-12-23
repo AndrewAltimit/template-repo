@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 
 import bpy
+from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,6 +22,7 @@ from mcp_common import (  # noqa: E402  pylint: disable=wrong-import-position
     open_project,
     require_object,
     resolve_engine,
+    rgba,
     run,
     save_project,
 )
@@ -96,18 +98,6 @@ TEMPLATES = (
 )
 
 
-def _rgba(value, default):
-    """Accept RGB or RGBA lists and return a 4-tuple."""
-    if not value:
-        value = default
-    value = [float(c) for c in value]
-    if len(value) == 3:
-        value.append(1.0)
-    if len(value) != 4:
-        raise ScriptError(f"Colors need 3 or 4 components, got {len(value)}")
-    return tuple(value)
-
-
 PRIMITIVE_OPS = {
     "cube": lambda loc: bpy.ops.mesh.primitive_cube_add(location=loc),
     "sphere": lambda loc: bpy.ops.mesh.primitive_uv_sphere_add(location=loc),
@@ -140,12 +130,13 @@ def _texture_node(nodes, texture_type, settings):
         if not Path(image_path).is_file():
             raise ScriptError(f"Image file not found: {image_path}")
         node.image = bpy.data.images.load(image_path, check_existing=True)
-        return node, "Color", "Base Color"
+        return node, "Color", settings.get("target", "Base Color")
     if texture_type in ("NOISE", "MUSGRAVE"):
         # Musgrave was folded into the Noise node in Blender 4.1.
         node = nodes.new(type="ShaderNodeTexNoise")
         node.inputs["Scale"].default_value = scale
         node.inputs["Detail"].default_value = float(settings.get("detail", 2.0))
+        node.inputs["Distortion"].default_value = float(settings.get("distortion", 0.0))
         return node, "Fac", settings.get("target", "Roughness")
     if texture_type == "VORONOI":
         node = nodes.new(type="ShaderNodeTexVoronoi")
@@ -155,6 +146,7 @@ def _texture_node(nodes, texture_type, settings):
         node = nodes.new(type="ShaderNodeTexWave")
         node.inputs["Scale"].default_value = scale
         node.inputs["Distortion"].default_value = float(settings.get("distortion", 0.0))
+        node.inputs["Detail"].default_value = float(settings.get("detail", 2.0))
         return node, "Color", settings.get("target", "Base Color")
     if texture_type == "MAGIC":
         node = nodes.new(type="ShaderNodeTexMagic")
@@ -164,9 +156,9 @@ def _texture_node(nodes, texture_type, settings):
         node = nodes.new(type="ShaderNodeTexBrick")
         node.inputs["Scale"].default_value = scale
         if "color1" in settings:
-            node.inputs["Color1"].default_value = _rgba(settings["color1"], [0.8, 0.8, 0.8])
+            node.inputs["Color1"].default_value = rgba(settings["color1"], [0.8, 0.8, 0.8])
         if "color2" in settings:
-            node.inputs["Color2"].default_value = _rgba(settings["color2"], [0.2, 0.2, 0.2])
+            node.inputs["Color2"].default_value = rgba(settings["color2"], [0.2, 0.2, 0.2])
         return node, "Color", settings.get("target", "Base Color")
     if texture_type == "CHECKER":
         node = nodes.new(type="ShaderNodeTexChecker")
@@ -179,12 +171,21 @@ def _texture_node(nodes, texture_type, settings):
 
 
 def _mesh_signature(mesh):
-    """Hash of a mesh's vertex positions and face topology (for instancing)."""
+    """Hash of everything visible in a mesh: shape, shading, UVs, colors and materials."""
     digest = hashlib.sha1()
     for vert in mesh.vertices:
         digest.update(("%.5f,%.5f,%.5f;" % tuple(vert.co)).encode())
     for poly in mesh.polygons:
-        digest.update((",".join(map(str, poly.vertices)) + "|").encode())
+        digest.update(f"{tuple(poly.vertices)}{poly.material_index}{poly.use_smooth}|".encode())
+    for layer in mesh.uv_layers:
+        digest.update(layer.name.encode())
+        for item in layer.uv:
+            digest.update(("%.5f,%.5f;" % tuple(item.vector)).encode())
+    for attribute in mesh.color_attributes:
+        digest.update(f"{attribute.name}{attribute.domain}".encode())
+        for item in attribute.data:
+            digest.update(("%.4f,%.4f,%.4f,%.4f;" % tuple(item.color)).encode())
+    digest.update(repr([m.name if m else None for m in mesh.materials]).encode())
     return digest.hexdigest()
 
 
@@ -222,6 +223,9 @@ def create_project(args, _job_id):  # noqa: C901
     scene.render.resolution_x = int(resolution[0])
     scene.render.resolution_y = int(resolution[1])
     scene.render.fps = int(settings.get("fps", 24))
+    # End first: Blender clamps the start frame to the current end frame.
+    scene.frame_end = int(settings.get("frame_end", 250))
+    scene.frame_start = int(settings.get("frame_start", 1))
 
     if template == "empty":
         _add_camera(scene)
@@ -256,8 +260,6 @@ def create_project(args, _job_id):  # noqa: C901
         _add_ground()
         _add_light(scene, "Sun", "SUN", (0, 0, 10), (0.785, 0, 0.785), 5.0)
         _add_camera(scene)
-        scene.frame_start = int(settings.get("frame_start", 1))
-        scene.frame_end = int(settings.get("frame_end", 250))
 
     elif template == "physics":
         ground = _add_ground()
@@ -271,7 +273,6 @@ def create_project(args, _job_id):  # noqa: C901
         ground.rigid_body.collision_shape = "BOX"
         _add_light(scene, "Sun", "SUN", (0, 0, 10), (0.785, 0, 0.785), 5.0)
         _add_camera(scene, (12, -12, 8), (1.1, 0, 0.785))
-        scene.frame_end = int(settings.get("frame_end", 250))
 
     elif template == "architectural":
         _add_ground(size=100)
@@ -355,7 +356,7 @@ def setup_lighting(args, _job_id):  # noqa: C901
     lighting_type = args.get("lighting_type")
     settings = args.get("settings") or {}
     strength = float(settings.get("strength", 1.0))
-    color = _rgba(settings.get("color"), [1, 1, 1])[:3]
+    color = rgba(settings.get("color"), [1, 1, 1])[:3]
 
     removed = [obj.name for obj in bpy.data.objects if obj.type == "LIGHT"]
     for name in removed:
@@ -436,8 +437,8 @@ def apply_material(args, _job_id):  # noqa: C901
 
     def principled(color_default, metallic, roughness):
         bsdf = nodes.new(type="ShaderNodeBsdfPrincipled")
-        bsdf.inputs["Base Color"].default_value = _rgba(material_data.get("base_color"), color_default)
-        bsdf.inputs["Metallic"].default_value = metallic
+        bsdf.inputs["Base Color"].default_value = rgba(material_data.get("base_color"), color_default)
+        bsdf.inputs["Metallic"].default_value = float(material_data.get("metallic", metallic))
         bsdf.inputs["Roughness"].default_value = float(material_data.get("roughness", roughness))
         strength = float(material_data.get("emission_strength", 0.0))
         if strength > 0:
@@ -447,16 +448,16 @@ def apply_material(args, _job_id):  # noqa: C901
         return bsdf
 
     if mat_type == "principled":
-        principled([0.8, 0.8, 0.8, 1.0], float(material_data.get("metallic", 0.0)), 0.5)
+        principled([0.8, 0.8, 0.8, 1.0], 0.0, 0.5)
     elif mat_type == "emission":
         node = nodes.new(type="ShaderNodeEmission")
-        node.inputs["Color"].default_value = _rgba(material_data.get("base_color"), [1, 1, 1, 1])
+        node.inputs["Color"].default_value = rgba(material_data.get("base_color"), [1, 1, 1, 1])
         strength = float(material_data.get("emission_strength", 0.0)) or 1.0
         node.inputs["Strength"].default_value = strength
         links.new(node.outputs["Emission"], node_output.inputs["Surface"])
     elif mat_type == "glass":
         node = nodes.new(type="ShaderNodeBsdfGlass")
-        node.inputs["Color"].default_value = _rgba(material_data.get("base_color"), [1, 1, 1, 1])
+        node.inputs["Color"].default_value = rgba(material_data.get("base_color"), [1, 1, 1, 1])
         node.inputs["IOR"].default_value = float(material_data.get("ior", 1.45))
         node.inputs["Roughness"].default_value = float(material_data.get("roughness", 0.0))
         links.new(node.outputs["BSDF"], node_output.inputs["Surface"])
@@ -472,8 +473,9 @@ def apply_material(args, _job_id):  # noqa: C901
         tex.inputs["Scale"].default_value = 3.0
         tex.inputs["Distortion"].default_value = 6.0
         ramp = nodes.new(type="ShaderNodeValToRGB")
-        ramp.color_ramp.elements[0].color = (0.2, 0.1, 0.05, 1.0)
-        ramp.color_ramp.elements[1].color = (0.45, 0.25, 0.12, 1.0)
+        light = rgba(material_data.get("base_color"), [0.45, 0.25, 0.12])
+        ramp.color_ramp.elements[0].color = (*(c * 0.45 for c in light[:3]), 1.0)
+        ramp.color_ramp.elements[1].color = light
         links.new(tex.outputs["Fac"], ramp.inputs["Fac"])
         links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
     else:
@@ -499,11 +501,15 @@ IMPORTERS = {
 
 
 def import_model(args, _job_id):
-    """Import a model file and move the imported objects to ``location``."""
+    """Import a model file, optionally placing it at ``location``.
+
+    The whole import is moved by one offset so that multi-object files keep
+    their layout; without ``location`` it stays where the file puts it.
+    """
     open_project(args.get("project"))
     model_path = args.get("model_path")
     file_format = str(args.get("format", "")).upper()
-    location = args.get("location", [0, 0, 0])
+    location = args.get("location")
     if not model_path or not Path(model_path).is_file():
         raise ScriptError(f"Model file not found: {model_path}")
     importer = IMPORTERS.get(file_format)
@@ -513,9 +519,13 @@ def import_model(args, _job_id):
     before = set(bpy.data.objects.keys())
     importer(model_path)
     imported = [obj for obj in bpy.data.objects if obj.name not in before]
-    for obj in imported:
-        if obj.parent is None:
-            obj.location = location
+    if not imported:
+        raise ScriptError(f"No objects found in {Path(model_path).name} (is it a valid {file_format} file?)")
+    if location is not None:
+        roots = [obj for obj in imported if obj.parent is None]
+        center = sum((obj.location for obj in roots), Vector()) / len(roots)
+        for obj in roots:
+            obj.location += Vector(location) - center
     save_project()
     return {"success": True, "imported_objects": sorted(o.name for o in imported)}
 
@@ -703,6 +713,9 @@ def setup_compositor(args, _job_id):  # noqa: C901
     elif setup == "COLOR_GRADING":
         balance = nodes.new(type="CompositorNodeColorBalance")
         balance.location = (300, 300)
+        for key in ("lift", "gamma", "gain"):
+            if key in settings:
+                _set_color_balance(balance, key, rgba(settings[key]))
         curves = nodes.new(type="CompositorNodeCurveRGB")
         curves.location = (600, 300)
         links.new(image, balance.inputs["Image"])
@@ -711,8 +724,8 @@ def setup_compositor(args, _job_id):  # noqa: C901
     elif setup in ("GLARE", "FOG_GLOW"):
         glare = nodes.new(type="CompositorNodeGlare")
         glare.location = (400, 300)
-        glare.glare_type = settings.get("glare_type", "FOG_GLOW" if setup == "FOG_GLOW" else "STREAKS")
-        glare.quality = settings.get("quality", "HIGH")
+        glare.glare_type = str(settings.get("glare_type", "FOG_GLOW" if setup == "FOG_GLOW" else "STREAKS")).upper()
+        glare.quality = str(settings.get("quality", "HIGH")).upper()
         _set_node_value(glare, ["Threshold"], "threshold", float(settings.get("threshold", 1.0)))
         if "strength" in settings:
             _set_node_value(glare, ["Strength"], None, float(settings["strength"]))
@@ -848,6 +861,9 @@ def optimize_scene(args, _job_id):  # noqa: C901
             if width > max_size or height > max_size:
                 scale = max_size / max(width, height)
                 image.scale(max(1, int(width * scale)), max(1, int(height * scale)))
+                # The .blend only stores the file path of an unpacked image, so
+                # without packing the full-size file comes back on the next load.
+                image.pack()
                 resized.append(image.name)
         report["images_resized"] = resized
 
@@ -873,6 +889,8 @@ def optimize_scene(args, _job_id):  # noqa: C901
         for obj in bpy.data.objects:
             if obj.type != "MESH" or obj.data is None or obj.modifiers:
                 continue
+            if obj.data.shape_keys or obj.vertex_groups:
+                continue  # deformation data is not part of the signature
             key = _mesh_signature(obj.data)
             shared = by_signature.setdefault(key, obj.data)
             if shared is not obj.data:
@@ -910,7 +928,11 @@ def export_scene(args, _job_id):
     selected_only = bool(args.get("selected_only", False))
     if not output_path:
         raise ScriptError("output_path is required")
-    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    if selected_only and not bpy.context.selected_objects:
+        raise ScriptError("selected_only is set but no object is selected in the saved project")
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    previous = output.stat().st_mtime_ns if output.is_file() else None
 
     if file_format == "FBX":
         bpy.ops.export_scene.fbx(filepath=output_path, use_selection=selected_only)
@@ -931,9 +953,18 @@ def export_scene(args, _job_id):
     else:
         raise ScriptError(f"Unsupported export format '{file_format}'")
 
-    if not Path(output_path).is_file():
-        raise ScriptError(f"Exporter reported success but {output_path} was not written")
-    return {"success": True, "output_path": output_path, "bytes": Path(output_path).stat().st_size}
+    if not output.is_file() or output.stat().st_mtime_ns == previous:
+        raise ScriptError(f"The exporter wrote nothing to {output_path} (is there anything to export?)")
+    return {"success": True, "output_path": output_path, "bytes": output.stat().st_size}
+
+
+def _set_color_balance(node, key, color):
+    """Set lift/gamma/gain through the 4.5+ color socket or the older property."""
+    for socket in node.inputs:
+        if socket.name == key.capitalize() and socket.type == "RGBA":
+            socket.default_value = color
+            return
+    setattr(node, key, color[:3])
 
 
 def _set_node_value(node, socket_names, attr, value):

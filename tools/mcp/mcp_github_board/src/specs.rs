@@ -23,6 +23,9 @@ pub enum Expect {
     /// The result carries a `success` boolean (claim / renew); `false` means
     /// the operation was refused and is reported as a tool error.
     Outcome,
+    /// A janitor report; a non-empty `failed` list means some issues could
+    /// not be processed and is reported as a tool error.
+    Cleanup,
     /// A JSON `null` means the issue is not on the project board.
     OnBoard(IssueNumber),
 }
@@ -482,6 +485,8 @@ Sets the child's Discovered From field, which get_dependency_graph reports as pa
         name: "get_issue_details",
         description: "Get board details for one issue: title, state, status, priority, type, size, \
 agent, blocked_by, discovered_from, labels and URL.\n\n\
+If board_status is present, the board uses a status this tool does not know (e.g. Backlog); \
+trust it over status, which then reads Todo. \
 Returns an error if the issue is not on the project board.",
         mutating: false,
         schema: single_issue_schema,
@@ -614,8 +619,8 @@ With agent_name, the trigger must name that agent. Returns {approved, issue, app
     },
     ToolSpec {
         name: "find_approved_issues",
-        description: "Search open issues that have an [Approved][Agent] comment for an agent \
-(default 'claude'), whether or not they are on the board.\n\n\
+        description: "Search open issues with an [Approved][Agent] trigger for an agent (default \
+'claude') in the body or a comment, whether or not they are on the board.\n\n\
 Hits are verified to come from an authorized approver unless unverified=true. Returns \
 [{number, title, on_board, approver}].",
         mutating: false,
@@ -648,7 +653,8 @@ Hits are verified to come from an authorized approver unless unverified=true. Re
         description: "Find In Progress issues whose claim has had no activity for threshold_hours \
 (default: the board's claim timeout), release those claims and reset their status.\n\n\
 Defaults to dry_run=true, which only reports what would be cleaned; pass dry_run=false to \
-apply. Issues In Progress without any claim comment are reported, never touched.",
+apply. Issues In Progress without any claim comment are reported, never touched. Fails \
+(isError, with the full report) if any issue in 'failed' could not be read or released.",
         mutating: true,
         schema: || {
             json!({
@@ -696,7 +702,7 @@ apply. Issues In Progress without any claim comment are reported, never touched.
             if a.dry_run.unwrap_or(true) {
                 argv.push(s("--dry-run"));
             }
-            Ok(Plan::new(argv))
+            Ok(Plan::new(argv).expect(Expect::Cleanup))
         },
     },
 ];
@@ -818,6 +824,13 @@ mod tests {
             "claim_work",
             json!({"issue_number": 0, "agent_name": "a", "session_id": "s"}),
         );
+        // board-manager rejects backticks: they would break the claim comment.
+        for (agent, session) in [("a`b", "s"), ("a", "s`1"), ("a", " ")] {
+            invalid(
+                "claim_work",
+                json!({"issue_number": 1, "agent_name": agent, "session_id": session}),
+            );
+        }
     }
 
     #[test]

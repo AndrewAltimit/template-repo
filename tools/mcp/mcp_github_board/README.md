@@ -80,6 +80,16 @@ Notes:
   default). If the issue is already on the board nothing changes and
   `already_on_board: true` is returned.
 - `release_stale_claims` only reports unless `dry_run: false` is passed.
+- An issue whose board status is not one of the five known ones (e.g. `Backlog`)
+  carries `board_status` with the real value; `status` then reads `Todo`, and
+  `query_ready_work` never returns it.
+- `check_approval`, `find_approved_issues` and `approved_only` count an
+  `[Approved][Agent]` trigger in the issue body or a comment, but not inside
+  quotes or code, and not when written by a bot
+  ([rules](../../rust/board-manager/README.md#approval)).
+- `claim_work`, `renew_claim` and `add_to_board` refuse the legacy agents
+  (Gemini, Codex).
+- `release_work` does not check who holds the claim: it clears any active claim.
 - `board_status` never calls GitHub; it reports the server version, read-only
   mode, registered tools, the resolved board-manager path/version (or why it
   is unusable), the timeout, and which token variables are set (names only).
@@ -108,12 +118,15 @@ These outcomes are also reported as tool errors (`isError: true`,
 - `claim_work` when the issue is already claimed or the claim lost a race
   (`result.claimed_by`, `result.claimed_session`);
 - `renew_claim` when the agent does not hold the active claim;
-- `get_issue_details` / `get_dependency_graph` when the issue is not on the
-  board.
+- `release_stale_claims` when any issue could not be read or released
+  (`result.failed`); the rest of the report is still valid.
+
+`get_issue_details` and `get_dependency_graph` also fail, without a `result`,
+when the issue is not on the board.
 
 Invalid arguments (missing required fields, wrong types, issue number 0,
-unknown status, an issue blocking itself, ...) are rejected with a JSON-RPC
-`Invalid params` error before any process is started.
+unknown status, an issue blocking itself, ...) are rejected before any process
+is started: `isError: true` with the plain text `Invalid parameters: ...`.
 
 ### Examples
 
@@ -127,7 +140,8 @@ unknown status, an issue blocking itself, ...) are rejected with a JSON-RPC
 
 A typical agent loop: `query_ready_work` -> `claim_work` -> (work, calling
 `renew_claim` for long tasks, `mark_discovered_from` / `add_blocker` for new
-findings) -> `release_work` with `pr_created` or `completed`. See
+findings) -> `release_work` with `pr_created` or `completed`. See the
+[step-by-step workflow and troubleshooting](docs/README.md) and
 [`docs/agents/board-workflow.md`](../../../docs/agents/board-workflow.md).
 
 ## Configuration
@@ -141,16 +155,17 @@ findings) -> `release_work` with `pr_created` or `completed`. See
 | `--log-level` | `RUST_LOG` overrides | `info` | Logs always go to stderr |
 | `--board-manager PATH` | `BOARD_MANAGER_PATH` | auto-discovery | Use this binary; discovery is disabled |
 | `--board-config PATH` | - | board-manager lookup | Passed to every call as `--config` (file must exist) |
-| `--timeout-secs N` | `GITHUB_BOARD_TIMEOUT_SECS` | `300` | Per-call timeout (1-3600); the child is killed on expiry |
+| `--timeout-secs N` | `GITHUB_BOARD_TIMEOUT_SECS` | `360` | Per-call timeout (1-3600); the child is killed on expiry |
 | `--read-only` | `GITHUB_BOARD_READ_ONLY` | off | Register only non-mutating tools (see table) |
 
-The default timeout is generous because board-manager waits out GitHub rate
-limits for up to 5 minutes.
+The default covers one full GitHub rate-limit wait (board-manager waits up to
+5 minutes for the reset) plus the repeated request.
 
 Variables read by board-manager (inherited by the child process):
 `GITHUB_PROJECTS_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_GRAPHQL_URL`,
 `GITHUB_API_URL`, `BOARD_MANAGER_HTTP_TIMEOUT_SECS`, `BOARD_CONFIG_PATH`,
 `BOARD_PROJECT_NUMBER`, `BOARD_OWNER`, `BOARD_REPOSITORY`, `GITHUB_REPOSITORY`.
+The `BOARD_*` project variables are only used when no config file is found.
 Note that `GITHUB_PROJECT_NUMBER` is **not** read by anything; use the config
 file or `BOARD_PROJECT_NUMBER`.
 
@@ -178,15 +193,19 @@ This repository runs the server in Docker (see `.mcp.json`):
   "command": "docker",
   "args": ["compose", "-f", "./docker-compose.yml", "--profile", "services",
            "run", "--rm", "-T", "mcp-github-board", "mcp-github-board", "--mode", "stdio"],
-  "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}", "GITHUB_REPOSITORY": "${GITHUB_REPOSITORY}" }
+  "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}", "GITHUB_PROJECTS_TOKEN": "${GITHUB_PROJECTS_TOKEN}",
+           "GITHUB_REPOSITORY": "${GITHUB_REPOSITORY}", "BOARD_PROJECT_NUMBER": "1" }
 }
 ```
 
 The image (`docker/mcp-github-board.Dockerfile`) contains both binaries; the
 repository is mounted read-only at `/app` (the working directory), so
-`ai-agents-board.yml` and `.agents.yaml` are found automatically.
+`ai-agents-board.yml` and `.agents.yaml` are found automatically. For HTTP on
+port 8022 run `docker compose --profile services up -d mcp-github-board`.
 
-Native alternative:
+Native alternative (build from source, or download `mcp-github-board-linux-x64`
+from the [releases](https://github.com/AndrewAltimit/template-repo/releases);
+`board-manager` must be installed separately):
 
 ```json
 "github-board": { "command": "mcp-github-board", "args": ["--mode", "stdio"] }
@@ -198,7 +217,8 @@ Native alternative:
   through a shell. String values are always passed as `--flag=value`, so a
   value beginning with `-` cannot be interpreted as another flag. Agent
   names (<= 64 chars), session ids (<= 128), and labels (<= 100, <= 50 per
-  list) are trimmed and must not contain control characters.
+  list) are trimmed and must not contain control characters; agent names and
+  session ids must not contain backticks either (they go into claim comments).
 - The child process gets `stdin` = `/dev/null`, so it can never consume the
   MCP stdio channel.
 - `--read-only` removes every tool that writes to GitHub.
@@ -235,7 +255,7 @@ src/
   specs.rs    Tool table: schemas, typed args -> board-manager argv
   args.rs     Typed argument parsing and validation (issue numbers, enums, labels, names)
   runner.rs   board-manager discovery, process execution with timeout, output parsing
-docs/README.md  Usage guide and troubleshooting
+docs/README.md  Agent workflow and troubleshooting
 ```
 
 ## Limitations

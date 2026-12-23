@@ -107,6 +107,12 @@ pub fn resolve_output_path(
             )
         })?;
         dir.join(rel)
+    } else if matches!(req.components().next(), Some(Component::Prefix(_))) {
+        // `C:x.png` is relative to the current directory of that drive, and
+        // joining it would discard `dir`.
+        return Err(format!(
+            "output_path '{requested}' must not name a drive; use a relative path instead"
+        ));
     } else {
         // Re-collecting the components normalizes separators (e.g. `a/b` on Windows).
         dir.join(req.iter().collect::<PathBuf>())
@@ -143,23 +149,33 @@ pub fn write_confined(dir: &Path, path: &Path, data: &[u8]) -> Result<(), String
     let parent = path
         .parent()
         .ok_or_else(|| format!("Invalid output path '{}'", path.display()))?;
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create '{}': {e}", dir.display()))?;
     let real_dir = dir.canonicalize().map_err(|e| {
         format!(
             "Failed to resolve output directory '{}': {e}",
             dir.display()
         )
     })?;
-    let real_parent = parent
-        .canonicalize()
-        .map_err(|e| format!("Failed to resolve '{}': {e}", parent.display()))?;
-    if !real_parent.starts_with(&real_dir) {
-        return Err(format!(
+    // Checked before creating directories (nothing may be created behind a
+    // symlink either) and again on the final parent.
+    let confined = |p: &Path| match p.canonicalize() {
+        Ok(real) if real.starts_with(&real_dir) => Ok(()),
+        Ok(_) => Err(format!(
             "Refusing to write '{}': it resolves outside the output directory",
             path.display()
-        ));
+        )),
+        Err(e) => Err(format!("Failed to resolve '{}': {e}", p.display())),
+    };
+    if let Some(existing) = parent
+        .ancestors()
+        .find(|p| std::fs::symlink_metadata(p).is_ok())
+    {
+        confined(existing)?;
     }
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
+    confined(parent)?;
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!(
             "Refusing to overwrite symlink '{}'",
@@ -223,6 +239,14 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn drive_relative_paths_are_rejected() {
+        for bad in ["C:x.png", "D:sub\\x.png"] {
+            assert!(resolve_output_path(Path::new("out"), Some(bad), "x", now()).is_err());
+        }
+    }
+
     #[test]
     fn absolute_paths_must_be_inside_dir() {
         let tmp = tempfile::tempdir().unwrap();
@@ -262,6 +286,10 @@ mod tests {
         let err = write_confined(&dir, &path, b"data").unwrap_err();
         assert!(err.contains("outside the output directory"), "{err}");
         assert!(!elsewhere.join("x.png").exists());
+        // Directories are not created behind the symlink either.
+        let path = resolve_output_path(&dir, Some("link/new/x.png"), "x", now()).unwrap();
+        assert!(write_confined(&dir, &path, b"data").is_err());
+        assert!(!elsewhere.join("new").exists());
     }
 
     #[test]

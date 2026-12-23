@@ -1,15 +1,15 @@
 # Meme Generator MCP Server (Rust)
 
-> MCP server that draws captions onto meme templates, saves the result, returns an inline preview image, and optionally uploads it to a free image host for a shareable URL.
+> MCP server that draws captions onto meme templates, saves the result, returns an inline preview image, and (only when asked) uploads it to a free image host for a shareable URL.
 
 ## Features
 
 - **Auto-fit text**: word-wraps and picks the largest font size (per area min/max) whose block fits the area both horizontally and vertically, using real glyph advances and kerning. It avoids splitting words when a smaller size fits them whole, and splits over-long words rather than letting them overflow. Explicit `\n` forces a line break.
 - **Clean outlines**: each line is rasterized once and the outline is a round, anti-aliased dilation of the glyph mask.
 - **Validated templates**: every template config is checked against its image at load time (colors, font ranges, geometry, file name, image readability). Broken templates are skipped and reported through `meme_generator_status` / `list_meme_templates` instead of failing later.
-- **Honest results**: unknown template or area ids are errors that list the valid ids. Overflowing text, text over the recommended `max_chars`, and characters the font cannot draw come back as `warnings`. Upload failures are reported in `upload_error`, including why each host failed.
+- **Honest results**: unknown template or area ids are errors that list the valid ids. Overflowing text, text over the recommended `max_chars`, split words, right-to-left text, and characters the font cannot draw come back as `warnings`. Upload failures are reported in `upload_error`, including why each host failed.
 - **Visual feedback**: a downscaled JPEG preview (longest side 512px) is returned as an MCP image content block, so the agent can see the result.
-- **Uploads** to 0x0.st, tmpfiles.org or file.io. Each attempt has a timeout and fails over to the next host. Uploads can be disabled server-wide.
+- **Opt-in uploads** to 0x0.st or tmpfiles.org. Nothing leaves the machine unless a call passes `upload: true` or uses `upload_meme`. Each attempt has a timeout, and `auto` fails over to the next host. Uploads can be disabled server-wide.
 - All rendering and file I/O runs on blocking threads, so it never stalls the async runtime.
 
 ## Quick Start
@@ -30,11 +30,12 @@ curl http://localhost:8016/mcp/tools
 Through Docker (container-first):
 
 ```bash
-docker compose --profile services run --rm -T mcp-meme-generator mcp-meme-generator --mode stdio
+docker compose --profile services run --rm -T mcp-meme-generator \
+  mcp-meme-generator --mode stdio --output /output           # without --output, memes are lost with the container
 docker compose --profile services up -d mcp-meme-generator   # HTTP on :8016
 ```
 
-In the container, memes are written to `/output`, which is bind-mounted to `./outputs/mcp-memes` on the host. The `output_path` values the tools return are **container** paths.
+With `--output /output` (the HTTP service sets it), memes are written to `/output`, which is bind-mounted to `./outputs/mcp-memes` on the host. The `output_path` values the tools return are **container** paths.
 
 ## Tools
 
@@ -55,8 +56,8 @@ In the container, memes are written to `/output`, which is bind-mounted to `./ou
 | `texts` | object<string,string> | **required** | Caption per area id (max 500 chars each). Areas you leave out stay blank. Unknown ids are an error. |
 | `font_size_override` | object<string,int> | `{}` | Fixed size (6-300 px) per area. Skips auto-fit for that area. |
 | `auto_resize` | bool | `true` | Auto-fit between the area's `min_font_size` and `max_font_size`. When false, `default_font_size` is used. |
-| `upload` | bool | `true` | Upload to a public host. **Uploaded images are public.** |
-| `upload_service` | `auto` \| `0x0st` \| `tmpfiles` \| `fileio` | `auto` | Host. `auto` tries them in that order. |
+| `upload` | bool | `false` | Send the meme to a third-party host. **Anyone with the URL can see it, and it cannot be deleted from here.** |
+| `upload_service` | `auto` \| `0x0st` \| `tmpfiles` | `auto` | Host, used with `upload: true`. `auto` tries them in that order. |
 | `output_format` | `png` \| `jpeg` | `png` | Saved file format. JPEG is several times smaller for photo templates. |
 | `visual_feedback` | bool | `true` | Return the preview as image content |
 
@@ -66,11 +67,11 @@ Example:
 {
   "template": "ol_reliable",
   "texts": {"top": "When the code won't compile", "bottom": "print('hello world')"},
-  "upload": false
+  "upload": true
 }
 ```
 
-Response (first content block is JSON text, second is `image/jpeg` preview):
+Leave `upload` out to keep the meme local. Response (first content block is JSON text, second is `image/jpeg` preview):
 
 ```json
 {
@@ -82,15 +83,15 @@ Response (first content block is JSON text, second is `image/jpeg` preview):
   "height": 1444,
   "size_kb": 1480.2,
   "areas": [
-    {"id": "top", "font_size": 40.0, "lines": 2, "fits": true},
-    {"id": "bottom", "font_size": 58.0, "lines": 1, "fits": true}
+    {"id": "top", "font_size": 43.0, "lines": 2, "fits": true},
+    {"id": "bottom", "font_size": 43.0, "lines": 1, "fits": true}
   ],
   "warnings": [],
   "share_url": "https://0x0.st/abcd.png",
   "embed_url": "https://0x0.st/abcd.png",
   "markdown": "![Meme](https://0x0.st/abcd.png)",
   "upload_service": "0x0.st",
-  "upload_note": "Retention depends on file size (30 days up to 1 year)",
+  "upload_note": "0x0.st decides how long to keep the file; see https://0x0.st",
   "visual_feedback": {"format": "jpeg", "encoding": "base64", "delivered_as": "image content block", "width": 340, "height": 512, "size_kb": 38.1}
 }
 ```
@@ -119,7 +120,7 @@ Only `.png/.jpg/.jpeg/.webp/.gif` files up to 20 MB **inside the output director
 | `handshake_office` | left, right | The Office handshake: disproportionate praise |
 | `millionaire` | question, a, b, c, d | Who Wants to Be a Millionaire question screen |
 | `npc_wojak` | claim, challenge | NPC claim gets a simple challenge |
-| `ol_reliable` | top, bottom | SpongeBob's trusty spatula (bottom goes on the box label) |
+| `ol_reliable` | top, bottom | SpongeBob's "Ol' Reliable" box (bottom goes on the panel inside the open box) |
 | `one_does_not_simply` | top, bottom | Boromir: "one does not simply..." |
 | `sweating_jordan_peele` | top, bottom | Nervous sweating |
 
@@ -180,11 +181,12 @@ MEME_EXAMPLES_OUT=/tmp/meme-examples cargo test render_examples -- --ignored
 
 | Service | Embeddable `embed_url` | Retention |
 |---------|------------------------|-----------|
-| 0x0.st | yes | 30 days to 1 year, depending on file size |
-| tmpfiles.org | yes (`https://tmpfiles.org/dl/...`) | about 60 minutes |
-| file.io | **no**: the link is a download page that is deleted after the first download | one download |
+| 0x0.st | yes | set by the host, see <https://0x0.st> |
+| tmpfiles.org | yes (`https://tmpfiles.org/dl/...`) | 60 minutes (the host's default) |
 
-These are third-party, no-auth services, and their availability and policies change. With `auto`, the error message lists what each host returned. For a long-lived link, generate with `upload: false` and use `output_format: "jpeg"` to keep files small, then host the file yourself.
+file.io is no longer offered: it retired its upload API in 2025. The old `fileio` value is still accepted, and fails with that message without sending anything.
+
+These are third-party, no-auth services, and their availability and policies change. The client identifies itself as `mcp-meme-generator/<version>`; a host that refuses automated uploads will reject it. With `auto`, the error message lists what each host returned. For a long-lived link, leave `upload` off, use `output_format: "jpeg"` to keep files small, then host the file yourself.
 
 ## HTTP endpoints (standalone mode)
 
@@ -198,7 +200,7 @@ These are third-party, no-auth services, and their availability and policies cha
 
 ```bash
 curl -X POST http://localhost:8016/mcp/execute -H 'Content-Type: application/json' \
-  -d '{"tool": "generate_meme", "arguments": {"template": "ol_reliable", "texts": {"top": "When debugging fails", "bottom": "console.log()"}, "upload": false}}'
+  -d '{"tool": "generate_meme", "arguments": {"template": "ol_reliable", "texts": {"top": "When debugging fails", "bottom": "console.log()"}}}'
 ```
 
 ## Development
@@ -219,6 +221,7 @@ src/
   generator.rs  request validation, rendering pipeline, encoding, saving
   render.rs     text measuring, wrapping, fitting, outline rasterization (pure)
   templates.rs  template discovery and validation
+  face.rs       glyph outlines and metrics
   fonts.rs      font resolution (explicit, system, embedded)
   upload.rs     upload client, host response parsers
   types.rs      template config and result types
@@ -229,6 +232,7 @@ templates/                   images + config/*.json
 ## Limitations
 
 - One font per render. There is no per-glyph fallback, so characters the font lacks (emoji, CJK with the default fonts) show up as boxes and are reported in `warnings`.
+- Text is drawn left to right without shaping, so Hebrew and Arabic read wrong (reported in `warnings`).
 - Templates are drawn as RGB. Transparency in template PNGs is dropped.
 - Output looks slightly different depending on the font in use: Liberation Sans Bold in Docker, embedded DejaVu Sans Bold elsewhere. Use `--font` for identical output everywhere.
 - Upload hosts are best-effort public services. Do not upload anything sensitive.

@@ -3,7 +3,7 @@
 #
 # IMPORTANT: All agents run in AUTONOMOUS MODE for CI/CD automation
 # - Agents must run without human interaction
-# - All agents operate in sandboxed environments (containers/VMs)
+# - OpenRouter agents run in containers; Claude runs on the runner host, not in a sandbox (docs/agents/security.md)
 # - Interactive prompts are disabled (e.g., --dangerously-skip-permissions)
 
 # List of enabled agents
@@ -56,7 +56,7 @@ security:
     - renovate[bot]           # Renovate bot
 
   # Autonomous mode is REQUIRED for CI/CD operation
-  # All agents run in sandboxed environments for security
+  # Claude runs unsandboxed on the runner host; see docs/agents/security.md
   autonomous_mode: true  # Enables non-interactive flags like --dangerously-skip-permissions
 
   # Confirm running in sandboxed environment

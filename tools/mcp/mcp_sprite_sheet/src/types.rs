@@ -27,6 +27,13 @@ pub const MAX_CANVAS_DIM: u32 = 4096;
 /// for a flood fill of an empty canvas in the low hundreds of MB.
 pub const MAX_CANVAS_PIXELS: u64 = 2048 * 2048;
 
+/// Maximum number of layers in one project.
+pub const MAX_LAYERS: usize = 256;
+
+/// Maximum stored pixels summed over all layers of one project (four fully
+/// painted layers at the largest canvas, about 450 MB in memory).
+pub const MAX_PROJECT_PIXELS: usize = 4 * MAX_CANVAS_PIXELS as usize;
+
 /// Sparse pixel storage: `(x, y)` -> palette color index.
 pub type PixelMap = HashMap<(u32, u32), u8>;
 
@@ -49,6 +56,23 @@ pub struct SpriteProject {
     /// Runtime-only undo/redo history.
     #[serde(skip)]
     pub history: History,
+}
+
+impl SpriteProject {
+    /// Copy without the undo history. Cheap: pixel maps are shared, not copied.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            format_version: self.format_version,
+            name: self.name.clone(),
+            canvas: self.canvas.clone(),
+            grid: self.grid.clone(),
+            palette: self.palette.clone(),
+            layers: self.layers.clone(),
+            sprites: self.sprites.clone(),
+            animations: self.animations.clone(),
+            history: History::default(),
+        }
+    }
 }
 
 fn legacy_format_version() -> u32 {
@@ -333,51 +357,53 @@ mod pixel_serde {
         seq.end()
     }
 
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Repr {
-        Triples(Vec<[u32; 3]>),
-        Map(HashMap<String, u32>),
+    /// Reads either form straight into the map. (An untagged enum would buffer
+    /// the whole array first, which costs gigabytes for a large project.)
+    struct PixelsVisitor;
+
+    fn color<E: de::Error>(x: u32, y: u32, c: u32) -> Result<u8, E> {
+        u8::try_from(c).map_err(|_| E::custom(format!("pixel ({x},{y}): color index {c} > 255")))
+    }
+
+    impl<'de> de::Visitor<'de> for PixelsVisitor {
+        type Value = PixelMap;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(
+                "an array of [x, y, color_index] triples or a map of \"x,y\" -> color_index",
+            )
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<PixelMap, A::Error> {
+            let mut map = PixelMap::new();
+            while let Some([x, y, c]) = seq.next_element::<[u32; 3]>()? {
+                map.insert((x, y), color(x, y, c)?);
+            }
+            Ok(map)
+        }
+
+        fn visit_map<A: de::MapAccess<'de>>(self, mut m: A) -> Result<PixelMap, A::Error> {
+            let mut map = PixelMap::new();
+            while let Some((k, c)) = m.next_entry::<String, u32>()? {
+                let (xs, ys) = k.split_once(',').ok_or_else(|| {
+                    de::Error::custom(format!("pixel key '{k}' is not of the form \"x,y\""))
+                })?;
+                let x: u32 = xs
+                    .trim()
+                    .parse()
+                    .map_err(|_| de::Error::custom(format!("pixel key '{k}': bad x coordinate")))?;
+                let y: u32 = ys
+                    .trim()
+                    .parse()
+                    .map_err(|_| de::Error::custom(format!("pixel key '{k}': bad y coordinate")))?;
+                map.insert((x, y), color(x, y, c)?);
+            }
+            Ok(map)
+        }
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<PixelMap>, D::Error> {
-        let repr = Repr::deserialize(d).map_err(|_| {
-            de::Error::custom(
-                "layer pixels must be an array of [x, y, color_index] triples \
-                 or a map of \"x,y\" -> color_index",
-            )
-        })?;
-        let mut map = PixelMap::new();
-        match repr {
-            Repr::Triples(v) => {
-                map.reserve(v.len());
-                for [x, y, c] in v {
-                    let c = u8::try_from(c).map_err(|_| {
-                        de::Error::custom(format!("pixel ({x},{y}): color index {c} > 255"))
-                    })?;
-                    map.insert((x, y), c);
-                }
-            },
-            Repr::Map(m) => {
-                map.reserve(m.len());
-                for (k, c) in m {
-                    let (xs, ys) = k.split_once(',').ok_or_else(|| {
-                        de::Error::custom(format!("pixel key '{k}' is not of the form \"x,y\""))
-                    })?;
-                    let x: u32 = xs.trim().parse().map_err(|_| {
-                        de::Error::custom(format!("pixel key '{k}': bad x coordinate"))
-                    })?;
-                    let y: u32 = ys.trim().parse().map_err(|_| {
-                        de::Error::custom(format!("pixel key '{k}': bad y coordinate"))
-                    })?;
-                    let c = u8::try_from(c).map_err(|_| {
-                        de::Error::custom(format!("pixel ({x},{y}): color index {c} > 255"))
-                    })?;
-                    map.insert((x, y), c);
-                }
-            },
-        }
-        Ok(Arc::new(map))
+        d.deserialize_any(PixelsVisitor).map(Arc::new)
     }
 }
 

@@ -198,8 +198,9 @@ pub fn run(args: FailureArgs) -> Result<()> {
             let _ = common::post_comment(
                 args.pr_number,
                 &format!(
-                    "**Push failed** after retries: `{e}`\n\n\
-                     The commit exists locally but was not pushed. Manual intervention required."
+                    "**Push failed** after retries:\n\n```\n{e}\n```\n\n\
+                     The commit exists locally but was not pushed. Manual intervention required.\n\n\
+                     <!-- agent-metadata:type=failure-fix-push-failure -->"
                 ),
             );
             project::set_github_output("pushed", "false");
@@ -398,7 +399,7 @@ fn format_handler_comment(iteration: u32, made_changes: bool, sha: &str, failure
         format!(
             "## Failure Handler Agent (Iteration {next})\n\
              <!-- agent-metadata:type=failure-fix:iteration={next} -->\n\n\
-             **Status:** Changes committed, pushing...\n\n\
+             **Status:** Changes committed\n\n\
              **Commit:** `{sha}`\n\n\
              **Failures addressed:**\n{failures}\n\n---\n\
              *Automated fix in response to CI pipeline failures.*"
@@ -407,7 +408,7 @@ fn format_handler_comment(iteration: u32, made_changes: bool, sha: &str, failure
         format!(
             "## Failure Handler Agent (Iteration {next})\n\
              <!-- agent-metadata:type=failure-fix:iteration={next} -->\n\n\
-             **Status:** No changes needed\n\n\
+             **Status:** No changes made\n\n\
              The agent analyzed the failures but no automated fixes could be applied.\n\n---\n\
              *Manual intervention may be required.*"
         )
@@ -584,5 +585,8 @@ mod tests {
         let c = format_handler_comment(2, true, "abc1234", "- format");
         assert!(c.contains("<!-- agent-metadata:type=failure-fix:iteration=3 -->"));
         assert!(c.contains("`abc1234`"));
+        // Posted before the push.
+        assert!(!c.contains("pushing"), "{c}");
+        assert!(format_handler_comment(2, false, "", "").contains("No changes made"));
     }
 }

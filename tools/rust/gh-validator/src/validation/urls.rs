@@ -276,17 +276,10 @@ impl UrlValidator {
             // Need to escape special regex chars in URL
             let escaped_url = regex::escape(url);
 
-            // Pattern for ![alt text](url) or ![alt text](url "title") - captures the whole thing
-            // Optional title can be quoted with " or '
-            let pattern = format!(r#"!\[[^\]]*\]\({}\s*(?:["'][^"']*["'])?\)"#, escaped_url);
+            // `![alt](url)` or `![alt](url "title")`, with an optional
+            // backslash before the `!`.
+            let pattern = format!(r#"\\?!\[[^\]]*\]\({escaped_url}\s*(?:["'][^"']*["'])?\)"#);
             if let Ok(re) = Regex::new(&pattern) {
-                result = re.replace_all(&result, "").to_string();
-            }
-
-            // Also handle escaped variant \![alt text](url) or \![alt text](url "title")
-            let escaped_pattern =
-                format!(r#"\\!\[[^\]]*\]\({}\s*(?:["'][^"']*["'])?\)"#, escaped_url);
-            if let Ok(re) = Regex::new(&escaped_pattern) {
                 result = re.replace_all(&result, "").to_string();
             }
         }
@@ -411,6 +404,14 @@ mod tests {
         let text = "![Image](https://example.com/normal/image.png)";
         let urls = UrlValidator::extract_reaction_urls(text);
         assert!(urls.is_empty()); // "reaction" or "Media" not in URL
+    }
+
+    #[test]
+    fn test_strip_leaves_no_backslash_behind() {
+        let content = r"\![Reaction](https://invalid.example.com/reaction/a.png)";
+        let (result, removed) = UrlValidator::default().strip_invalid_images(content);
+        assert_eq!(result, "");
+        assert_eq!(removed.len(), 1);
     }
 
     #[test]

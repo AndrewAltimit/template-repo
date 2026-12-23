@@ -526,6 +526,94 @@ mod execute_path_tests {
     }
 
     #[tokio::test]
+    async fn animation_exports_are_bounded_as_a_whole() {
+        let h = harness();
+        call(
+            &h,
+            "sprite_create_project",
+            json!({ "name": "big", "width": 128, "height": 128, "cell_width": 128, "cell_height": 128 }),
+        )
+        .await;
+        call(
+            &h,
+            "sprite_define_sprite",
+            json!({ "name": "big", "sprite_name": "f", "grid_x": 0, "grid_y": 0 }),
+        )
+        .await;
+        call(
+            &h,
+            "sprite_define_animation",
+            json!({ "name": "big", "anim_name": "a", "frames": vec![json!({ "sprite_id": "f" }); 20] }),
+        )
+        .await;
+        // Each 4096x4096 frame is within the limit, but 20 of them are not.
+        for tool in ["sprite_export_gif", "sprite_render_animation_frames"] {
+            let err = call_err(
+                &h,
+                tool,
+                json!({ "name": "big", "animation_id": "a", "scale": 32 }),
+            )
+            .await;
+            assert!(err.contains("add up to"), "{tool}: {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn out_of_range_counts_are_rejected_not_clamped() {
+        let h = harness();
+        setup(&h).await;
+        for (tool, args) in [
+            ("sprite_undo", json!({ "name": "hero", "steps": 0 })),
+            ("sprite_undo", json!({ "name": "hero", "steps": 51 })),
+            ("sprite_trim_edges", json!({ "name": "hero", "passes": 11 })),
+            (
+                "sprite_import_image",
+                json!({ "name": "x", "image_path": "x.png", "max_colors": 257 }),
+            ),
+        ] {
+            let err = call_err(&h, tool, args).await;
+            assert!(err.contains("out of range"), "{tool}: {err}");
+        }
+        let r = call(&h, "sprite_project_status", json!({ "name": "hero" })).await;
+        assert_eq!(r["undo_depth"], 1, "nothing was undone");
+    }
+
+    #[tokio::test]
+    async fn large_projects_are_saved_to_a_file_not_inlined() {
+        let h = harness();
+        call(
+            &h,
+            "sprite_create_project",
+            json!({ "name": "big", "width": 1024, "height": 512 }),
+        )
+        .await;
+        call(
+            &h,
+            "sprite_add_layer",
+            json!({ "name": "big", "layer_name": "l" }),
+        )
+        .await;
+        call(
+            &h,
+            "sprite_flood_fill",
+            json!({ "name": "big", "layer_id": "l", "x": 0, "y": 0, "color_index": 1 }),
+        )
+        .await;
+        let err = call_err(&h, "sprite_save_project", json!({ "name": "big" })).await;
+        assert!(err.contains("filename"), "{err}");
+        let r = call(
+            &h,
+            "sprite_save_project",
+            json!({ "name": "big", "filename": "big" }),
+        )
+        .await;
+        assert!(r.get("project_data").is_none());
+        assert!(r["project_data_omitted"].is_string());
+        let r = call(&h, "sprite_load_project", json!({ "file": "big.json" })).await;
+        assert_eq!(r["total_pixels"], 1024 * 512);
+    }
+
+    #[tokio::test]
     async fn get_pixels_grid_readback() {
         let h = harness();
         let layer = setup(&h).await;

@@ -21,6 +21,11 @@ env:
   DOCKER_BUILDKIT: 1
   COMPOSE_DOCKER_CLI_BUILD: 1
 
+# "bash" (not the default) turns on pipefail, so a failed curl fails its step
+defaults:
+  run:
+    shell: bash
+
 jobs:
   check-server-availability:
     name: Check Gaea2 Server Availability
@@ -64,18 +69,18 @@ jobs:
       - name: Test MCP server health endpoint
         run: |
           echo "Testing Gaea2 MCP server health..."
-          curl -f -s "${{ env.GAEA2_MCP_URL }}/health" | jq . || echo "Health check response received"
+          curl -f -s "${{ env.GAEA2_MCP_URL }}/health" | jq .
 
       - name: Test MCP tools listing
         run: |
           echo "Testing MCP tools listing..."
-          curl -f -s "${{ env.GAEA2_MCP_URL }}/mcp/tools" | jq . || echo "Tools listing response received"
+          curl -f -s "${{ env.GAEA2_MCP_URL }}/mcp/tools" | jq .
 
       - name: Test create_gaea2_project tool
         id: test-create-project
         run: |
           echo "Testing create_gaea2_project tool..."
-          RESPONSE=$(curl -s -X POST "${{ env.GAEA2_MCP_URL }}/mcp/call" \
+          RESPONSE=$(curl -f -s -X POST "${{ env.GAEA2_MCP_URL }}/mcp/execute" \
             -H "Content-Type: application/json" \
             -d '{
               "tool": "create_gaea2_project",
@@ -83,7 +88,7 @@ jobs:
                 "project_name": "ci_test_project",
                 "nodes": [
                   {"id": 100, "type": "Mountain", "name": "Mountain"},
-                  {"id": 101, "type": "Output", "name": "Output"}
+                  {"id": 101, "type": "Export", "name": "Export"}
                 ],
                 "connections": [
                   {"from_node": 100, "to_node": 101}
@@ -91,36 +96,36 @@ jobs:
               }
             }')
           echo "Response: $RESPONSE"
-          echo "$RESPONSE" | jq -e '.content' && echo "Create project succeeded"
+          echo "$RESPONSE" | jq -e '.success' && echo "Create project succeeded"
 
       - name: Test list_gaea2_templates tool
         run: |
           echo "Testing list_gaea2_templates tool..."
-          curl -s -X POST "${{ env.GAEA2_MCP_URL }}/mcp/call" \
+          curl -f -s -X POST "${{ env.GAEA2_MCP_URL }}/mcp/execute" \
             -H "Content-Type: application/json" \
             -d '{
               "tool": "list_gaea2_templates",
               "arguments": {}
-            }' | jq .
+            }' | jq -e 'if .success then . else error(tostring) end'
 
       - name: Test validate_and_fix_workflow tool
         run: |
           echo "Testing validate_and_fix_workflow tool..."
-          curl -s -X POST "${{ env.GAEA2_MCP_URL }}/mcp/call" \
+          curl -f -s -X POST "${{ env.GAEA2_MCP_URL }}/mcp/execute" \
             -H "Content-Type: application/json" \
             -d '{
               "tool": "validate_and_fix_workflow",
               "arguments": {
                 "nodes": [
                   {"id": 1, "type": "Mountain", "name": ""},
-                  {"id": 2, "type": "Output", "name": "Output"}
+                  {"id": 2, "type": "Export", "name": "Export"}
                 ],
                 "connections": [
                   {"from_node": 1, "to_node": 2}
                 ],
                 "strict_mode": false
               }
-            }' | jq .
+            }' | jq -e 'if .success then . else error(tostring) end'
 
       - name: Generate Test Summary
         if: always()

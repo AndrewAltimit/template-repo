@@ -2,10 +2,10 @@
 //! frames, animated GIF, and texture atlas (PNG + JSON metadata).
 //!
 //! Every tool writes its files into the server's output directory (plain
-//! file names only) and, unless `inline=false` or the image is larger than
+//! file names only) and, unless `inline=false` or the images exceed
 //! [`MAX_INLINE_BYTES`], also returns the image inline as base64.
-//! Compositing happens under a read lock; encoding and file I/O run after the
-//! lock is released, with encoding on the blocking thread pool.
+//! The store lock is held only to take a snapshot; compositing, scaling and
+//! encoding run on the blocking thread pool.
 
 use image::RgbaImage;
 use mcp_core::prelude::*;
@@ -19,17 +19,37 @@ use crate::files;
 use crate::geometry;
 use crate::persist;
 use crate::render;
-use crate::types::{LoopMode, OverlayOptions};
+use crate::types::{LoopMode, OverlayOptions, SpriteProject};
 
-/// Images larger than this (encoded) are written to disk but not inlined.
+/// Encoded image bytes one call may return inline; the rest is only on disk.
 pub const MAX_INLINE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Encode on the blocking pool.
-async fn encode_png(img: RgbaImage) -> Result<Vec<u8>> {
-    tokio::task::spawn_blocking(move || render::encode_png(&img))
+/// Run `f` on a snapshot of the project, on the blocking pool and without the
+/// store lock, which every edit needs. Errors from `f` are invalid parameters.
+async fn on_snapshot<T: Send + 'static>(
+    ctx: &Ctx,
+    name: &str,
+    f: impl FnOnce(&SpriteProject) -> std::result::Result<T, String> + Send + 'static,
+) -> Result<T> {
+    let project = get(&*ctx.store.read().await, name)?.snapshot();
+    tokio::task::spawn_blocking(move || f(&project))
+        .await
+        .map_err(|e| MCPError::Internal(format!("render task failed: {e}")))?
+        .map_err(invalid)
+}
+
+/// Run an encoder on the blocking pool.
+async fn encode(
+    f: impl FnOnce() -> std::result::Result<Vec<u8>, String> + Send + 'static,
+) -> Result<Vec<u8>> {
+    tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| MCPError::Internal(format!("encode task failed: {e}")))?
         .map_err(MCPError::Internal)
+}
+
+async fn encode_png(img: RgbaImage) -> Result<Vec<u8>> {
+    encode(move || render::encode_png(&img)).await
 }
 
 /// Write bytes to the output dir and return the path as a string.
@@ -41,18 +61,28 @@ async fn write(ctx: &Ctx, filename: &str, bytes: Vec<u8>) -> Result<String> {
 }
 
 /// Build a result: JSON metadata text plus optional inline images.
-fn result(meta: Value, images: Vec<(Vec<u8>, &str)>, inline: bool) -> Result<ToolResult> {
-    let mut content = vec![Content::json(&meta)?];
+///
+/// Images are inlined in order until [`MAX_INLINE_BYTES`] in total is used up;
+/// `inline_omitted` counts the ones left out.
+fn result(mut meta: Value, images: Vec<(Vec<u8>, &str)>, inline: bool) -> Result<ToolResult> {
+    let mut content = Vec::new();
     if inline {
+        let mut budget = MAX_INLINE_BYTES;
+        let total = images.len();
         for (bytes, mime) in images {
-            if bytes.len() <= MAX_INLINE_BYTES {
+            if let Some(left) = budget.checked_sub(bytes.len()) {
+                budget = left;
                 content.push(Content::Image {
                     data: render::to_base64(&bytes),
                     mime_type: mime.to_string(),
                 });
             }
         }
+        if content.len() < total {
+            meta["inline_omitted"] = json!(total - content.len());
+        }
     }
+    content.insert(0, Content::json(&meta)?);
     Ok(ToolResult::with_content(content))
 }
 
@@ -113,26 +143,26 @@ sprite_tool! {
             let overlays = a.overlays.unwrap_or_default();
             let fname = files::output_name(a.filename.as_deref(), &format!("{}_render", a.name), "png")
                 .map_err(invalid)?;
-            let img = {
-                let store = ctx.store.read().await;
-                let p = get(&store, &a.name)?;
-                let (x0, y0, x1, y1) = match a.region {
+            let region = a.region;
+            let img = on_snapshot(ctx, &a.name, move |p| {
+                let (x0, y0, x1, y1) = match region {
                     Some(r) => {
                         let r: engine::Region = r.into();
-                        r.check().map_err(invalid)?;
+                        r.check()?;
                         geometry::clip_rect(r.x, r.y, r.width, r.height, p.canvas.width, p.canvas.height)
-                            .ok_or_else(|| invalid("Region lies entirely outside the canvas".into()))?
+                            .ok_or("Region lies entirely outside the canvas")?
                     },
                     None => (0, 0, p.canvas.width, p.canvas.height),
                 };
                 let (w, h) = (x1 - x0, y1 - y0);
-                render::check_output_size(w, h, scale).map_err(invalid)?;
+                render::check_output_size(w, h, scale)?;
                 let mut img = render::scale_nearest(&render::composite_region(p, x0, y0, w, h), scale);
                 if overlays.any() {
                     render::draw_overlays(&mut img, p, &overlays, (i64::from(x0), i64::from(y0)), scale);
                 }
-                img
-            };
+                Ok(img)
+            })
+            .await?;
             let (w, h) = (img.width(), img.height());
             let png = encode_png(img).await?;
             let file = write(ctx, &fname, png.clone()).await?;
@@ -192,21 +222,20 @@ sprite_tool! {
         execute: |ctx, a: RenderSpriteArgs| {
             let scale = scale_of(a.scale);
             let overlays = a.overlays.unwrap_or_default();
-            let (img, fname, sprite_name) = {
-                let store = ctx.store.read().await;
-                let p = get(&store, &a.name)?;
-                let i = engine::resolve_sprite(p, &a.sprite_id).map_err(invalid)?;
-                let s = &p.sprites[i];
-                let fname = files::output_name(a.filename.as_deref(), &format!("{}_{}", a.name, s.name), "png")
-                    .map_err(invalid)?;
+            let (project_name, sprite_id, filename) = (a.name.clone(), a.sprite_id, a.filename);
+            let (img, fname, sprite_name) = on_snapshot(ctx, &a.name, move |p| {
+                let s = &p.sprites[engine::resolve_sprite(p, &sprite_id)?];
+                let fname =
+                    files::output_name(filename.as_deref(), &format!("{project_name}_{}", s.name), "png")?;
                 let (x, y, w, h) = engine::sprite_pixel_bounds(p, s);
-                render::check_output_size(w, h, scale).map_err(invalid)?;
+                render::check_output_size(w, h, scale)?;
                 let mut img = render::scale_nearest(&render::composite_region(p, x, y, w, h), scale);
                 if overlays.any() {
                     render::draw_overlays(&mut img, p, &overlays, (i64::from(x), i64::from(y)), scale);
                 }
-                (img, fname, s.name.clone())
-            };
+                Ok((img, fname, s.name.clone()))
+            })
+            .await?;
             let (w, h) = (img.width(), img.height());
             let png = encode_png(img).await?;
             let file = write(ctx, &fname, png.clone()).await?;
@@ -232,15 +261,23 @@ struct FrameImage {
 
 /// Composite the sheet once and crop every frame of an animation.
 fn animation_frames(
-    p: &crate::types::SpriteProject,
+    p: &SpriteProject,
     anim_key: &str,
     scale: u32,
 ) -> std::result::Result<(crate::types::AnimationDef, Vec<FrameImage>), String> {
+    if scale == 0 || scale > render::MAX_SCALE {
+        return Err(format!("scale must be between 1 and {}", render::MAX_SCALE));
+    }
     let ai = engine::resolve_animation(p, anim_key)?;
     let anim = p.animations[ai].clone();
     if anim.frames.is_empty() {
         return Err(format!("Animation '{}' has no frames", anim.name));
     }
+    render::check_total_pixels(anim.frames.iter().filter_map(|f| {
+        let s = p.sprites.iter().find(|s| s.id == f.sprite_id)?;
+        let (_, _, w, h) = engine::sprite_pixel_bounds(p, s);
+        Some((w.saturating_mul(scale), h.saturating_mul(scale)))
+    }))?;
     let sheet = render::composite(p);
     let mut out = Vec::with_capacity(anim.frames.len());
     for (i, f) in anim.frames.iter().enumerate() {
@@ -298,11 +335,9 @@ sprite_tool! {
         }),
         execute: |ctx, a: RenderFramesArgs| {
             let scale = scale_of(a.scale);
-            let (anim, frames) = {
-                let store = ctx.store.read().await;
-                let p = get(&store, &a.name)?;
-                animation_frames(p, &a.animation_id, scale).map_err(invalid)?
-            };
+            let animation_id = a.animation_id;
+            let (anim, frames) =
+                on_snapshot(ctx, &a.name, move |p| animation_frames(p, &animation_id, scale)).await?;
             let stem = files::safe_stem(&format!("{}_{}", a.name, anim.name));
             let mut images = Vec::new();
             let mut paths = Vec::new();
@@ -323,13 +358,16 @@ sprite_tool! {
                 let h = frames.iter().map(|f| f.img.height()).max().unwrap_or(0);
                 let w = u32::try_from(w).unwrap_or(u32::MAX);
                 render::check_output_size(w, h, 1).map_err(invalid)?;
-                let mut strip = RgbaImage::new(w, h);
-                let mut x = 0i64;
-                for f in &frames {
-                    image::imageops::replace(&mut strip, &f.img, x, 0);
-                    x += i64::from(f.img.width());
-                }
-                let png = encode_png(strip).await?;
+                let png = encode(move || {
+                    let mut strip = RgbaImage::new(w, h);
+                    let mut x = 0i64;
+                    for f in &frames {
+                        image::imageops::replace(&mut strip, &f.img, x, 0);
+                        x += i64::from(f.img.width());
+                    }
+                    render::encode_png(&strip)
+                })
+                .await?;
                 Some(write(ctx, &format!("{stem}_strip.png"), png).await?)
             } else {
                 None
@@ -338,7 +376,7 @@ sprite_tool! {
                 json!({
                     "animation": anim.name,
                     "loop_mode": anim.loop_mode,
-                    "frame_count": frames.len(),
+                    "frame_count": timing.len(),
                     "total_duration_ms": anim.total_duration_ms(),
                     "files": paths,
                     "strip_file": strip_file,
@@ -387,45 +425,40 @@ sprite_tool! {
         }),
         execute: |ctx, a: ExportGifArgs| {
             let scale = scale_of(a.scale);
-            let (anim, frames) = {
-                let store = ctx.store.read().await;
-                let p = get(&store, &a.name)?;
-                animation_frames(p, &a.animation_id, scale).map_err(invalid)?
-            };
+            let animation_id = a.animation_id;
+            let (anim, frames) =
+                on_snapshot(ctx, &a.name, move |p| animation_frames(p, &animation_id, scale)).await?;
             let fname = files::output_name(a.filename.as_deref(), &format!("{}_{}", a.name, anim.name), "gif")
                 .map_err(invalid)?;
             let mut seq: Vec<(RgbaImage, u32)> =
-                frames.iter().map(|f| (f.img.clone(), f.duration_ms)).collect();
-            if anim.loop_mode == LoopMode::PingPong && seq.len() > 2 {
-                let back: Vec<(RgbaImage, u32)> = seq[1..seq.len() - 1].iter().rev().cloned().collect();
-                seq.extend(back);
-            }
-            let frame_count = seq.len();
+                frames.into_iter().map(|f| (f.img, f.duration_ms)).collect();
             // GIF frames must share one size; pad smaller frames (top-left aligned).
             let w = seq.iter().map(|f| f.0.width()).max().unwrap_or(1);
             let h = seq.iter().map(|f| f.0.height()).max().unwrap_or(1);
-            let seq: Vec<(RgbaImage, u32)> = seq
-                .into_iter()
-                .map(|(img, ms)| {
-                    if img.width() == w && img.height() == h {
-                        (img, ms)
-                    } else {
-                        (render::crop_padded(&img, 0, 0, w, h), ms)
-                    }
-                })
-                .collect();
+            let ping_pong = anim.loop_mode == LoopMode::PingPong && seq.len() > 2;
+            let gif_frames = if ping_pong { 2 * seq.len() - 2 } else { seq.len() };
+            render::check_total_pixels(std::iter::repeat_n((w, h), gif_frames)).map_err(invalid)?;
             let repeat = anim.loop_mode != LoopMode::Once;
-            let gif = tokio::task::spawn_blocking(move || render::encode_gif(seq, repeat))
-                .await
-                .map_err(|e| MCPError::Internal(format!("encode task failed: {e}")))?
-                .map_err(MCPError::Internal)?;
+            let gif = encode(move || {
+                for (img, _) in &mut seq {
+                    if img.dimensions() != (w, h) {
+                        *img = render::crop_padded(img, 0, 0, w, h);
+                    }
+                }
+                if ping_pong {
+                    let back: Vec<_> = seq[1..seq.len() - 1].iter().rev().cloned().collect();
+                    seq.extend(back);
+                }
+                render::encode_gif(seq, repeat)
+            })
+            .await?;
             let file = write(ctx, &fname, gif.clone()).await?;
             result(
                 json!({
                     "file": file,
                     "animation": anim.name,
                     "loop_mode": anim.loop_mode,
-                    "gif_frames": frame_count,
+                    "gif_frames": gif_frames,
                     "width": w,
                     "height": h,
                     "bytes": gif.len()
@@ -485,13 +518,13 @@ sprite_tool! {
                 None => files::safe_stem(&format!("{}_atlas", a.name)),
             };
             let png_name = format!("{stem}.png");
-            let (img, meta) = {
-                let store = ctx.store.read().await;
-                let p = get(&store, &a.name)?;
-                render::check_output_size(p.canvas.width, p.canvas.height, scale).map_err(invalid)?;
+            let image_file = png_name.clone();
+            let (img, meta) = on_snapshot(ctx, &a.name, move |p| {
+                render::check_output_size(p.canvas.width, p.canvas.height, scale)?;
                 let img = render::scale_nearest(&render::composite(p), scale);
-                (img, persist::atlas_json(p, &png_name, scale))
-            };
+                Ok((img, persist::atlas_json(p, &image_file, scale)))
+            })
+            .await?;
             let png = encode_png(img).await?;
             let png_file = write(ctx, &png_name, png.clone()).await?;
             let json_bytes = serde_json::to_vec_pretty(&meta)

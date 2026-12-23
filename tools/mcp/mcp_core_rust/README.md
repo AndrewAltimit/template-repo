@@ -12,13 +12,20 @@ failure modes (panics, timeouts, malformed input).
 | Mode | Description |
 |------|-------------|
 | **stdio** | Newline-delimited JSON-RPC over stdin/stdout (how `.mcp.json` launches servers) |
-| **standalone** | MCP over HTTP (Streamable HTTP, JSON responses) plus a simple REST API (default) |
+| **standalone** | MCP over HTTP (Streamable HTTP) plus a simple REST API (default) |
 | **server** | REST API only - no MCP protocol |
 | **client** | MCP proxy that forwards tool calls to a REST backend |
 
-Protocol support: MCP revisions `2025-11-25`, `2025-06-18`, `2025-03-26` and
-`2024-11-05` (the client's requested revision is echoed if supported, otherwise
-the latest is offered). Only the `tools` capability is advertised.
+Protocol support, for the `tools` capability only:
+
+- `2026-07-28` (current, stateless): each request declares its version in
+  `params._meta`; `server/discover` and `subscriptions/listen` are implemented.
+- `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` (`initialize`
+  handshake): the requested revision is echoed if supported, otherwise
+  `2025-11-25` is offered. The 2024-11-05 HTTP+SSE transport is not provided.
+
+Both kinds of client are served at the same time without configuration. See
+[Conformance](#conformance) for how this is checked.
 
 ## Crates
 
@@ -28,6 +35,7 @@ the latest is offered). Only the `tools` capability is advertised.
 | `mcp-macros` | `#[mcp_tool]` procedural macro for typed tool definitions |
 | `mcp-client` | REST client used by client (proxy) mode |
 | `mcp-testing` | `TestServer`, `MockTool` and assertion helpers |
+| `paste-shim` | Stand-in for the unmaintained `paste` crate, patched in by servers that depend on `fastembed` |
 | `mcp-ai-consult` | Shared 4-tool framework for the AI consultation servers (implement `AiIntegration::start_consult`/`finish_consult` so a long consultation does not hold the integration lock) |
 
 ## Quick Start
@@ -205,8 +213,8 @@ methods, e.g. `fn annotations(&self) -> Option<ToolAnnotations> { Some(ToolAnnot
 ### Progress notifications
 
 Inside `execute`, report progress for long operations. It is a no-op unless
-the client sent a progress token and the transport can push notifications
-(STDIO can; plain HTTP JSON responses cannot):
+the client sent a progress token (over HTTP it must also accept
+`text/event-stream`; the call is then answered with an event stream):
 
 ```rust
 for (i, frame) in frames.iter().enumerate() {
@@ -216,7 +224,8 @@ for (i, frame) in frames.iter().enumerate() {
 ```
 
 The context is task-local: capture `mcp_core::context::current()` before moving
-work onto a `tokio::spawn`ed task.
+work onto a `tokio::spawn`ed task. Once the request has been answered or
+cancelled, further notifications for it are dropped.
 
 ### Create a Server
 
@@ -228,7 +237,7 @@ use std::time::Duration;
 #[derive(Parser)]
 struct Args {
     #[command(flatten)]
-    server: MCPServerArgs, // --mode, --port, --backend-url, --log-level
+    server: MCPServerArgs, // --mode, --host, --port, --backend-url, --log-level
 }
 
 #[tokio::main]
@@ -249,8 +258,9 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-Other builder options: `.host(IpAddr)` (HTTP bind address, default `0.0.0.0`),
-`.tools_boxed(iter)` (register a `Vec<BoxedTool>`, e.g. from
+`tool_timeout` applies in every mode. Other builder options: `.host(IpAddr)`
+(HTTP bind address, default `0.0.0.0`), `.http_options(HttpOptions)` (see
+[HTTP access control](#http-access-control)), `.tools_boxed(iter)` (register a `Vec<BoxedTool>`, e.g. from
 `mcp_ai_consult::make_tools`), and `.into_handler()` on the built server to get
 the protocol handler without a transport. HTTP modes shut down gracefully on
 Ctrl-C/SIGTERM; `mcp_core::server::shutdown_signal()` is public for servers
@@ -283,23 +293,37 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
 | Unknown method | `-32601` Method not found |
 | Bad `tools/call` params, unknown tool name | `-32602` Invalid params |
 | Tool returns `Err`, panics, or exceeds `tool_timeout` | Result with `isError: true` |
+| Panic outside `execute` (e.g. in `schema()`) | `-32603` Internal error |
+| Unknown protocol version | `-32022`, listing the supported versions (HTTP: `400`) |
 | Notification / client response | No response (HTTP: `202 Accepted`) |
-| Batch (array) | Array of responses; members processed concurrently |
-| `ping` | `{}` |
-| `resources/list`, `prompts/list` | Empty lists (capabilities not advertised) |
+| Batch (array) | Array of responses; members processed concurrently (`-32600` for `2026-07-28` requests) |
+| `ping` | `{}` (handshake revisions only) |
+| `resources/list`, `prompts/list` | Empty lists for handshake clients (capabilities not advertised) |
 
 STDIO specifics: requests run concurrently (a slow tool does not block `ping`),
 `notifications/cancelled` aborts the matching request and suppresses its
 response, `\r\n` and blank lines are tolerated, invalid UTF-8 is a parse error,
 and on EOF in-flight requests get up to 30 s to finish so their responses are
-still written. Never write to stdout from a tool (`println!` corrupts the
+still written. SIGTERM or Ctrl-C cancels in-flight requests and exits at once
+(needed as PID 1 in a container, where SIGTERM is otherwise ignored). Set
+`kill_on_drop(true)` on child processes so a cancelled tool does not leave them
+running. Never write to stdout from a tool (`println!` corrupts the
 protocol stream); logging goes to stderr.
+
+HTTP specifics: closing the connection cancels the request
+(`notifications/cancelled` is accepted but has no effect). A request with an
+unknown or terminated `Mcp-Session-Id` gets `404`, so the client initializes
+again; the header is otherwise optional. `2026-07-28` requests must repeat the
+version, method and tool name in the `MCP-Protocol-Version`, `Mcp-Method` and
+`Mcp-Name` headers (`400` and `-32020` on mismatch), unknown methods get `404`,
+and there are no sessions. Tool schemas may mark properties with `x-mcp-header`;
+the matching `Mcp-Param-*` headers are then validated.
 
 ## HTTP Endpoints
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/mcp`, `/messages`, `/mcp/rpc` | POST | MCP JSON-RPC (Streamable HTTP, JSON responses); `initialize` issues `Mcp-Session-Id` |
+| `/mcp`, `/messages`, `/mcp/rpc` | POST | MCP JSON-RPC (Streamable HTTP); `initialize` issues `Mcp-Session-Id` |
 | `/mcp`, `/messages` | DELETE | Terminate the session in `Mcp-Session-Id` |
 | `/mcp` | GET | `405` (no server-initiated SSE stream) |
 | `/health` | GET | Health check |
@@ -310,12 +334,29 @@ protocol stream); logging goes to stderr.
 Server (REST-only) mode instead serves `GET /health`, `GET /tools`,
 `POST /tools/{name}/call` and `POST /execute`.
 
+### HTTP access control
+
+These apply to every HTTP mode of every server; no code is needed. To set them
+in code instead, pass `HttpOptions` to the builder.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `MCP_ALLOWED_ORIGINS` | loopback only | Comma-separated browser origins to accept as well (`https://dash.example.com`), or `*`. Others get `403`. Requests without an `Origin` header (curl, SDKs, Claude Code) are not affected |
+| `MCP_AUTH_TOKEN` | none | Require `Authorization: Bearer <token>` on everything except `/health` |
+| `MCP_BACKEND_AUTH_TOKEN` | none | Client mode: the token to send to the backend |
+| `MCP_MAX_BODY_BYTES` | 268435456 (256 MiB) | Larger request bodies get `413` |
+
+The server binds to all interfaces by default because containers need that, and
+without a token anyone who can reach the port can call every tool. Pass
+`--host 127.0.0.1` when running outside a container.
+
 ## CLI Arguments
 
 All servers that flatten `MCPServerArgs` support:
 
 ```
 --mode <MODE>         standalone, server, client, stdio [default: standalone]
+--host <HOST>         HTTP bind address [default: 0.0.0.0]
 --port <PORT>         Port to listen on [default: 8000]
 --backend-url <URL>   Backend URL (required for client mode)
 --log-level <LEVEL>   Log level [default: info]; RUST_LOG takes precedence
@@ -346,8 +387,34 @@ let resp = server.rpc("tools/call", json!({"name": "my_tool", "arguments": {}}))
 assert_eq!(resp["result"]["isError"], true);
 ```
 
+To check what a `MockTool` was called with, keep an `Arc<MockTool>` and register
+a clone of it with `.with_tool_boxed(Arc::<MockTool>::clone(&mock))`.
+
 See `mcp_sprite_sheet`'s `execute_path_tests` for a worked example that drives
 a multi-tool workflow over a shared store.
+
+### Conformance
+
+`examples/conformance_server.rs` is a fixture for the official
+[conformance suite](https://github.com/modelcontextprotocol/conformance):
+
+```bash
+cargo run --example conformance_server -- --port 8080
+npx @modelcontextprotocol/conformance@0.2.0 server --url http://localhost:8080/mcp \
+  --spec-version 2026-07-28 --scenario http-header-validation
+```
+
+With suite 0.2.0, these scenarios pass:
+
+| Revision | Scenarios |
+|----------|-----------|
+| `2026-07-28` | `http-header-validation`, `http-custom-header-server-validation`, `dns-rebinding-protection`, `json-schema-2020-12`, `server-sse-multiple-streams`, `tools-list`, `tools-call-{simple-text,image,error,with-progress}` |
+| `2025-11-25` | `server-initialize`, `server-session-lifecycle`, `ping`, `dns-rebinding-protection`, `json-schema-2020-12`, `server-sse-multiple-streams`, `tools-list`, `tools-call-{simple-text,image,error,with-progress}` |
+
+Two more pass in part: `server-stateless` (25 of 28; the rest need fixture tools
+that use sampling or elicitation) and `caching` (4 of 7; the rest cover prompts
+and resources). Scenarios for unsupported features (prompts, resources,
+elicitation, sampling, audio, tasks) do not apply.
 
 ## Project Structure
 
@@ -366,16 +433,17 @@ tools/mcp/mcp_core_rust/
     │   │   ├── context.rs  # Per-request context, progress notifications
     │   │   ├── error.rs    # Error types and JSON-RPC code mapping
     │   │   ├── session.rs  # Bounded session management
+    │   │   ├── stateless.rs # 2026-07-28 request metadata and header validation
     │   │   ├── jsonrpc.rs  # JSON-RPC / MCP wire types, version negotiation
     │   │   ├── http.rs     # Shared reqwest client construction
-    │   │   └── transport/  # handler (protocol), stdio, http, rest
+    │   │   └── transport/  # handler (protocol), stdio, http, rest, options (HTTP access control)
     │   ├── tests/          # Macro and proxy-client integration tests
-    │   └── examples/
-    │       └── echo_server.rs
+    │   └── examples/       # echo_server.rs, conformance_server.rs
     ├── mcp-macros/         # #[mcp_tool] proc macro
     ├── mcp-client/         # REST client
     ├── mcp-testing/        # Test utilities
-    └── mcp-ai-consult/     # Shared AI consultation tools
+    ├── mcp-ai-consult/     # Shared AI consultation tools
+    └── paste-shim/         # Replacement for the unmaintained `paste` crate
 ```
 
 ## Robustness: tool-execution panic boundary
@@ -418,10 +486,12 @@ let client = http::build_client(Duration::from_secs(30))?;
 
 ## Known limitations
 
-- HTTP mode answers with JSON only (no SSE stream), so progress notifications
-  are dropped over HTTP and `notifications/cancelled` cannot abort an HTTP
-  request.
 - `ToolResult` has no `structuredContent`/`outputSchema` support yet (adding a
-  field would break servers that build `ToolResult { .. }` literally).
-- HTTP mode does not validate the `Origin` header or require authentication;
-  bind to `127.0.0.1` with `.host(...)` when the server is only used locally.
+  field would break servers that build `ToolResult { .. }` literally), nor audio
+  or embedded-resource content.
+- Client (proxy) mode does not forward tool `title()` and `annotations()`,
+  progress or cancellation, and passes on content types it does not know as JSON
+  text.
+- Authentication is a single static token, not the OAuth flow of the MCP
+  authorization specification. TLS needs a reverse proxy.
+- STDIO messages have no size limit (the peer is the parent process).

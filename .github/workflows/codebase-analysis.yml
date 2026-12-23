@@ -186,8 +186,8 @@ jobs:
           if [ $EXIT_CODE -ne 0 ]; then
             echo "[ERROR] Analysis failed with exit code $EXIT_CODE"
             echo "$ANALYSIS_OUTPUT"
-            # Return empty results on failure
-            ANALYSIS_OUTPUT='{"findings": [], "count": 0, "created": 0, "skipped": 0, "error": "Analysis failed"}'
+            echo "::error::Codebase analysis failed (exit code $EXIT_CODE)"
+            exit $EXIT_CODE
           fi
 
           echo "Analysis output:"
@@ -219,6 +219,7 @@ jobs:
           MAX_ISSUES: ${{ steps.config.outputs.max_issues }}
           MIN_PRIORITY: ${{ steps.config.outputs.min_priority }}
           ANALYSIS_OUTPUT: ${{ steps.analyze.outputs.findings_json }}
+          CREATED_COUNT: ${{ steps.analyze.outputs.issues_created }}
         run: |
           echo "::group::Create Issues"
 
@@ -238,10 +239,8 @@ jobs:
               print(f'  - [{f.get(\"priority\", \"P2\")}] {f.get(\"title\", \"untitled\")}')"
             CREATE_OUTPUT="{\"issues_created\": 0, \"would_create\": $FINDINGS_COUNT, \"dry_run\": true}"
           else
-            # TODO: Implement issue creation via Rust CLI when 'create-issue' subcommand is available
-            # For now, this step won't run since analyze returns 0 findings
-            echo "[WARNING] Issue creation via Rust CLI not yet implemented"
-            CREATE_OUTPUT='{"issues_created": 0, "note": "Rust create-issue command pending implementation"}'
+            # `analyze` in the previous step has already created the issues
+            CREATE_OUTPUT="{\"issues_created\": ${CREATED_COUNT:-0}}"
           fi
 
           echo "Create output: $CREATE_OUTPUT"

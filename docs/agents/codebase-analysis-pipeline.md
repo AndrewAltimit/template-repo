@@ -56,6 +56,8 @@ Each issue carries a hidden fingerprint: a hash of its category, priority, first
 3. An agent is told to answer only if it has something new to add. Answers under 50 characters are dropped
 4. The rest are posted as comments
 
+The issues have not been approved by anyone, so Claude can read files here but not run commands. OpenCode and Crush are not restricted.
+
 A hidden marker in each comment keeps the same agent from commenting on that issue again for 14 days. Whether a comment repeats an earlier one is left to the model; the tool does not compare them.
 
 ### Workflow Inputs

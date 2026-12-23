@@ -13,7 +13,7 @@ const MAX_CONTEXT_CHARS: usize = 3000;
 
 /// Maximum characters for the diff (to stay under token limits)
 /// ~400k chars ~ 100k tokens, leaving room for context/instructions
-const MAX_DIFF_CHARS: usize = 400_000;
+pub const MAX_DIFF_CHARS: usize = 400_000;
 
 /// Maximum characters of PR description included in the prompt
 const MAX_BODY_CHARS: usize = 20_000;
@@ -244,13 +244,11 @@ If a section has no items, write "(none)" under it.
 ## Reaction Images
 End your review with EXACTLY ONE reaction image.
 
-**Use the `mcp__reaction-search__search_reactions` tool** to find a contextually appropriate reaction:
-- Call `search_reactions(query="<describe the review sentiment>", limit=6)`
-- Example queries: "satisfied with clean code", "concerned about security issue", "minor suggestions"
-- The tool returns multiple options - pick the one that best matches your review's tone
+If you can run commands, list the catalog (id, description, tags) and pick the one that best matches your review's tone:
+- `curl -s https://raw.githubusercontent.com/AndrewAltimit/Media/refs/heads/main/reaction/config.yaml`
 - Use the markdown format: `![Reaction](URL)`
 
-If the MCP tool is unavailable, fall back to:
+Otherwise, fall back to:
 - Positive/clean: https://raw.githubusercontent.com/AndrewAltimit/Media/refs/heads/main/reaction/kurisu_thumbs_up.webp
 - Minor issues: https://raw.githubusercontent.com/AndrewAltimit/Media/refs/heads/main/reaction/menhera_stare.webp
 - Significant issues: https://raw.githubusercontent.com/AndrewAltimit/Media/refs/heads/main/reaction/kagami_annoyed.webp
@@ -259,6 +257,9 @@ If the MCP tool is unavailable, fall back to:
 /// Verification instructions for the AI
 const VERIFICATION_INSTRUCTIONS: &str = r#"
 ## Verification Requirements
+
+If you can run commands, use them to validate your findings (search the code, run a build, linter or
+test). Do not modify tracked files, commit, push, or post to GitHub: your answer is the review.
 
 Before reporting an issue, you MUST verify it exists in the actual code:
 1. Check that the file exists in the diff

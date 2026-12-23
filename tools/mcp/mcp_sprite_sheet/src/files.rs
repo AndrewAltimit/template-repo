@@ -84,9 +84,10 @@ pub async fn write_output(dir: &Path, filename: &str, bytes: Vec<u8>) -> Result<
         .map_err(|e| format!("Cannot create output directory {}: {e}", dir.display()))?;
     let path = dir.join(filename);
     let tmp = dir.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    tokio::fs::write(&tmp, &bytes)
-        .await
-        .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+    if let Err(e) = tokio::fs::write(&tmp, &bytes).await {
+        let _ = tokio::fs::remove_file(&tmp).await; // e.g. disk full
+        return Err(format!("Failed to write {}: {e}", path.display()));
+    }
     if let Err(e) = tokio::fs::rename(&tmp, &path).await {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(format!("Failed to write {}: {e}", path.display()));

@@ -21,6 +21,9 @@ use crate::utils::truncate_str;
 /// Default model for OpenRouter reviews
 const DEFAULT_MODEL: &str = "particle-ai/particle-1";
 
+/// Start of the notice put before a review that hit the output limit.
+pub const TRUNCATION_NOTICE_PREFIX: &str = "> **Review truncated:**";
+
 /// OpenRouter API endpoint
 const OPENROUTER_API_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 
@@ -185,7 +188,7 @@ impl OpenRouterAgent {
 
         if !status.is_success() {
             let snippet = truncate_str(body.trim(), 500);
-            if matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504) {
+            if is_transient_status(status.as_u16().into()) {
                 return Err(Self::transient(format!("HTTP {} - {}", status, snippet)));
             }
             return Err(Error::Config(format!(
@@ -291,6 +294,22 @@ fn reasoning_effort_from(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// HTTP statuses that mean "try again later".
+fn is_transient_status(status: u64) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+/// Error reported inside a response body, transient if its code says so.
+fn api_error(code: Option<&serde_json::Value>, message: &str) -> Error {
+    let message = truncate_str(message, 500);
+    match code.and_then(|c| c.as_u64()) {
+        Some(code) if is_transient_status(code) => {
+            OpenRouterAgent::transient(format!("error {code} - {message}"))
+        },
+        _ => Error::Config(format!("OpenRouter API error: {message}")),
+    }
+}
+
 /// Extract the assistant message from a chat-completions response body.
 ///
 /// Handles reasoning-model responses: `content` may be `null` (when the
@@ -308,7 +327,7 @@ fn extract_content(body: &str, max_tokens: u32) -> Result<String> {
             .get("message")
             .and_then(|m| m.as_str())
             .unwrap_or("unknown error");
-        return Err(Error::Config(format!("OpenRouter API error: {}", message)));
+        return Err(api_error(err.get("code"), message));
     }
 
     let unexpected = || {
@@ -325,6 +344,19 @@ fn extract_content(body: &str, max_tokens: u32) -> Result<String> {
         .and_then(|f| f.as_str())
         .unwrap_or("");
     let truncated = finish_reason == "length";
+    // The provider failed or stopped mid-answer: any text is a fragment that
+    // could pass for a complete, clean review
+    if matches!(finish_reason, "error" | "content_filter") {
+        let error = choice.get("error");
+        let message = error
+            .and_then(|e| e.pointer("/message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("no details given");
+        return Err(api_error(
+            error.and_then(|e| e.get("code")),
+            &format!("generation stopped early (finish_reason {finish_reason:?}): {message}"),
+        ));
+    }
 
     let content = message_text(message.get("content")).ok_or_else(unexpected)?;
 
@@ -373,8 +405,9 @@ fn extract_content(body: &str, max_tokens: u32) -> Result<String> {
         // Note goes first so readers of the posted comment see the review is
         // incomplete before reading sections that may be cut short.
         return Ok(format!(
-            "> **Review truncated:** the model hit its output limit ({} tokens), so later \
+            "{} the model hit its output limit ({} tokens), so later \
              sections may be missing.\n\n{}",
+            TRUNCATION_NOTICE_PREFIX,
             limit,
             close_open_fence(content.trim_end())
         ));
@@ -472,6 +505,24 @@ mod tests {
         assert!(extract_content("<html>", 100).is_err());
         assert!(extract_content(r#"{"choices":[]}"#, 100).is_err());
         assert!(extract_content(r#"{"choices":[{"message":{"content":5}}]}"#, 100).is_err());
+    }
+
+    #[test]
+    fn test_extract_content_rejects_fragments() {
+        let failed = r###"{"choices":[{"finish_reason":"error","error":{"code":502,"message":"upstream"},"message":{"content":"## Issues\n(none)"}}]}"###;
+        let e = extract_content(failed, 100).unwrap_err();
+        assert!(e.to_string().contains("service unavailable (transient)"));
+        assert_eq!(e.exit_code(), 6);
+
+        let filtered =
+            r#"{"choices":[{"finish_reason":"content_filter","message":{"content":"half"}}]}"#;
+        assert!(extract_content(filtered, 100).is_err());
+
+        // Errors with HTTP 200 are classified by their own code
+        let busy = r#"{"error":{"code":429,"message":"slow down"}}"#;
+        assert_eq!(extract_content(busy, 100).unwrap_err().exit_code(), 6);
+        let denied = r#"{"error":{"code":401,"message":"bad key"}}"#;
+        assert_eq!(extract_content(denied, 100).unwrap_err().exit_code(), 1);
     }
 
     #[test]

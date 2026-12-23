@@ -2,6 +2,35 @@
 
 > **Version history and notable changes**
 
+## [Unreleased]
+
+### Fixed
+- Validation clamped numbers to ranges narrower than real projects use (Erosion2 `Duration`
+  74 became 2.0, `ErosionScale` 141 became 1000). Unusual numbers are now kept and reported.
+- The node list contained 18 types Gaea2 does not have (`Output`, `Coast`, `Beach`,
+  `Sediment`, `Max`, ...), and four templates used such types or undocumented portal nodes.
+  They are now mapped to real nodes with a reported fix, or rejected.
+- Property names and options now follow Gaea2's node reference and real files; many were
+  invented (`Thermal.Iterations`, `Stratify.Layers`, `Blur.Amount`), so templates and
+  `optimize_gaea2_properties` set values that Gaea2 ignored.
+- `repair_gaea2_project` changed unknown node types to similar-looking ones, which could
+  alter files from newer Gaea2 releases. Only case and separators are corrected now.
+- `Gaea.Swarm.exe` got switches after `-v`, which must come last. `seed` is limited to Int32.
+- A timed-out or cancelled build left its child processes running.
+- `run_gaea2_project` listed files from earlier builds and reported success when nothing was
+  written. Failed builds are now flagged with `isError`.
+- Unknown keys in node and connection objects were dropped silently; they are now errors.
+
+### Added
+- `--inherit-console` / `GAEA2_INHERIT_CONSOLE` for Gaea.Swarm versions that fail when their
+  output is redirected.
+- Warnings for node types from other Gaea2 releases and for unknown export formats.
+
+### Documentation
+- Merged the analysis documents into the knowledge base and removed the generated node
+  reference, extended property list, advanced patterns, terrain analysis and executive summary.
+  Their claim that property names contain spaces was wrong.
+
 ## [1.1.0] - 2026-09 (Rust overhaul)
 
 ### Fixed

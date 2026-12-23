@@ -799,24 +799,44 @@ runs:
           exit 0
         fi
 
+        # The review-response job reads this file: the posted review comment, or
+        # a note saying why there is none (parsed by `automation-cli review respond`)
+        REVIEW_FILE="claude-${REVIEW_PROFILE}-review.md"
+        no_review() { echo "<!-- github-agents:no-review:$1 -->" > "$REVIEW_FILE"; }
+        no_review failure
+
+        ARGS=(pr-review "$PR_NUMBER" --profile "$REVIEW_PROFILE" --output-file "$REVIEW_FILE")
+
+        # Run review and capture output
         set +e
-        OUTPUT=$(github-agents pr-review "$PR_NUMBER" --profile "$REVIEW_PROFILE" 2>&1)
+        OUTPUT=$(github-agents "${ARGS[@]}" 2>&1)
         EXIT_CODE=$?
         set -e
 
         echo "$OUTPUT"
-        echo "$OUTPUT" > claude-${REVIEW_PROFILE}-review.md
 
+        # Handle transient API errors gracefully
         if [ $EXIT_CODE -ne 0 ]; then
-          if grep -qiE '429|rate.?limit|quota|usage.?limit|spending.?limit' <<< "$OUTPUT"; then
-            echo "::warning::Claude API rate limit hit - skipping"
+          # Only the final error counts; github-agents prints it on one line. The
+          # rest of the log holds diff and review text, where a stray "502" or
+          # "quota" would turn a real failure into a skip.
+          ERROR_TEXT=$(awk '/Error: /{line=$0} END{print line}' <<< "$OUTPUT")
+          if [[ "$ERROR_TEXT" == *"Error: Configuration error: No changes between "* ]]; then
+            no_review nothing_to_review
+            echo "status=failure" >> $GITHUB_OUTPUT
+            exit $EXIT_CODE
+          elif grep -qiE '\b429\b|rate.?limit|quota|resource.?exhausted|usage.?limit|usage_limit|spending.?limit|hit.your.*limit' <<< "$ERROR_TEXT"; then
+            echo "::warning::Claude API rate/usage limit hit - skipping review for this run"
+            no_review rate_limited
             echo "status=rate_limited" >> $GITHUB_OUTPUT
             exit 0
-          elif grep -qiE '503|502|service.?unavailable|ECONNREFUSED|ETIMEDOUT' <<< "$OUTPUT"; then
-            echo "::warning::Claude API unavailable - skipping"
+          elif [[ "$ERROR_TEXT" == *"service unavailable (transient)"* ]]; then
+            echo "::warning::Claude API is unavailable (likely transient outage) - skipping review for this run"
+            no_review unavailable
             echo "status=unavailable" >> $GITHUB_OUTPUT
             exit 0
           else
+            no_review failure
             echo "status=failure" >> $GITHUB_OUTPUT
             exit $EXIT_CODE
           fi
@@ -923,24 +943,44 @@ runs:
           exit 0
         fi
 
+        # The review-response job reads this file: the posted review comment, or
+        # a note saying why there is none (parsed by `automation-cli review respond`)
+        REVIEW_FILE="openrouter-review.md"
+        no_review() { echo "<!-- github-agents:no-review:$1 -->" > "$REVIEW_FILE"; }
+        no_review failure
+
+        ARGS=(pr-review "$PR_NUMBER" --profile "$REVIEW_PROFILE" --output-file "$REVIEW_FILE")
+
+        # Run review and capture output
         set +e
-        OUTPUT=$(github-agents pr-review "$PR_NUMBER" --profile "$REVIEW_PROFILE" 2>&1)
+        OUTPUT=$(github-agents "${ARGS[@]}" 2>&1)
         EXIT_CODE=$?
         set -e
 
         echo "$OUTPUT"
-        echo "$OUTPUT" > openrouter-review.md
 
+        # Handle transient API errors gracefully
         if [ $EXIT_CODE -ne 0 ]; then
-          if grep -qiE '429|rate.?limit|quota|usage.?limit' <<< "$OUTPUT"; then
-            echo "::warning::OpenRouter rate limit hit - skipping"
+          # Only the final error counts; github-agents prints it on one line. The
+          # rest of the log holds diff and review text, where a stray "502" or
+          # "quota" would turn a real failure into a skip.
+          ERROR_TEXT=$(awk '/Error: /{line=$0} END{print line}' <<< "$OUTPUT")
+          if [[ "$ERROR_TEXT" == *"Error: Configuration error: No changes between "* ]]; then
+            no_review nothing_to_review
+            echo "status=failure" >> $GITHUB_OUTPUT
+            exit $EXIT_CODE
+          elif grep -qiE '\b429\b|rate.?limit|quota|resource.?exhausted|usage.?limit|usage_limit|spending.?limit|hit.your.*limit' <<< "$ERROR_TEXT"; then
+            echo "::warning::OpenRouter API rate/usage limit hit - skipping review for this run"
+            no_review rate_limited
             echo "status=rate_limited" >> $GITHUB_OUTPUT
             exit 0
-          elif grep -qiE '503|502|service.?unavailable|ECONNREFUSED|ETIMEDOUT' <<< "$OUTPUT"; then
-            echo "::warning::OpenRouter unavailable - skipping"
+          elif [[ "$ERROR_TEXT" == *"service unavailable (transient)"* ]]; then
+            echo "::warning::OpenRouter API is unavailable (likely transient outage) - skipping review for this run"
+            no_review unavailable
             echo "status=unavailable" >> $GITHUB_OUTPUT
             exit 0
           else
+            no_review failure
             echo "status=failure" >> $GITHUB_OUTPUT
             exit $EXIT_CODE
           fi

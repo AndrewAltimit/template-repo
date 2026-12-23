@@ -4,11 +4,12 @@
 //! subcommand and preserves the documented stdout formats (logs go to
 //! stderr so JSON output stays machine-readable).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use clap::Subcommand;
+use gh_validator::SecretMasker;
 use serde_json::json;
 use tracing::{error, info, warn};
 
@@ -19,7 +20,9 @@ use crate::analyzers::{
 use crate::creators::{CreationResult, IssueCreator};
 use crate::error::Error;
 use crate::iteration::{self, AgentType};
-use crate::monitor::{IssueMonitor, Monitor, PrMonitor, RefinementConfig, RefinementMonitor};
+use crate::monitor::{
+    IssueMonitor, Monitor, PrMonitor, RefinementConfig, RefinementMonitor, RefinementResult,
+};
 use crate::review;
 use crate::security::SecurityManager;
 use crate::security::commit::{fetch_pr_head, is_valid_sha, sha_matches};
@@ -45,7 +48,7 @@ pub enum SecurityCommand {
         /// PR number
         #[arg(long)]
         pr: u64,
-        /// Approved commit SHA (7-40 hex characters)
+        /// Approved commit SHA (7-64 hex characters)
         #[arg(long)]
         expected_sha: String,
         /// Repository (owner/repo); defaults to GITHUB_REPOSITORY
@@ -128,8 +131,23 @@ pub async fn refinement(
             results.len(),
             results.iter().map(|r| r.insights_added).sum::<usize>()
         );
+        for r in &results {
+            if let Some(e) = &r.error {
+                println!("  [ERROR] #{}: {}", r.issue_number, e);
+            }
+        }
     }
-    Ok(())
+    refinement_outcome(&results)
+}
+
+/// Fail a refinement run in which errors left every issue unreviewed.
+fn refinement_outcome(results: &[RefinementResult]) -> Result<(), Error> {
+    match results.iter().find_map(|r| r.error.as_deref()) {
+        Some(first) if results.iter().all(|r| r.agents_reviewed.is_empty()) => Err(
+            Error::MonitorFailed(format!("no issue could be reviewed; first error: {first}")),
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// Options for `pr-review`.
@@ -140,13 +158,53 @@ pub struct PrReviewOptions {
     pub full: bool,
     pub dry_run: bool,
     pub json: bool,
+    /// Where to save the review comment
+    pub output_file: Option<PathBuf>,
     /// `Some(agent)` when `--editor` was passed
     pub editor_agent: Option<String>,
+}
+
+/// Destination of `pr-review --output-file`.
+struct ReviewFile {
+    path: PathBuf,
+    masker: SecretMasker,
+}
+
+impl ReviewFile {
+    /// Empty the file, so that a failed run never leaves an older review
+    /// behind, and find out before the model is called if it cannot be written.
+    fn create(path: PathBuf) -> Result<Self, Error> {
+        write_review_file(&path, "")?;
+        // The posted comment is masked by the gh wrapper; this file bypasses it
+        // and ends up in a workflow artifact.
+        let config = match gh_validator::load_config() {
+            Ok(config) => config,
+            Err(gh_validator::Error::ConfigNotFound) => {
+                warn!("No .secrets.yaml: masking only built-in secrets in the review file");
+                gh_validator::Config::default()
+            },
+            Err(e) => return Err(Error::Config(e.to_string())),
+        };
+        Ok(Self {
+            path,
+            masker: SecretMasker::new(&config),
+        })
+    }
+
+    fn save(&self, comment: &str) -> Result<(), Error> {
+        write_review_file(&self.path, &self.masker.mask(comment).0)
+    }
+}
+
+fn write_review_file(path: &Path, content: &str) -> Result<(), Error> {
+    std::fs::write(path, content)
+        .map_err(|e| Error::Config(format!("cannot write review file {}: {e}", path.display())))
 }
 
 /// `pr-review`
 pub async fn pr_review(opts: PrReviewOptions) -> Result<(), Error> {
     info!("Running PR review for #{}", opts.pr_number);
+    let review_file = opts.output_file.map(ReviewFile::create).transpose()?;
 
     let mut config = review::PRReviewConfig::load()?;
     if let Some(editor_agent) = opts.editor_agent {
@@ -169,7 +227,10 @@ pub async fn pr_review(opts: PrReviewOptions) -> Result<(), Error> {
     let reviewer =
         review::PRReviewer::new_with_profile(config, agent.as_deref(), opts.dry_run, profile)
             .await?;
-    let review_text = reviewer.review_pr(opts.pr_number, opts.full).await?;
+    let (review_text, comment) = reviewer.review_pr(opts.pr_number, opts.full).await?;
+    if let Some(file) = &review_file {
+        file.save(&comment)?;
+    }
 
     if opts.json {
         let result = json!({
@@ -178,10 +239,11 @@ pub async fn pr_review(opts: PrReviewOptions) -> Result<(), Error> {
             "dry_run": opts.dry_run,
         });
         println!("{}", serde_json::to_string_pretty(&result)?);
-    } else if !opts.dry_run {
+    } else if opts.dry_run {
+        println!("\n--- REVIEW PREVIEW ---\n\n{comment}\n\n--- END PREVIEW ---\n");
+    } else {
         println!("Review posted to PR #{}", opts.pr_number);
     }
-    // In dry-run text mode the reviewer already printed the preview
     Ok(())
 }
 
@@ -330,12 +392,15 @@ pub async fn analyze(opts: AnalyzeOptions) -> Result<(), Error> {
     let registry = AgentRegistry::new();
     let prompt = default_analysis_prompt(&categories);
     let mut all_findings: Vec<AnalysisFinding> = Vec::new();
+    let mut succeeded = 0;
+    let mut last_error = None;
 
     for name in &agent_names {
         let agent = match registry.select_agent(Some(name)).await {
             Ok(a) => a,
             Err(e) => {
                 warn!("Skipping agent {}: {}", name, e);
+                last_error = Some(e);
                 continue;
             },
         };
@@ -347,9 +412,20 @@ pub async fn analyze(opts: AnalyzeOptions) -> Result<(), Error> {
             Ok(findings) => {
                 info!("Agent {} found {} findings", name, findings.len());
                 all_findings.extend(findings);
+                succeeded += 1;
             },
-            Err(e) => error!("Agent {} analysis failed: {}", name, e),
+            Err(e @ Error::Interrupted) => return Err(e),
+            Err(e) => {
+                error!("Agent {} analysis failed: {}", name, e);
+                last_error = Some(e);
+            },
         }
+    }
+    // "No findings" must mean that an agent looked and found nothing
+    if succeeded == 0
+        && let Some(e) = last_error
+    {
+        return Err(e);
     }
     info!("Total findings from all agents: {}", all_findings.len());
 
@@ -512,6 +588,24 @@ async fn validate_pr_commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_refinement_outcome() {
+        let ok = RefinementResult {
+            agents_reviewed: vec!["claude".into()],
+            ..Default::default()
+        };
+        let cooldown = RefinementResult::default();
+        let failed = RefinementResult {
+            error: Some("claude: boom".into()),
+            ..Default::default()
+        };
+        assert!(refinement_outcome(&[]).is_ok());
+        assert!(refinement_outcome(std::slice::from_ref(&cooldown)).is_ok());
+        assert!(refinement_outcome(&[ok, failed.clone()]).is_ok());
+        let err = refinement_outcome(&[cooldown, failed]).unwrap_err();
+        assert!(err.to_string().contains("claude: boom"));
+    }
 
     #[test]
     fn test_split_list() {

@@ -60,6 +60,9 @@ pub fn rms_to_db(rms: f64) -> f64 {
 
 /// Extract a video's audio track to a temporary 16 kHz mono WAV.
 ///
+/// Audio that starts after the video, or has gaps, is padded with silence so
+/// that WAV time equals source time.
+///
 /// The returned [`TempPath`] deletes the file when dropped, so the WAV is
 /// cleaned up on every exit path (including errors and job cancellation).
 pub async fn extract_audio(video: &Path, temp_dir: &Path) -> Result<TempPath> {
@@ -79,6 +82,7 @@ pub async fn extract_audio(video: &Path, temp_dir: &Path) -> Result<TempPath> {
             .arg("-i")
             .arg(media_arg(video))
             .args(["-vn", "-sn", "-dn", "-map", "0:a:0", "-acodec", "pcm_s16le"])
+            .args(["-af", "aresample=async=1:first_pts=0"])
             .args([
                 "-ar",
                 &ANALYSIS_SAMPLE_RATE.to_string(),
@@ -653,8 +657,14 @@ impl Transcriber {
         if let Some(lang) = language {
             validate_language(lang)?;
         }
-        let key = self.cache_key(source, language)?;
-        if let Some(cached) = self.load_cached(&key) {
+        // An intermediate render has a unique path, so its entry could never
+        // be hit again and would only grow the cache.
+        let key = if source.starts_with(&self.temp_dir) {
+            None
+        } else {
+            Some(self.cache_key(source, language)?)
+        };
+        if let Some(cached) = key.as_deref().and_then(|k| self.load_cached(k)) {
             info!("Using cached transcript for {}", source.display());
             return Ok(cached);
         }
@@ -706,7 +716,9 @@ impl Transcriber {
             )
         })?;
         let transcript = parse_whisper_json(&content, language)?;
-        self.store_cached(&key, &transcript);
+        if let Some(key) = key {
+            self.store_cached(&key, &transcript);
+        }
         Ok(transcript)
     }
 }

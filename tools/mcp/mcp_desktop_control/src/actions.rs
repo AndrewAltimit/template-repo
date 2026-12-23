@@ -7,9 +7,9 @@
 //! backend.
 
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::backend::{DesktopBackend, DesktopError, DesktopResult};
+use crate::backend::{CancelFlag, DesktopBackend, DesktopError, DesktopResult};
 use crate::keys::Key;
 use crate::types::{MouseButton, Rect, ScreenInfo, ScrollDirection, WindowInfo};
 
@@ -23,6 +23,10 @@ const SETTLE: Duration = Duration::from_millis(15);
 const DRAG_STEP_MS: u64 = 10;
 /// Upper bound on intermediate drag positions.
 const MAX_DRAG_STEPS: u64 = 200;
+
+/// How long a window gets to reach the requested state. Window managers and
+/// other processes apply window changes asynchronously.
+const WINDOW_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Apply the optional title / visibility filters of `list_windows`.
 pub fn filter_windows(
@@ -92,7 +96,103 @@ pub fn clip_region(requested: Rect, desktop: Rect) -> DesktopResult<Rect> {
     })
 }
 
-/// Move the pointer (absolute or relative) and return the final target.
+/// Reject a point that is not on any monitor.
+///
+/// Both platforms silently clamp the pointer to the nearest screen edge, so a
+/// click at such a point would land on something else.
+fn ensure_on_screen(b: &dyn DesktopBackend, points: &[(i32, i32)]) -> DesktopResult<()> {
+    let screens = b.list_screens()?;
+    for &(x, y) in points {
+        let on = |s: &ScreenInfo| {
+            Rect::new(s.x, s.y, s.width, s.height)
+                .intersect(&Rect::new(x, y, 1, 1))
+                .is_some()
+        };
+        if !screens.is_empty() && !screens.iter().any(on) {
+            return Err(DesktopError::InvalidInput(format!(
+                "({x}, {y}) is not on any screen; see list_screens for their positions"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Wait until window `id` satisfies `done`. Returns the last known state (None
+/// if the window is not listed, e.g. closed) and whether `done` was reached.
+fn wait_window(
+    b: &dyn DesktopBackend,
+    id: &str,
+    done: impl Fn(&WindowInfo) -> bool,
+) -> DesktopResult<(Option<WindowInfo>, bool)> {
+    let deadline = Instant::now() + WINDOW_TIMEOUT;
+    loop {
+        let window = b.list_windows()?.into_iter().find(|w| w.id == id);
+        let reached = window.as_ref().is_none_or(&done);
+        if reached || Instant::now() >= deadline {
+            return Ok((window, reached));
+        }
+        sleep(Duration::from_millis(25));
+    }
+}
+
+fn expect_state(
+    b: &dyn DesktopBackend,
+    id: &str,
+    what: &str,
+    done: impl Fn(&WindowInfo) -> bool,
+) -> DesktopResult<()> {
+    match wait_window(b, id, done)? {
+        (_, true) => Ok(()),
+        (_, false) => Err(DesktopError::OperationFailed(format!(
+            "window {id} was asked to {what} but did not (refused by the window manager or \
+             the application)"
+        ))),
+    }
+}
+
+/// Minimize a window and check that it happened.
+pub fn minimize(b: &dyn DesktopBackend, id: &str) -> DesktopResult<()> {
+    b.minimize_window(id)?;
+    // Without a window manager, "minimized" just means unmapped.
+    expect_state(b, id, "minimize", |w| w.minimized || !w.visible)
+}
+
+/// Maximize a window and check that it happened.
+pub fn maximize(b: &dyn DesktopBackend, id: &str) -> DesktopResult<()> {
+    b.maximize_window(id)?;
+    expect_state(b, id, "maximize", |w| w.maximized)
+}
+
+/// Restore a window and check that it is no longer minimized.
+pub fn restore(b: &dyn DesktopBackend, id: &str) -> DesktopResult<()> {
+    b.restore_window(id)?;
+    expect_state(b, id, "restore", |w| !w.minimized)
+}
+
+/// Move a window; returns where it ended up (window managers may adjust it).
+pub fn move_window(
+    b: &dyn DesktopBackend,
+    id: &str,
+    x: i32,
+    y: i32,
+) -> DesktopResult<Option<WindowInfo>> {
+    b.move_window(id, x, y)?;
+    Ok(wait_window(b, id, |w| (w.x, w.y) == (x, y))?.0)
+}
+
+/// Resize a window; returns the size it got (applications may enforce limits).
+pub fn resize_window(
+    b: &dyn DesktopBackend,
+    id: &str,
+    width: u32,
+    height: u32,
+) -> DesktopResult<Option<WindowInfo>> {
+    b.resize_window(id, width, height)?;
+    Ok(wait_window(b, id, |w| (w.width, w.height) == (width, height))?.0)
+}
+
+/// Move the pointer (absolute or relative) and return where it ended up (the
+/// platform keeps it on the screens).
 pub fn move_mouse(
     b: &dyn DesktopBackend,
     x: i32,
@@ -106,7 +206,7 @@ pub fn move_mouse(
         (x, y)
     };
     b.move_mouse(target.0, target.1)?;
-    Ok(target)
+    b.mouse_position()
 }
 
 /// Click `clicks` times, optionally moving to `at` first.
@@ -117,6 +217,7 @@ pub fn click(
     clicks: u32,
 ) -> DesktopResult<()> {
     if let Some((x, y)) = at {
+        ensure_on_screen(b, &[(x, y)])?;
         b.move_mouse(x, y)?;
         sleep(SETTLE);
     }
@@ -161,7 +262,9 @@ pub fn drag(
     end: (i32, i32),
     button: MouseButton,
     duration_ms: u64,
+    cancel: &CancelFlag,
 ) -> DesktopResult<()> {
+    ensure_on_screen(b, &[start, end])?;
     b.move_mouse(start.0, start.1)?;
     sleep(SETTLE);
     b.mouse_button(button, true)?;
@@ -171,6 +274,7 @@ pub fn drag(
         .into_iter()
         .try_for_each(|(x, y)| {
             sleep(delay);
+            cancel.check()?;
             b.move_mouse(x, y)
         });
     sleep(SETTLE);
@@ -186,6 +290,7 @@ pub fn scroll(
     at: Option<(i32, i32)>,
 ) -> DesktopResult<()> {
     if let Some((x, y)) = at {
+        ensure_on_screen(b, &[(x, y)])?;
         b.move_mouse(x, y)?;
         sleep(SETTLE);
     }
@@ -304,12 +409,53 @@ mod tests {
     #[test]
     fn drag_sequence_presses_moves_and_releases() {
         let m = MockBackend::new();
-        drag(&m, (0, 0), (20, 0), MouseButton::Left, 20).unwrap();
+        let go = CancelFlag::default();
+        drag(&m, (0, 0), (20, 0), MouseButton::Left, 20, &go).unwrap();
         let ev = m.events();
         assert_eq!(ev.first(), Some(&Event::MoveMouse(0, 0)));
         assert_eq!(ev[1], Event::Button(MouseButton::Left, true));
         assert_eq!(ev[ev.len() - 2], Event::MoveMouse(20, 0));
         assert_eq!(ev.last(), Some(&Event::Button(MouseButton::Left, false)));
+    }
+
+    #[test]
+    fn cancelled_drag_releases_the_button() {
+        let m = MockBackend::new();
+        let cancel = CancelFlag::default();
+        cancel.cancel();
+        assert!(drag(&m, (0, 0), (20, 0), MouseButton::Left, 20, &cancel).is_err());
+        let ev = m.events();
+        assert_eq!(ev.last(), Some(&Event::Button(MouseButton::Left, false)));
+        assert!(!ev.contains(&Event::MoveMouse(20, 0)));
+    }
+
+    #[test]
+    fn input_off_every_screen_is_rejected() {
+        // The mock's right screen is 1024 high, the desktop 1080: (2000, 1050)
+        // is inside the bounding box but on no monitor.
+        let m = MockBackend::new();
+        let left = MouseButton::Left;
+        let go = CancelFlag::default();
+        for p in [(2000, 1050), (-1, 5), (3200, 0)] {
+            assert!(click(&m, left, Some(p), 1).is_err(), "{p:?}");
+            assert!(scroll(&m, ScrollDirection::Vertical, 1, Some(p)).is_err());
+            assert!(drag(&m, (0, 0), p, left, 0, &go).is_err());
+        }
+        assert_eq!(m.events(), vec![]);
+        click(&m, left, Some((3199, 1023)), 1).unwrap();
+    }
+
+    #[test]
+    fn refused_window_state_changes_are_errors() {
+        let mut m = MockBackend::new();
+        minimize(&m, "100").unwrap();
+        restore(&m, "100").unwrap();
+        maximize(&m, "100").unwrap();
+        m.ignore_state_changes = true;
+        let err = maximize(&m, "100").unwrap_err().to_string();
+        assert!(err.contains("maximize"), "{err}");
+        assert!(minimize(&m, "100").is_err());
+        assert!(restore(&m, "300").is_err(), "300 stays minimized");
     }
 
     #[test]

@@ -27,7 +27,7 @@ Runs code quality tools as bounded subprocesses on allow-listed paths (10 tools)
 **Documentation**: [Content Creation MCP Documentation](../../tools/mcp/mcp_content_creation/README.md)
 
 Technical content (5 tools):
-- Sandboxed LaTeX compilation (PDF, DVI, PS) with BibTeX, re-runs and page previews
+- LaTeX compilation without shell escape (PDF, DVI, PS) with BibTeX, re-runs and page previews
 - TikZ diagram rendering (PDF, PNG, SVG)
 - PDF page previews
 - Manim animations (MP4, GIF, WebM, last-frame PNG)
@@ -66,7 +66,7 @@ Generate memes with customizable text overlays (6 tools):
 - 8 validated templates with usage rules and cultural context
 - Auto-fit text with clean outlines
 - Inline preview image for AI verification
-- Optional upload for sharing (0x0.st, tmpfiles.org, file.io)
+- Opt-in upload for sharing (0x0.st, tmpfiles.org)
 
 #### 7. ElevenLabs Speech MCP Server
 **Location**: `tools/mcp/mcp_elevenlabs_speech/`
@@ -74,7 +74,7 @@ Generate memes with customizable text overlays (6 tools):
 **Documentation**: [ElevenLabs MCP Documentation](../../tools/mcp/mcp_elevenlabs_speech/README.md)
 
 Text-to-speech and sound effects via the ElevenLabs API (7 tools):
-- Every current TTS model; `eleven_v3` supports inline audio tags ([laughs], [whispers], ...)
+- Every current TTS model; `eleven_v4` and `eleven_v3` support inline audio tags ([laughs], [whispers], ...)
 - Voice names resolved against your account's voices; 10 voice-settings presets
 - Sound effects (0.5-30 seconds, optional looping)
 - Voice, model and subscription queries
@@ -269,11 +269,11 @@ GPU image generation (15 tools):
 **HTTP Transport**: Used for remote machines or special environment requirements
 - Configured in `.mcp.json` with `type: "http"` and `url`
 - Server runs independently as a network service (`--mode standalone --port <port>`)
-- Communication via HTTP (MCP Streamable HTTP, JSON responses)
+- Communication via HTTP (MCP Streamable HTTP, JSON or event-stream responses)
 
 For detailed configuration and troubleshooting:
 - **[MCP Server Modes: STDIO vs HTTP](architecture/stdio-vs-http.md)** - Complete guide for transport modes
-- **[MCP Specification](https://modelcontextprotocol.io/specification/2025-11-25)** - Official protocol specification (`mcp-core` negotiates 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05)
+- **[MCP Specification](https://modelcontextprotocol.io/specification/2026-07-28)** - Official protocol specification (`mcp-core` supports 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05)
 
 ### Configuration File (.mcp.json)
 

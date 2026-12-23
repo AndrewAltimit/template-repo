@@ -1,7 +1,7 @@
 {
   "name": "Ol' Reliable",
   "template_file": "ol_reliable.jpg",
-  "description": "SpongeBob slapping his spatula, 'Ol' Reliable', used to show trust in something reliable",
+  "description": "SpongeBob opening the box that holds 'Ol' Reliable', his trusted jellyfishing net, used to show trust in something reliable",
   "text_areas": [
     {
       "id": "top",
@@ -18,7 +18,7 @@
       "text_color": "white",
       "stroke_color": "black",
       "stroke_width": 2,
-      "max_chars": 30,
+      "max_chars": 55,
       "recommended_text": "When [situation]",
       "usage": "Describe the situation or problem"
     },
@@ -28,8 +28,8 @@
         "x": 430,
         "y": 1150
       },
-      "width": 540,
-      "height": 120,
+      "width": 400,
+      "height": 90,
       "default_font_size": 48,
       "max_font_size": 72,
       "min_font_size": 24,
@@ -39,19 +39,19 @@
       "stroke_width": 2,
       "max_chars": 25,
       "recommended_text": "Ol' Reliable",
-      "usage": "The reliable solution/thing (goes on the spatula box)"
+      "usage": "The reliable solution/thing (goes on the blank panel inside the open box)"
     }
   ],
   "usage_rules": [
-    "CONTEXT: SpongeBob proudly shows his spatula 'Ol' Reliable' when he needs something trustworthy",
+    "CONTEXT: SpongeBob proudly opens the box labeled 'Ol' Reliable' when he needs something trustworthy",
     "TOP TEXT: Describe a complex problem or situation that needs solving (usually starts with 'When...')",
     "BOTTOM TEXT: The simple, tried-and-true solution you always fall back on",
-    "IMPORTANT: The bottom text goes IN THE WHITE LABEL on the spatula box, not below the image",
+    "IMPORTANT: The bottom text goes ON THE BLANK CREAM PANEL inside the open box (lower frame), not below the image",
     "TONE: Affectionate nostalgia for simple solutions that just work",
     "BEST FOR: Celebrating basic tools/methods that consistently solve complex problems"
   ],
-  "cultural_context": "From SpongeBob SquarePants S2E15 where SpongeBob shows his trusty spatula. The meme celebrates returning to simple, reliable solutions when faced with complex problems. The humor comes from the contrast between the problem's complexity and the solution's simplicity.",
-  "text_positioning_note": "The 'solution' text MUST be placed in the white label area on the spatula box (75-85% down from top), NOT as a caption below the image. This is what makes it look like the spatula's actual name.",
+  "cultural_context": "From SpongeBob SquarePants, where the box labeled 'Ol' Reliable' holds SpongeBob's favorite jellyfishing net. The meme celebrates returning to simple, reliable solutions when faced with complex problems. The humor comes from the contrast between the problem's complexity and the solution's simplicity.",
+  "text_positioning_note": "The 'solution' text MUST be placed on the blank panel inside the open box (75-85% down from the top), NOT as a caption below the image. This is what makes it look like the thing in the box.",
   "examples": [
     {
       "top": "When the code won't compile",

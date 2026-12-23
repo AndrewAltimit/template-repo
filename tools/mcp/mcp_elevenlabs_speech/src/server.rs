@@ -15,9 +15,9 @@ use crate::client::{ApiError, ElevenLabsClient, SoundBody, TtsBody};
 use crate::config::Config;
 use crate::storage;
 use crate::types::{
-    AudioResult, DEFAULT_OUTPUT_FORMAT, KNOWN_MODELS, OUTPUT_FORMATS, OutputFormat, SPEED_RANGE,
-    VOICE_PRESETS, VoiceSettings, VoiceSettingsOverrides, get_preset, known_model, preset_names,
-    validate_model_id, validate_text_normalization,
+    AudioResult, DEFAULT_OUTPUT_FORMAT, KNOWN_MODELS, OUTPUT_FORMATS, OutputFormat, SFX_MODELS,
+    SPEED_RANGE, VOICE_PRESETS, VoiceSettings, VoiceSettingsOverrides, get_preset, known_model,
+    preset_names, validate_model_id, validate_sfx_model_id, validate_text_normalization,
 };
 use async_trait::async_trait;
 use mcp_core::prelude::*;
@@ -29,9 +29,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Minimum / maximum sound effect duration accepted by the API (seconds).
-pub const SFX_DURATION_RANGE: (f32, f32) = (0.5, 30.0);
+pub const SFX_DURATION_RANGE: (f64, f64) = (0.5, 30.0);
 /// Default sound effect duration (seconds).
-pub const SFX_DEFAULT_DURATION: f32 = 5.0;
+pub const SFX_DEFAULT_DURATION: f64 = 5.0;
+
+/// Upper bound for `clear_cache.older_than_days` (100 years).
+const MAX_AGE_DAYS: f64 = 36_500.0;
 
 /// ElevenLabs Speech MCP server: owns the shared client and configuration.
 pub struct ElevenLabsSpeechServer {
@@ -173,10 +176,10 @@ struct SynthesizeArgs {
     model: Option<String>,
     output_format: Option<String>,
     preset: Option<String>,
-    stability: Option<f32>,
-    similarity_boost: Option<f32>,
-    style: Option<f32>,
-    speed: Option<f32>,
+    stability: Option<f64>,
+    similarity_boost: Option<f64>,
+    style: Option<f64>,
+    speed: Option<f64>,
     use_speaker_boost: Option<bool>,
     language_code: Option<String>,
     seed: Option<u32>,
@@ -209,7 +212,7 @@ fn prepare_tts(args: SynthesizeArgs, config: &Config) -> Result<PreparedTts> {
     if let Some(m) = known {
         if char_count > m.max_chars {
             return Err(invalid(format!(
-                "Text is {char_count} characters; {} accepts at most {} per request. Split the text or use eleven_flash_v2_5 (40,000).",
+                "Text is {char_count} characters; {} accepts at most {} per request. Split the text or use eleven_flash_v2_5 (40,000) or eleven_v4 (100,000).",
                 m.id, m.max_chars
             )));
         }
@@ -221,8 +224,28 @@ fn prepare_tts(args: SynthesizeArgs, config: &Config) -> Result<PreparedTts> {
         }
         if !m.supports_audio_tags && contains_audio_tag(&args.text) {
             warnings.push(format!(
-                "Text contains audio tags like [laughs]; {} does not interpret them and may read them aloud. Use eleven_v3.",
+                "Text contains audio tags like [laughs]; {} does not interpret them and may read them aloud. Use eleven_v4 or eleven_v3.",
                 m.id
+            ));
+        }
+        let given = [
+            ("speed", args.speed.is_some()),
+            ("style", args.style.is_some_and(|s| s > 0.0)),
+            ("use_speaker_boost", args.use_speaker_boost == Some(true)),
+            ("language_code", args.language_code.is_some()),
+            ("previous_text", args.previous_text.is_some()),
+            ("next_text", args.next_text.is_some()),
+        ];
+        let ignored: Vec<&str> = given
+            .iter()
+            .filter(|(name, set)| *set && m.ignored_params.contains(name))
+            .map(|(name, _)| *name)
+            .collect();
+        if !ignored.is_empty() {
+            warnings.push(format!(
+                "{} does not support {}; ElevenLabs ignores or may reject it.",
+                m.id,
+                ignored.join(", ")
             ));
         }
     }
@@ -300,7 +323,7 @@ impl Tool for SynthesizeSpeechTool {
 
     fn description(&self) -> &str {
         "Synthesize speech with ElevenLabs text-to-speech and save it to a local audio file. \
-         eleven_v3 supports inline audio tags like [laughs], [whispers], [excited]. \
+         eleven_v4 and eleven_v3 support inline audio tags like [laughs], [whispers], [excited]. \
          Returns the absolute path of the saved file plus request metadata."
     }
 
@@ -314,7 +337,7 @@ impl Tool for SynthesizeSpeechTool {
             "properties": {
                 "text": {
                     "type": "string",
-                    "description": "Text to synthesize. With eleven_v3 it may include audio tags such as [laughs], [whispers], [sighs], [excited]."
+                    "description": "Text to synthesize. With eleven_v4 or eleven_v3 it may include audio tags such as [laughs], [whispers], [sighs], [excited]."
                 },
                 "voice_id": {
                     "type": "string",
@@ -344,19 +367,19 @@ impl Tool for SynthesizeSpeechTool {
                 },
                 "style": {
                     "type": "number", "minimum": 0.0, "maximum": 1.0,
-                    "description": "Style exaggeration; higher = more dramatic (adds latency). Default 0.0."
+                    "description": "Style exaggeration; higher = more dramatic (adds latency). Default 0.0. Not supported by eleven_v4."
                 },
                 "speed": {
                     "type": "number", "minimum": SPEED_RANGE.0, "maximum": SPEED_RANGE.1,
-                    "description": "Speaking speed, 1.0 = normal. Omit to use the voice default."
+                    "description": "Speaking speed, 1.0 = normal. Omit to use the voice default. Not supported by eleven_v4 and eleven_v3."
                 },
                 "use_speaker_boost": {
                     "type": "boolean",
-                    "description": "Boost similarity to the original speaker (slight latency cost). Default false."
+                    "description": "Boost similarity to the original speaker (slight latency cost). Default false. Not supported by eleven_v3."
                 },
                 "language_code": {
                     "type": "string",
-                    "description": "ISO 639-1 language code (e.g. 'en', 'ja', 'de') to enforce language and text normalization. Auto-detected if omitted."
+                    "description": "ISO 639-1 language code (e.g. 'en', 'ja', 'de') to enforce language and text normalization. Auto-detected if omitted. Not supported by eleven_multilingual_v2."
                 },
                 "seed": {
                     "type": "integer", "minimum": 0, "maximum": 4294967295u64,
@@ -364,11 +387,11 @@ impl Tool for SynthesizeSpeechTool {
                 },
                 "previous_text": {
                     "type": "string",
-                    "description": "Text that comes before this request, for continuity when splitting long content."
+                    "description": "Text that comes before this request, for continuity when splitting long content. Not supported by eleven_v3."
                 },
                 "next_text": {
                     "type": "string",
-                    "description": "Text that comes after this request, for continuity when splitting long content."
+                    "description": "Text that comes after this request, for continuity when splitting long content. Not supported by eleven_v3."
                 },
                 "apply_text_normalization": {
                     "type": "string",
@@ -421,10 +444,11 @@ impl Tool for SynthesizeSpeechTool {
 #[derive(Debug, Deserialize)]
 struct SoundEffectArgs {
     prompt: String,
-    duration_seconds: Option<f32>,
-    prompt_influence: Option<f32>,
+    duration_seconds: Option<f64>,
+    prompt_influence: Option<f64>,
     #[serde(rename = "loop")]
     looping: Option<bool>,
+    model: Option<String>,
     output_format: Option<String>,
 }
 
@@ -448,12 +472,17 @@ fn prepare_sound(args: SoundEffectArgs) -> Result<(SoundBody, OutputFormat)> {
         )));
     }
     let format = parse_format(args.output_format.as_deref())?;
+    let model_id = non_empty(args.model);
+    if let Some(m) = &model_id {
+        validate_sfx_model_id(m).map_err(invalid)?;
+    }
     Ok((
         SoundBody {
             text: args.prompt,
             duration_seconds: Some(duration),
             prompt_influence: args.prompt_influence,
             looping: args.looping.unwrap_or(false),
+            model_id,
         },
         format,
     ))
@@ -493,6 +522,10 @@ impl Tool for GenerateSoundEffectTool {
                     "type": "boolean",
                     "description": "Create a seamlessly looping sound. Default false."
                 },
+                "model": {
+                    "type": "string",
+                    "description": format!("Sound effect model ID. Omit for the API default, which is eleven_text_to_sound_v2 until ElevenLabs removes it on 2027-03-01. Known: {}.", SFX_MODELS.join(", "))
+                },
                 "output_format": {
                     "type": "string",
                     "enum": OUTPUT_FORMATS,
@@ -513,7 +546,11 @@ impl Tool for GenerateSoundEffectTool {
                 output_format: format.as_str().to_string(),
                 file_size_bytes: saved.size_bytes,
                 character_count: body.text.chars().count(),
-                model_used: Some("sound_generation".to_string()),
+                model_used: Some(
+                    body.model_id
+                        .clone()
+                        .unwrap_or_else(|| "sound_generation".to_string()),
+                ),
                 voice_id: None,
                 duration_seconds: body.duration_seconds,
                 request_id: saved.request_id,
@@ -798,7 +835,7 @@ impl Tool for ClearCacheTool {
             "type": "object",
             "properties": {
                 "older_than_days": {
-                    "type": "number", "minimum": 0,
+                    "type": "number", "minimum": 0, "maximum": MAX_AGE_DAYS,
                     "description": "Only delete files at least this many days old. Default: delete all generated files."
                 },
                 "dry_run": {
@@ -813,10 +850,12 @@ impl Tool for ClearCacheTool {
         let args: ClearCacheArgs = parse_args(args)?;
         let older_than = match args.older_than_days {
             None => None,
-            Some(d) if (0.0..=36_500.0).contains(&d) => Some(Duration::from_secs_f64(d * 86_400.0)),
+            Some(d) if (0.0..=MAX_AGE_DAYS).contains(&d) => {
+                Some(Duration::from_secs_f64(d * 86_400.0))
+            },
             Some(d) => {
                 return Err(invalid(format!(
-                    "'older_than_days' must be between 0 and 36500 (got {d})"
+                    "'older_than_days' must be between 0 and {MAX_AGE_DAYS} (got {d})"
                 )));
             },
         };
@@ -994,6 +1033,36 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_params_are_flagged_per_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = config("http://x", tmp.path(), None);
+        let warnings = |model: &str| {
+            let args = json!({
+                "text": "hi", "model": model, "speed": 1.1, "style": 0.5,
+                "use_speaker_boost": true, "language_code": "de", "previous_text": "a"
+            });
+            prepare_tts(synth_args(args), &c).unwrap().warnings
+        };
+        assert!(warnings("eleven_v4")[0].contains("does not support speed, style;"));
+        assert!(
+            warnings("eleven_v3")[0]
+                .contains("does not support speed, use_speaker_boost, previous_text;")
+        );
+        assert!(warnings("eleven_multilingual_v2")[0].contains("does not support language_code;"));
+        assert!(warnings("eleven_flash_v2_5").is_empty());
+    }
+
+    #[test]
+    fn schema_bounds_are_exact() {
+        // f32 bounds would be published as 0.699999988079071 / 1.2000000476837158.
+        let tmp = tempfile::tempdir().unwrap();
+        let schema = tool(&offline_server(tmp.path()), "synthesize_speech").schema();
+        let speed = &schema["properties"]["speed"];
+        assert_eq!(speed["minimum"].to_string(), "0.7");
+        assert_eq!(speed["maximum"].to_string(), "1.2");
+    }
+
+    #[test]
     fn audio_tag_detection() {
         assert!(contains_audio_tag("[laughs] ok"));
         assert!(contains_audio_tag("so [long pause] then"));
@@ -1017,6 +1086,9 @@ mod tests {
         assert!(parse(json!({"prompt": "rain", "duration_seconds": 31})).is_err());
         assert!(parse(json!({"prompt": "rain", "prompt_influence": 2})).is_err());
         assert!(parse(json!({"prompt": ""})).is_err());
+        let (b, _) = parse(json!({"prompt": "rain", "model": "eleven_text_to_sound_v3"})).unwrap();
+        assert_eq!(b.model_id.as_deref(), Some("eleven_text_to_sound_v3"));
+        assert!(parse(json!({"prompt": "rain", "model": "../v3"})).is_err());
     }
 
     #[tokio::test]
@@ -1064,7 +1136,10 @@ mod tests {
         assert!(!r.is_error);
         assert!(text_of(&r).contains("\"count\": 10"));
 
-        storage::save_audio(tmp.path(), storage::SFX_PREFIX, "mp3", b"abc")
+        storage::AudioFile::create(tmp.path(), storage::SFX_PREFIX, "mp3")
+            .await
+            .unwrap()
+            .finish()
             .await
             .unwrap();
         let t = tool(&server, "clear_cache");
@@ -1081,7 +1156,7 @@ mod tests {
         let api = MockServer::start().await;
         let tmp = tempfile::tempdir().unwrap();
         Mock::given(method("GET"))
-            .and(path("/v1/voices"))
+            .and(path("/v2/voices"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"voices": [
                 {"voice_id": "JBFqnCBsd6RMkjVDRZzb", "name": "George - Storyteller", "category": "premade"},
                 {"voice_id": "XrExE9yKIg1WjnnlVkGX", "name": "Matilda", "category": "premade", "labels": {"accent": "american"}}

@@ -70,7 +70,8 @@ When running inside the `openrouter-agents` container:
 
 **Example:**
 ```bash
-docker compose run --rm openrouter-agents crush run -q "Write a function"
+docker compose run --rm openrouter-agents crush run -q --model openrouter/particle-ai/particle-1 \
+  --small-model openrouter/particle-ai/particle-1 "Write a function"
 ```
 
 ## Configuration

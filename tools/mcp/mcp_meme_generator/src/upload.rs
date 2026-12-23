@@ -4,9 +4,11 @@
 //!
 //! | Service      | Direct/embed URL | Retention                                   |
 //! |--------------|------------------|---------------------------------------------|
-//! | 0x0.st       | yes              | 30 days to 1 year depending on file size    |
-//! | tmpfiles.org | yes (`/dl/` URL) | deleted after 60 minutes                    |
-//! | file.io      | no (one-time download page) | deleted after first download     |
+//! | 0x0.st       | yes              | set by the host                             |
+//! | tmpfiles.org | yes (`/dl/` URL) | deleted after 60 minutes (host default)     |
+//!
+//! file.io retired its upload API in 2025 (see <https://www.file.io/>); the
+//! `fileio` name is still accepted and fails with that explanation.
 //!
 //! Third-party availability changes often; every attempt is bounded by a
 //! request timeout plus a connect timeout, and the combined per-service errors
@@ -29,6 +31,10 @@ pub const DEFAULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest file `upload_meme` will send.
 pub const MAX_UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
 
+/// Identifies this client honestly; hosts that refuse automated uploads can
+/// then do so, and the refusal is reported to the caller.
+const USER_AGENT: &str = concat!("mcp-meme-generator/", env!("CARGO_PKG_VERSION"));
+
 /// How much of an unexpected response body to echo back in errors.
 const BODY_SNIPPET_CHARS: usize = 200;
 
@@ -45,14 +51,14 @@ pub enum UploadService {
     /// <https://tmpfiles.org>
     #[serde(rename = "tmpfiles", alias = "tmpfiles.org")]
     Tmpfiles,
-    /// <https://file.io>
+    /// <https://file.io>: upload API retired, always fails.
     #[serde(rename = "fileio", alias = "file.io")]
     FileIo,
 }
 
 impl UploadService {
     /// Concrete services in fallback order.
-    const ORDER: [UploadService; 3] = [Self::ZeroXZero, Self::Tmpfiles, Self::FileIo];
+    const ORDER: [UploadService; 2] = [Self::ZeroXZero, Self::Tmpfiles];
 
     /// Display name.
     pub fn name(self) -> &'static str {
@@ -72,8 +78,6 @@ pub struct Endpoints {
     pub zero_x_zero: String,
     /// tmpfiles.org upload API URL.
     pub tmpfiles: String,
-    /// file.io upload URL.
-    pub fileio: String,
 }
 
 impl Default for Endpoints {
@@ -81,7 +85,6 @@ impl Default for Endpoints {
         Self {
             zero_x_zero: "https://0x0.st".to_string(),
             tmpfiles: "https://tmpfiles.org/api/v1/upload".to_string(),
-            fileio: "https://file.io/?expires=1d".to_string(),
         }
     }
 }
@@ -157,15 +160,19 @@ impl Uploader {
         let (url, parse): (&str, fn(u16, &str) -> UploadResult) = match service {
             UploadService::ZeroXZero => (&self.endpoints.zero_x_zero, parse_0x0),
             UploadService::Tmpfiles => (&self.endpoints.tmpfiles, parse_tmpfiles),
-            UploadService::FileIo => (&self.endpoints.fileio, parse_fileio),
+            UploadService::FileIo => {
+                return UploadResult::failure(
+                    "file.io retired its upload API in 2025; use 0x0st, tmpfiles or auto",
+                );
+            },
             UploadService::Auto => return UploadResult::failure("auto is not a concrete service"),
         };
 
-        let mut request = self.client.post(url).multipart(form);
-        if service == UploadService::ZeroXZero {
-            // 0x0.st rejects many generic/browser user agents but accepts curl's.
-            request = request.header(reqwest::header::USER_AGENT, "curl/8.5.0");
-        }
+        let request = self
+            .client
+            .post(url)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .multipart(form);
 
         let response = match request.send().await {
             Ok(r) => r,
@@ -228,7 +235,7 @@ pub fn parse_0x0(status: u16, body: &str) -> UploadResult {
         url: Some(url.to_string()),
         embed_url: Some(url.to_string()),
         service: Some(UploadService::ZeroXZero.name().to_string()),
-        note: Some("Retention depends on file size (30 days up to 1 year)".to_string()),
+        note: Some("0x0.st decides how long to keep the file; see https://0x0.st".to_string()),
         error: None,
     }
 }
@@ -281,51 +288,6 @@ fn tmpfiles_direct_url(page: &str) -> Option<String> {
     Some(format!("https://tmpfiles.org/dl/{rest}"))
 }
 
-/// file.io returns `{"success":true,"link":"https://file.io/<key>"}`. The link
-/// is a download page that is deleted after its first download, so it is not
-/// offered as an embed URL.
-pub fn parse_fileio(status: u16, body: &str) -> UploadResult {
-    let data: Option<serde_json::Value> = serde_json::from_str(body).ok();
-    if !(200..300).contains(&status) {
-        if let Some(msg) = data
-            .as_ref()
-            .and_then(|d| d.get("message"))
-            .and_then(|m| m.as_str())
-        {
-            return UploadResult::failure(format!("HTTP {status}: {msg}"));
-        }
-        return status_error(status, body);
-    }
-    let Some(data) = data else {
-        return UploadResult::failure(format!("invalid JSON response: {}", snippet(body)));
-    };
-    if data.get("success").and_then(|s| s.as_bool()) != Some(true) {
-        let msg = data
-            .get("message")
-            .and_then(|m| m.as_str())
-            .unwrap_or("upload rejected");
-        return UploadResult::failure(msg.to_string());
-    }
-    let Some(link) = data
-        .get("link")
-        .and_then(|l| l.as_str())
-        .filter(|l| looks_like_url(l))
-    else {
-        return UploadResult::failure("response did not contain a link");
-    };
-    UploadResult {
-        success: true,
-        url: Some(link.to_string()),
-        embed_url: None,
-        service: Some(UploadService::FileIo.name().to_string()),
-        note: Some(
-            "file.io links are download pages deleted after the first download; not embeddable"
-                .to_string(),
-        ),
-        error: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,18 +333,6 @@ mod tests {
         assert!(!parse_tmpfiles(200, "not json").success);
         assert!(!parse_tmpfiles(200, r#"{"status":"success","data":{}}"#).success);
         assert!(!parse_tmpfiles(500, "oops").success);
-    }
-
-    #[test]
-    fn parses_fileio_without_embed_url() {
-        let r = parse_fileio(200, r#"{"success":true,"link":"https://file.io/xyz"}"#);
-        assert!(r.success);
-        assert_eq!(r.url.as_deref(), Some("https://file.io/xyz"));
-        assert!(r.embed_url.is_none());
-
-        let r = parse_fileio(400, r#"{"success":false,"message":"bad"}"#);
-        assert_eq!(r.error.as_deref(), Some("HTTP 400: bad"));
-        assert!(!parse_fileio(200, r#"{"success":false}"#).success);
     }
 
     #[test]
@@ -473,8 +423,7 @@ mod tests {
             Duration::from_secs(5),
             Endpoints {
                 zero_x_zero: base.clone(),
-                tmpfiles: base.clone(),
-                fileio: base,
+                tmpfiles: base,
             },
         );
         let r = uploader
@@ -490,13 +439,12 @@ mod tests {
 
     #[tokio::test]
     async fn all_failures_are_reported_together() {
-        let base = mock_server(vec![Some((500, "a")), Some((500, "b")), Some((500, "c"))]).await;
+        let base = mock_server(vec![Some((500, "a")), Some((500, "b"))]).await;
         let uploader = Uploader::with_endpoints(
             Duration::from_secs(5),
             Endpoints {
                 zero_x_zero: base.clone(),
-                tmpfiles: base.clone(),
-                fileio: base,
+                tmpfiles: base,
             },
         );
         let r = uploader
@@ -506,7 +454,16 @@ mod tests {
         let err = r.error.unwrap();
         assert!(err.contains("0x0.st: HTTP 500"), "{err}");
         assert!(err.contains("tmpfiles.org: HTTP 500"), "{err}");
-        assert!(err.contains("file.io: HTTP 500"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn retired_fileio_fails_without_sending_anything() {
+        let uploader = Uploader::new(Duration::from_secs(5));
+        let r = uploader
+            .upload(b"x", "m.png", "image/png", UploadService::FileIo)
+            .await;
+        assert!(!r.success);
+        assert!(r.error.unwrap().contains("retired"));
     }
 
     #[tokio::test]
@@ -516,8 +473,7 @@ mod tests {
             Duration::from_millis(300),
             Endpoints {
                 zero_x_zero: base.clone(),
-                tmpfiles: base.clone(),
-                fileio: base,
+                tmpfiles: base,
             },
         );
         let r = uploader

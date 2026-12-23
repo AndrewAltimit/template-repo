@@ -17,7 +17,8 @@ curl -s -X POST http://localhost:8023/mcp/execute -H 'Content-Type: application/
 ```
 
 In Claude Code, call the `memory_status` tool. A healthy response has
-`"status": "connected"`, a `provider.server_version`, and
+`"status": "connected"`, a `provider.server_version` (ChromaDB 1.x images report
+`1.0.0` whatever their tag), and
 `embedder.id` = `fastembed-all-minilm-l6-v2`. `embedder.loaded` becomes true
 after the first embedding.
 
@@ -82,6 +83,7 @@ break the collection.
 | `error_kind: store_unavailable` | ChromaDB not running or wrong address | `docker compose --profile memory-chromadb up -d chromadb`; check `CHROMADB_URL` / `CHROMADB_HOST` / `CHROMADB_PORT` (inside compose the host is `chromadb`) |
 | `error_kind: embedding_error` on first use | Model download failed (no network, unwritable cache dir) | Run `mcp-agentcore-memory --prefetch-model` with network access, or set `MEMORY_MODEL_CACHE_DIR` to a writable directory; the Docker image ships the model |
 | `error_kind: incompatible_collection` | Collection built with a different `MEMORY_EMBEDDER` | Restore the original `MEMORY_EMBEDDER`, or use a new `CHROMADB_COLLECTION` prefix |
+| `store_error`: "database ... is not available" | `CHROMADB_TENANT` or `CHROMADB_DATABASE` names something that does not exist | Fix the name, or create the database in ChromaDB |
 | `store_error` mentioning "dimension" | Collection holds vectors of another size (e.g. written by other tooling) | Same as above |
 | Search returns nothing but `list_memories` shows facts | Facts written before 1.1.0 have no vectors | `reindex_namespace` |
 | Search results stale after another agent stored facts | Per-process search cache | Wait for `MEMORY_CACHE_TTL_SECS` (default 300) or set it to `0` |

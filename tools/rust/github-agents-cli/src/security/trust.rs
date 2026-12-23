@@ -3,20 +3,12 @@
 //! Thin wrappers over [`trust_common::source`] (shared with automation-cli
 //! and board-manager) that route diagnostics to `tracing`. In a
 //! pull-request workflow, configuration that steers the agents
-//! (`.agents.yaml` including the security allow-list, `review-profiles.yaml`,
-//! `.mcp.json`) is read from the PR's base branch when the PR modifies it.
+//! (`.agents.yaml` including the security allow-list, `review-profiles.yaml`)
+//! is read from the PR's base branch when the PR modifies it.
 
 use std::path::Path;
 
 use crate::error::Result;
-
-/// Whether `path` may have been changed by the PR under review.
-///
-/// Returns `false` outside pull_request workflows. Inside one, an
-/// inconclusive comparison is treated as modified (fail closed).
-pub fn is_modified_in_pr(path: &str) -> bool {
-    trust_common::source::is_modified_in_pr(path)
-}
 
 /// Read a configuration file, preferring the base-branch version when the
 /// current PR modifies it. A file absent on the base branch is reported as

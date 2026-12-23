@@ -77,9 +77,15 @@ pub(crate) fn sanitize(filename: &str) -> Result<String> {
                 warn!("Rejecting path with parent directory reference: {}", raw);
                 return Err(CodeParserError::PathTraversal(raw.to_string()));
             },
-            c if c.eq_ignore_ascii_case(".git") => {
+            c if is_git_dir(c) => {
                 warn!("Rejecting path inside .git: {}", raw);
                 return Err(CodeParserError::PathTraversal(raw.to_string()));
+            },
+            // Windows drops trailing dots and spaces, so `x.` would alias `x`.
+            c if c.ends_with(['.', ' ']) => {
+                return Err(CodeParserError::InvalidFilename(format!(
+                    "path component ends in '.' or a space: {raw}"
+                )));
             },
             c => parts.push(c),
         }
@@ -91,6 +97,29 @@ pub(crate) fn sanitize(filename: &str) -> Result<String> {
         )));
     }
     Ok(parts.join("/"))
+}
+
+/// Whether a path component names a git directory on any common filesystem.
+///
+/// Besides `.git` in any case, this covers the aliases git itself refuses to
+/// check out: trailing dots and spaces (Win32), the `git~1` short name (NTFS),
+/// and zero-width code points that HFS+ ignores when comparing names.
+pub(crate) fn is_git_dir(component: &str) -> bool {
+    let visible: String = component
+        .chars()
+        .filter(|c| {
+            !matches!(c,
+                '\u{200C}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{206A}'..='\u{206F}'
+                    | '\u{FEFF}')
+        })
+        .collect();
+    let name = visible.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    name == ".git"
+        || name
+            .strip_prefix("git~")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Heuristic: does `s` look like a file path (as opposed to prose or an identifier)?
@@ -172,6 +201,12 @@ mod tests {
         assert_eq!(sanitize("./test.py").unwrap(), "test.py");
         assert_eq!(sanitize(" src//a/./b.rs ").unwrap(), "src/a/b.rs");
         assert_eq!(sanitize("src\\win\\x.rs").unwrap(), "src/win/x.rs");
+        assert_eq!(
+            sanitize(".github/x.yml").unwrap(),
+            ".github/x.yml",
+            "only git directories are blocked"
+        );
+        assert_eq!(sanitize(".gitignore").unwrap(), ".gitignore");
     }
 
     #[test]
@@ -188,6 +223,11 @@ mod tests {
             "..\\..\\x",
             ".git/hooks/pre-commit",
             "sub/.GIT/config",
+            ".git./config",
+            ".git /hooks/pre-commit",
+            "git~1/hooks/pre-commit",
+            "GIT~2/config",
+            ".g\u{200C}it/config",
         ] {
             assert!(
                 matches!(sanitize(bad), Err(CodeParserError::PathTraversal(_))),
@@ -208,6 +248,8 @@ mod tests {
             "a\nb",
             "a\tb",
             "file.txt:stream",
+            "src./x.rs",
+            "a/b.txt.",
         ] {
             assert!(
                 matches!(sanitize(bad), Err(CodeParserError::InvalidFilename(_))),

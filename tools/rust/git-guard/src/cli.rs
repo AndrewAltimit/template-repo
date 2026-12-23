@@ -14,6 +14,10 @@ const GLOBAL_OPTS_WITH_VALUE: &[&str] = &[
     "--work-tree",
     "--namespace",
     "--attr-source",
+    // Undocumented, but `git --shallow-file x push -f` is a push.
+    "--shallow-file",
+    // Removed in git 2.40.
+    "--super-prefix",
 ];
 
 /// Global options that change which repository / config git sees. They are
@@ -94,7 +98,9 @@ pub fn parse(args: &[String]) -> Invocation {
             },
             "--config-env" => {
                 if let Some(v) = &value {
-                    let key = v.split_once('=').map_or(v.as_str(), |(k, _)| k);
+                    // `<name>=<envvar>` splits at the *last* `=`: a subsection
+                    // (`includeIf.gitdir:/a=b/.path`) may contain one.
+                    let key = v.rsplit_once('=').map_or(v.as_str(), |(k, _)| k);
                     inv.config_overrides.push(ConfigOverride {
                         key: key.to_string(),
                         origin: format!("--config-env {v}"),
@@ -239,6 +245,20 @@ mod tests {
         let inv = parse(&a(&["--config-env", "core.hooksPath=HP", "commit"]));
         assert_eq!(inv.config_overrides[0].key, "core.hooksPath");
         assert_eq!(inv.subcommand.as_deref(), Some("commit"));
+    }
+
+    #[test]
+    fn config_env_key_may_contain_equals() {
+        let inv = parse(&a(&["--config-env=includeIf.gitdir:/a=b/.path=EV", "x"]));
+        assert_eq!(inv.config_overrides[0].key, "includeIf.gitdir:/a=b/.path");
+    }
+
+    #[test]
+    fn undocumented_value_options_do_not_hide_the_subcommand() {
+        for opt in ["--shallow-file", "--super-prefix", "--attr-source"] {
+            let inv = parse(&a(&[opt, "value", "push", "-f"]));
+            assert_eq!(inv.subcommand.as_deref(), Some("push"), "{opt}");
+        }
     }
 
     #[test]

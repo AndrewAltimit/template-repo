@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use serde_json::{Map, Number, Value};
 
 use crate::schema::{
-    canonical_property_name, get_default_ports, is_generator_node, is_valid_node_type,
-    outputs_color, port_direction, property_spec, property_specs, rejects_color_input,
-    suggest_node_type, PortDirection, PropKind, RESERVED_PROPERTY_KEYS,
+    canonical_property_name, combine_mode_alias, get_default_ports, get_node_category,
+    is_other_release_node, is_valid_node_type, node_type_caveat, outputs_color, port_direction,
+    property_spec, property_specs, rejects_color_input, suggest_node_type, PortDirection, PropKind,
+    COMMON_PROPERTIES, RESERVED_PROPERTY_KEYS, SAVE_FORMATS,
 };
 use crate::types::{Connection, Node, ValidationResult, Workflow};
 
@@ -302,7 +303,10 @@ impl Validator {
             let ports = node_ports(node);
             let has_primary_in = ports.iter().any(|(_, t)| t.starts_with("PrimaryIn"));
             if has_primary_in
-                && !is_generator_node(&node.node_type)
+                && !matches!(
+                    get_node_category(&node.node_type),
+                    Some("Terrain" | "Primitive")
+                )
                 && !connected_inputs.contains(&(node.id, "In"))
             {
                 completeness.push(format!(
@@ -312,15 +316,12 @@ impl Validator {
             }
         }
         if !nodes.is_empty()
-            && !nodes.iter().any(|n| {
-                matches!(
-                    n.node_type.as_str(),
-                    "Export" | "Output" | "Unity" | "Unreal"
-                )
-            })
+            && !nodes
+                .iter()
+                .any(|n| matches!(n.node_type.as_str(), "Export" | "Unity" | "Unreal"))
         {
             completeness
-                .push("Workflow has no Export node - a build will not write any files".to_string());
+                .push("Workflow has no Export node; a build will not write any files".to_string());
         }
         if opts.strict {
             r.errors.extend(completeness);
@@ -344,7 +345,7 @@ fn validate_node(node: &mut Node, r: &mut Report) {
     let label = format!("Node {}", node.id);
 
     // Type
-    if !is_valid_node_type(&node.node_type) {
+    if !is_valid_node_type(&node.node_type) && !is_other_release_node(&node.node_type) {
         match suggest_node_type(&node.node_type) {
             Some(suggestion) => {
                 if r.fixable(
@@ -354,6 +355,9 @@ fn validate_node(node: &mut Node, r: &mut Report) {
                     ),
                     format!("{label} type '{}' -> '{suggestion}'", node.node_type),
                 ) {
+                    if let Some(mode) = combine_mode_alias(&node.node_type) {
+                        node.properties.entry("Mode").or_insert(mode.into());
+                    }
                     node.node_type = suggestion.to_string();
                 }
             },
@@ -362,6 +366,11 @@ fn validate_node(node: &mut Node, r: &mut Report) {
                 node.node_type
             )),
         }
+    }
+
+    if let Some(caveat) = node_type_caveat(&node.node_type) {
+        r.warnings
+            .push(format!("{label} type '{}' {caveat}", node.node_type));
     }
 
     if node.name.trim().is_empty() {
@@ -390,10 +399,28 @@ fn validate_node(node: &mut Node, r: &mut Report) {
     }
 
     // Save definition
-    if let Some(sd) = &node.save_definition {
+    if let Some(sd) = &mut node.save_definition {
         if sd.format.trim().is_empty() {
             r.errors
                 .push(format!("{label} save_definition.format must not be empty"));
+        } else if !SAVE_FORMATS.contains(&sd.format.as_str()) {
+            match SAVE_FORMATS
+                .iter()
+                .find(|f| f.eq_ignore_ascii_case(&sd.format))
+            {
+                Some(f) => {
+                    if r.fixable(
+                        format!("{label} save_definition.format '{}' should be '{f}'", sd.format),
+                        format!("{label} save_definition.format '{}' -> '{f}'", sd.format),
+                    ) {
+                        sd.format = (*f).to_string();
+                    }
+                },
+                None => r.warnings.push(format!(
+                    "{label} save_definition.format '{}' is not a known Gaea2 format {SAVE_FORMATS:?}",
+                    sd.format
+                )),
+            }
         }
         if sd.filename.contains(['/', '\\', ':']) {
             r.errors.push(format!(
@@ -443,9 +470,8 @@ fn validate_node(node: &mut Node, r: &mut Report) {
         let unknown: Vec<&String> = props
             .keys()
             .filter(|k| {
-                k.as_str() != "Seed"
+                !COMMON_PROPERTIES.contains(&k.as_str())
                     && !specs.iter().any(|s| s.name == k.as_str())
-                    && !matches!(k.as_str(), "X" | "Y" | "IsMaskable" | "NodeSize")
             })
             .collect();
         if !unknown.is_empty() {
@@ -470,7 +496,10 @@ fn contains_reference_keys(value: &Value) -> bool {
     }
 }
 
-/// Check (and possibly coerce/clamp) one property value against the schema.
+/// Check (and possibly coerce) one property value against the schema.
+///
+/// The known ranges come from reference projects, not from Gaea2 itself, so a
+/// number outside them is reported but never changed.
 fn check_property(node: &Node, label: &str, key: &str, value: Value, r: &mut Report) -> Value {
     let Some(spec) = property_spec(&node.node_type, key) else {
         return value;
@@ -484,16 +513,7 @@ fn check_property(node: &Node, label: &str, key: &str, value: Value, r: &mut Rep
                     .push(format!("{what} must be a number, got {value}"));
                 return value;
             };
-            let clamped = v.clamp(min, max);
-            if clamped != v {
-                if r.fixable(
-                    format!("{what}={v} is outside [{min}, {max}]"),
-                    format!("{what} clamped from {v} to {clamped}"),
-                ) {
-                    return json_f64(clamped);
-                }
-                return value;
-            }
+            warn_if_unusual(&what, v, min, max, r);
             if !value.is_number()
                 && r.fixable(
                     format!("{what} is a string, expected a number"),
@@ -510,16 +530,41 @@ fn check_property(node: &Node, label: &str, key: &str, value: Value, r: &mut Rep
                     .push(format!("{what} must be an integer, got {value}"));
                 return value;
             };
-            let rounded = v.round();
-            let clamped = rounded.clamp(min as f64, max as f64) as i64;
-            let exact_int = value.as_i64().is_some();
-            if (!exact_int || clamped as f64 != v)
+            // Gaea2 stores integers as Int32; seeds must not be negative.
+            let floor = if key == "Seed" { 0 } else { i32::MIN };
+            let fixed = v.round().clamp(f64::from(floor), f64::from(i32::MAX));
+            warn_if_unusual(
+                &what,
+                fixed,
+                min.map(|m| m as f64),
+                max.map(|m| m as f64),
+                r,
+            );
+            if (value.as_i64().is_none() || fixed != v)
                 && r.fixable(
-                    format!("{what}={value} must be an integer in [{min}, {max}]"),
-                    format!("{what} changed from {value} to {clamped}"),
+                    format!(
+                        "{what}={value} must be an integer in [{floor}, {}]",
+                        i32::MAX
+                    ),
+                    format!("{what} changed from {value} to {fixed}"),
                 )
             {
-                return Value::from(clamped);
+                return Value::from(fixed as i64);
+            }
+            value
+        },
+        PropKind::Range => {
+            let is_pair = value.as_object().is_some_and(|m| {
+                m.len() == 2
+                    && ["x", "y"].iter().all(|axis| {
+                        m.iter()
+                            .any(|(k, v)| k.eq_ignore_ascii_case(axis) && v.is_number())
+                    })
+            });
+            if !is_pair {
+                r.errors.push(format!(
+                    "{what} must be a pair like {{\"x\": 0.2, \"y\": 0.8}}, got {value}"
+                ));
             }
             value
         },
@@ -583,6 +628,17 @@ fn check_property(node: &Node, label: &str, key: &str, value: Value, r: &mut Rep
             }
             value
         },
+    }
+}
+
+fn warn_if_unusual(what: &str, v: f64, min: Option<f64>, max: Option<f64>, r: &mut Report) {
+    if min.is_some_and(|m| v < m) || max.is_some_and(|m| v > m) {
+        let bound = |m: Option<f64>| m.map_or("any".to_string(), |m| m.to_string());
+        r.warnings.push(format!(
+            "{what}={v} is outside the usual range {} to {}; the value was kept",
+            bound(min),
+            bound(max)
+        ));
     }
 }
 
@@ -828,7 +884,7 @@ mod tests {
     fn property_checks_and_fixes() {
         let mut w = simple();
         w.nodes[1].properties = json!({
-            "Duration": 50.0,
+            "Duration": 500.0,
             "erosion scale": "6000",
             "Seed": 12.7,
             "Bogus": 1
@@ -843,7 +899,9 @@ mod tests {
         let r = validate(&w);
         assert!(r.valid, "{:?}", r.errors);
         let ero = &r.workflow.nodes[1].properties;
-        assert_eq!(ero["Duration"], json!(2.0));
+        // Unusual numbers are reported, never changed.
+        assert_eq!(ero["Duration"], json!(500.0));
+        assert!(r.warnings.iter().any(|w| w.contains("Duration=500")));
         assert_eq!(ero["ErosionScale"], json!(6000.0));
         assert_eq!(ero["Seed"], json!(13));
         let mtn = &r.workflow.nodes[0].properties;
@@ -851,6 +909,90 @@ mod tests {
         assert_eq!(mtn["ReduceDetails"], json!(true));
         assert!(!mtn.contains_key("Id"));
         assert!(r.warnings.iter().any(|w| w.contains("Bogus")));
+    }
+
+    /// Values taken from real projects must pass through untouched.
+    #[test]
+    fn values_from_reference_projects_are_clean() {
+        let mut w = simple();
+        w.nodes[0].properties = json!({"Height": 2.96, "X": 0.3, "Bulk": "High"})
+            .as_object()
+            .unwrap()
+            .clone();
+        w.nodes[1].properties = json!({
+            "Duration": 74.0, "ErosionScale": 141.1173,
+            "SuspendedLoadDischargeAmount": 0.27, "SuspendedLoadDischargeAngle": 24.0
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let mut sat = node(4, "SatMap");
+        sat.properties = json!({"LibraryItem": 569, "Range": {"x": 0.1, "y": 0.9}})
+            .as_object()
+            .unwrap()
+            .clone();
+        w.nodes.push(sat);
+        w.connections.push(Connection::new(2, "Out", 4, "In"));
+        let r = validate(&w);
+        assert!(r.valid && !r.fixed, "{:?}", r.fixes_applied);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(r.workflow.nodes, w.nodes);
+
+        w.nodes[3].properties["Range"] = json!([0.1, 0.9]);
+        assert!(!validate(&w).valid);
+    }
+
+    #[test]
+    fn save_formats_are_checked() {
+        let sd = |format: &str| crate::types::SaveDefinition {
+            filename: "h".into(),
+            format: format.into(),
+            enabled: true,
+            disabled_profiles: vec![],
+        };
+        let mut w = simple();
+        w.nodes[2].save_definition = Some(sd("png16"));
+        let r = validate(&w);
+        assert_eq!(
+            r.workflow.nodes[2].save_definition.as_ref().unwrap().format,
+            "PNG16"
+        );
+        w.nodes[2].save_definition = Some(sd("RAW16"));
+        let r = validate(&w);
+        assert!(r.valid);
+        assert!(r.warnings.iter().any(|w| w.contains("RAW16")));
+    }
+
+    #[test]
+    fn retired_and_other_release_types() {
+        let mut w = simple();
+        w.nodes.push(node(4, "Max"));
+        w.nodes.push(node(5, "Pond"));
+        w.connections = vec![
+            Connection::new(1, "Out", 2, "In"),
+            Connection::new(1, "Out", 4, "In"),
+            Connection::new(2, "Out", 4, "Input2"),
+            Connection::new(4, "Out", 5, "In"),
+            Connection::new(5, "Out", 3, "In"),
+        ];
+        let r = validate(&w);
+        assert!(r.valid, "{:?}", r.errors);
+        assert_eq!(r.workflow.nodes[3].node_type, "Combine");
+        assert_eq!(r.workflow.nodes[3].properties["Mode"], "Max");
+        assert_eq!(r.workflow.nodes[4].node_type, "Pond");
+        assert!(r.warnings.iter().any(|w| w.contains("Pond")));
+    }
+
+    #[test]
+    fn unconnected_erosion_input_is_reported() {
+        let mut w = simple();
+        w.connections.remove(0);
+        w.connections.push(Connection::new(1, "Out", 3, "Mask"));
+        let r = validate(&w);
+        assert!(r
+            .warnings
+            .iter()
+            .any(|w| w.contains("Node 2") && w.contains("primary")));
     }
 
     #[test]

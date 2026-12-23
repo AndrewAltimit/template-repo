@@ -1,11 +1,12 @@
 //! Schema knowledge for Gaea2 node types, ports and properties.
 //!
-//! The node-type lists cover Gaea2 2.2.6.0. Port and property knowledge is
-//! necessarily partial (Gaea2 does not publish a machine-readable schema); it
-//! was consolidated from the analysis of reference `.terrain` files that the
-//! earlier Python implementation was built from. Where knowledge is partial the
-//! validator emits *warnings* rather than errors so valid-but-unknown inputs are
-//! never rejected.
+//! The node-type lists cover Gaea2 2.2.6.0. Node, property and option names
+//! follow QuadSpinner's published node reference
+//! (<https://github.com/QuadSpinner/Gaea2-Docs>) and the reference `.terrain`
+//! files summarised in `docs/GAEA2_KNOWLEDGE_BASE.md`; where the two disagree
+//! the files win. The published reference lists UI labels without value
+//! ranges, and port knowledge is partial, so the validator emits *warnings*
+//! rather than errors for anything it does not recognise.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -25,7 +26,6 @@ pub static PRIMITIVE_NODES: &[&str] = &[
     "DriftNoise",
     "File",
     "Gabor",
-    "Gradient",
     "Hemisphere",
     "LinearGradient",
     "LineNoise",
@@ -110,7 +110,6 @@ pub static SURFACE_NODES: &[&str] = &[
     "Bulbous",
     "Contours",
     "Craggy",
-    "Details",
     "Distress",
     "FractalTerraces",
     "Grid",
@@ -118,7 +117,6 @@ pub static SURFACE_NODES: &[&str] = &[
     "Outcrops",
     "Pockmarks",
     "RockNoise",
-    "Rockmap",
     "Rockscape",
     "Roughen",
     "Sand",
@@ -134,15 +132,12 @@ pub static SURFACE_NODES: &[&str] = &[
 /// Simulation nodes.
 pub static SIMULATE_NODES: &[&str] = &[
     "Anastomosis",
-    "Beach",
-    "Coast",
     "Crumble",
     "Debris",
     "Dusting",
     "EasyErosion",
     "Erosion",
     "Erosion2",
-    "Fluvial",
     "Glacier",
     "Hillify",
     "HydroFix",
@@ -152,7 +147,6 @@ pub static SIMULATE_NODES: &[&str] = &[
     "Rivers",
     "Scree",
     "Sea",
-    "Sediment",
     "Sediments",
     "Shrubs",
     "Snow",
@@ -171,13 +165,11 @@ pub static DERIVE_NODES: &[&str] = &[
     "FlowMap",
     "FlowMapClassic",
     "Height",
-    "HeightMask",
     "Normals",
     "Occlusion",
     "Peaks",
     "RockMap",
     "Slope",
-    "SlopeMask",
     "Soil",
     "TextureBase",
     "Texturizer",
@@ -187,15 +179,12 @@ pub static DERIVE_NODES: &[&str] = &[
 pub static COLORIZE_NODES: &[&str] = &[
     "CLUTer",
     "ColorErosion",
-    "Colorize",
     "Gamma",
     "HSL",
     "Mixer",
-    "QuickColor",
     "RGBMerge",
     "RGBSplit",
     "SatMap",
-    "Satmaps",
     "Splat",
     "SuperColor",
     "Synth",
@@ -212,7 +201,6 @@ pub static OUTPUT_NODES: &[&str] = &[
     "Halftone",
     "LightX",
     "Mesher",
-    "Output",
     "PointCloud",
     "Shade",
     "Sunlight",
@@ -225,7 +213,6 @@ pub static OUTPUT_NODES: &[&str] = &[
 /// Utility nodes.
 pub static UTILITY_NODES: &[&str] = &[
     "Accumulator",
-    "Blend",
     "Chokepoint",
     "Combine",
     "Compare",
@@ -238,10 +225,6 @@ pub static UTILITY_NODES: &[&str] = &[
     "LoopEnd",
     "Mask",
     "Math",
-    "Max",
-    "Min",
-    "Mixer2",
-    "Multiply",
     "Portal",
     "PortalReceive",
     "PortalTransmit",
@@ -282,67 +265,128 @@ static NODE_TYPES_LOWER: LazyLock<HashMap<String, &'static str>> = LazyLock::new
         .collect()
 });
 
+/// Node types from other Gaea2 releases (`MeshWarp` became `TextureBaker` in
+/// 2.2, `ColorThreshold` and macros arrived in 2.3) or whose release is not
+/// documented. They are accepted with a warning and never "corrected".
+static OTHER_RELEASE_NODES: &[&str] = &[
+    "ColorThreshold",
+    "FileSequence",
+    "Macro",
+    "MacroPort",
+    "MeshWarp",
+    "Pond",
+];
+
+/// Listed node types that QuadSpinner's node reference does not document.
+static UNDOCUMENTED_NODES: &[&str] = &[
+    "CutNoise",
+    "Portal",
+    "PortalReceive",
+    "PortalTransmit",
+    "TriplanarDisplacement",
+    "VFX",
+];
+
+/// Whether a type exists in some other Gaea2 release than 2.2.6.0.
+pub fn is_other_release_node(node_type: &str) -> bool {
+    OTHER_RELEASE_NODES.contains(&node_type)
+}
+
+/// Why a usable node type may still fail to load, if there is a known reason.
+pub fn node_type_caveat(node_type: &str) -> Option<&'static str> {
+    if is_other_release_node(node_type) {
+        Some("is not in the Gaea2 2.2.6.0 node list; it needs another Gaea2 release")
+    } else if UNDOCUMENTED_NODES.contains(&node_type) {
+        Some("is not in Gaea2's published node reference and may not load")
+    } else {
+        None
+    }
+}
+
 /// Nodes that carry a `Seed` property (a random one is assigned when missing).
 pub static GENERATOR_NODES: &[&str] = &[
-    // Terrain generators
+    "Bomber",
+    "Canyon",
+    "Cellular",
+    "Cellular3D",
+    "ColorErosion",
+    "Cracks",
+    "Craggy",
+    "Crater",
+    "CraterField",
+    "CutNoise",
+    "Debris",
+    "Distance",
+    "Distress",
+    "DotNoise",
+    "DriftNoise",
+    "DuneSea",
+    "Dusting",
+    "EasyErosion",
+    "Erosion",
+    "Erosion2",
+    "FlowMap",
+    "FractalTerraces",
+    "Gabor",
+    "Glacier",
+    "Hillify",
+    "IceFloe",
+    "Island",
+    "Lichtenberg",
+    "LineNoise",
+    "Meshify",
     "Mountain",
     "MountainRange",
     "MountainSide",
-    "Volcano",
-    "Island",
-    "Canyon",
-    "Crater",
-    "CraterField",
-    "DuneSea",
-    "Ridge",
-    "Rugged",
-    "Slump",
-    // Primitive generators
-    "Perlin",
-    "Voronoi",
-    "Cellular",
-    "Cellular3D",
-    "Noise",
-    "LineNoise",
     "MultiFractal",
-    "Gabor",
-    "DriftNoise",
-    "CutNoise",
-    "DotNoise",
-    "WaveShine",
-    // Simulation nodes with a seed
-    "Erosion",
-    "Erosion2",
-    "EasyErosion",
+    "Noise",
+    "Origami",
+    "Outcrops",
+    "Perlin",
+    "Plates",
+    "Pockmarks",
+    "Reseed",
+    "Ridge",
     "Rivers",
+    "RockNoise",
+    "Rockscape",
+    "Rugged",
+    "Sand",
+    "Sandstone",
+    "Scree",
+    "Shatter",
+    "Shear",
+    "Shrubs",
+    "Slump",
     "Snow",
     "Snowfield",
-    "Beach",
-    "Coast",
-    "Lake",
-    "Sea",
-    "Glacier",
-    "IceFloe",
-    "Thermal",
-    "Thermal2",
-    "Crumble",
-    "Sediment",
-    "Warp",
-    "FractalTerraces",
+    "Steps",
+    "Stones",
+    "Stratify",
+    "SuperColor",
+    "Synth",
     "Terraces",
-    "Lichtenberg",
+    "TextureBase",
+    "Texturizer",
+    "Thermal",
+    "Trees",
+    "Uplift",
+    "Volcano",
+    "Voronoi",
+    "Warp",
+    "WaveShine",
+    "Whorl",
+    "Wizard",
+    "Wizard2",
 ];
 
 /// Nodes whose primary output is RGB color data rather than a heightfield.
 pub static COLOR_OUTPUT_NODES: &[&str] = &[
     "CLUTer",
-    "Colorize",
     "Gamma",
     "HSL",
-    "QuickColor",
     "RGBMerge",
     "SatMap",
-    "Satmaps",
     "SuperColor",
     "Synth",
     "Tint",
@@ -356,8 +400,6 @@ fn accepts_color(node_type: &str) -> bool {
         || matches!(
             node_type,
             "Combine"
-                | "Blend"
-                | "Mixer2"
                 | "Switch"
                 | "Route"
                 | "Portal"
@@ -397,23 +439,44 @@ pub fn get_node_category(node_type: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
+/// Lower-case a name and drop separators (`"Erosion_2"` -> `"erosion2"`).
+fn squash(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// The node type that `name` spells apart from case and separators.
+pub fn respelled_node_type(name: &str) -> Option<&'static str> {
+    NODE_TYPES_LOWER.get(&squash(name)).copied()
+}
+
+/// `Combine` mode performed by a node name that earlier versions of this
+/// server accepted but Gaea2 does not have (`Max`, `Multiply`, ...).
+pub fn combine_mode_alias(name: &str) -> Option<&'static str> {
+    match squash(name).as_str() {
+        "blend" => Some("Blend"),
+        "max" => Some("Max"),
+        "min" => Some("Min"),
+        "multiply" => Some("Multiply"),
+        _ => None,
+    }
+}
+
 /// Suggest the most likely valid node type for an invalid one.
 ///
-/// Tries, in order: case-insensitive match, match ignoring separators
+/// Tries, in order: the same name ignoring case and separators
 /// (`"erosion_2"` -> `Erosion2`), common aliases, then the closest name by
 /// edit distance (at most 2 edits).
 pub fn suggest_node_type(invalid_type: &str) -> Option<&'static str> {
-    let lower = invalid_type.trim().to_ascii_lowercase();
-    if let Some(t) = NODE_TYPES_LOWER.get(&lower) {
+    if let Some(t) = respelled_node_type(invalid_type) {
         return Some(t);
     }
-    let squashed: String = lower
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    if let Some(t) = NODE_TYPES_LOWER.get(&squashed) {
-        return Some(t);
+    if combine_mode_alias(invalid_type).is_some() {
+        return Some("Combine");
     }
+    let squashed = squash(invalid_type);
 
     const ALIASES: &[(&str, &str)] = &[
         ("hydraulicerosion", "Erosion2"),
@@ -429,8 +492,17 @@ pub fn suggest_node_type(invalid_type: &str) -> Option<&'static str> {
         ("ocean", "Sea"),
         ("water", "Sea"),
         ("terrace", "Terraces"),
-        ("mixer", "Mixer"),
-        ("output", "Output"),
+        ("output", "Export"),
+        ("satmaps", "SatMap"),
+        ("colorize", "SatMap"),
+        ("quickcolor", "SatMap"),
+        ("sediment", "Sediments"),
+        ("beach", "Sea"),
+        ("coast", "Sea"),
+        ("gradient", "LinearGradient"),
+        ("heightmask", "Height"),
+        ("slopemask", "Slope"),
+        ("mixer2", "Mixer"),
         ("exporter", "Export"),
         ("heightmap", "Export"),
         ("simplexnoise", "Noise"),
@@ -535,16 +607,17 @@ pub fn get_default_ports(node_type: &str) -> Vec<(&'static str, &'static str)> {
         },
         "Snow" | "Snowfield" => ports.push(("Snow", "Out")),
         "Thermal" | "Thermal2" => ports.push(("Talus", "Out")),
-        "Sandstone" => ports.push(("Layers", "Out")),
+        "Sandstone" | "Stratify" | "FractalTerraces" => ports.push(("Layers", "Out")),
+        "Crumble" => ports.push(("Wear", "Out")),
         "Canyon" => ports.push(("Depth", "Out")),
         "FlowMap" | "FlowMapClassic" => ports.push(("Flow", "Out")),
-        "Height" | "Slope" | "HeightMask" | "SlopeMask" | "Blur" | "Adjust" => {
+        "Height" | "Slope" | "Blur" | "Adjust" => {
             ports.push(("Mask", "In"));
         },
-        "Combine" | "Max" | "Min" | "Multiply" | "Blend" | "Compare" => {
+        "Combine" | "Compare" => {
             ports.extend([("Input2", "In"), ("Mask", "In")]);
         },
-        "Mixer" | "Mixer2" => ports.push(("Terrain", "In")),
+        "Mixer" => ports.push(("Terrain", "In")),
         "WaterColor" => ports.push(("Water", "In")),
         "Export" | "Unity" | "Unreal" | "PortalTransmit" => {
             ports.retain(|(name, _)| *name != "Out");
@@ -566,15 +639,30 @@ pub fn get_default_ports(node_type: &str) -> Vec<(&'static str, &'static str)> {
 // Properties
 // =============================================================================
 
-/// Kind and constraints of a known node property.
+/// Kind of a known node property. Gaea2 does not publish numeric limits, so
+/// `min`/`max` are the values seen in reference projects, not hard bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum PropKind {
-    Float { min: f64, max: f64 },
-    Int { min: i64, max: i64 },
+    Float {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+    },
+    Int {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        min: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max: Option<i64>,
+    },
     Bool,
-    Enum { options: &'static [&'static str] },
+    Enum {
+        options: &'static [&'static str],
+    },
     String,
+    /// A `{"x": .., "y": ..}` pair of numbers.
+    Range,
 }
 
 /// A known property of a node type.
@@ -585,101 +673,162 @@ pub struct PropSpec {
     pub kind: PropKind,
 }
 
-const fn f(name: &'static str, min: f64, max: f64) -> PropSpec {
-    PropSpec {
-        name,
-        kind: PropKind::Float { min, max },
-    }
+const fn spec(name: &'static str, kind: PropKind) -> PropSpec {
+    PropSpec { name, kind }
 }
-const fn i(name: &'static str, min: i64, max: i64) -> PropSpec {
-    PropSpec {
+/// Float with a typical range.
+const fn f(name: &'static str, min: f64, max: f64) -> PropSpec {
+    spec(
         name,
-        kind: PropKind::Int { min, max },
-    }
+        PropKind::Float {
+            min: Some(min),
+            max: Some(max),
+        },
+    )
+}
+/// Float without a known range.
+const fn num(name: &'static str) -> PropSpec {
+    spec(
+        name,
+        PropKind::Float {
+            min: None,
+            max: None,
+        },
+    )
+}
+/// Integer with a typical range.
+const fn i(name: &'static str, min: i64, max: i64) -> PropSpec {
+    spec(
+        name,
+        PropKind::Int {
+            min: Some(min),
+            max: Some(max),
+        },
+    )
+}
+/// Integer without a known range.
+const fn int(name: &'static str) -> PropSpec {
+    spec(
+        name,
+        PropKind::Int {
+            min: None,
+            max: None,
+        },
+    )
 }
 const fn b(name: &'static str) -> PropSpec {
-    PropSpec {
-        name,
-        kind: PropKind::Bool,
-    }
+    spec(name, PropKind::Bool)
 }
 const fn e(name: &'static str, options: &'static [&'static str]) -> PropSpec {
-    PropSpec {
-        name,
-        kind: PropKind::Enum { options },
-    }
+    spec(name, PropKind::Enum { options })
 }
 const fn s(name: &'static str) -> PropSpec {
-    PropSpec {
-        name,
-        kind: PropKind::String,
-    }
+    spec(name, PropKind::String)
+}
+const fn range(name: &'static str) -> PropSpec {
+    spec(name, PropKind::Range)
 }
 
-/// Seed property shared by all generator nodes.
+/// Seed property shared by all generator nodes (an `Int32` in Gaea2).
 pub const SEED_SPEC: PropSpec = i("Seed", 0, i32::MAX as i64);
+
+/// Properties any node may carry.
+pub const COMMON_PROPERTIES: &[&str] = &[
+    "Seed",
+    "X",
+    "Y",
+    "IsMaskable",
+    "IsLocked",
+    "NodeSize",
+    "PortCount",
+    "RenderIntentOverride",
+];
 
 static PROPERTY_SPECS: LazyLock<BTreeMap<&'static str, Vec<PropSpec>>> = LazyLock::new(|| {
     let mut m: BTreeMap<&'static str, Vec<PropSpec>> = BTreeMap::new();
     m.insert(
         "Mountain",
         vec![
-            f("Scale", 0.1, 5.0),
-            f("Height", 0.0, 1.0),
+            f("Scale", 0.1, 10.0),
+            f("Height", 0.0, 3.0),
             e("Style", &["Basic", "Eroded", "Old", "Alpine", "Strata"]),
             e("Bulk", &["Low", "Medium", "High"]),
             b("ReduceDetails"),
-            f("X", -1000.0, 1000.0),
-            f("Y", -1000.0, 1000.0),
+            f("X", 0.0, 1.0),
+            f("Y", 0.0, 1.0),
         ],
     );
     m.insert(
         "Volcano",
         vec![
             f("Scale", 0.1, 5.0),
-            f("Height", 0.0, 1.0),
+            f("Height", 0.0, 3.0),
             f("Mouth", 0.0, 1.0),
-            f("Bulk", 0.0, 1.0),
+            f("Bulk", -1.0, 1.0),
             e("Surface", &["Smooth", "Eroded"]),
-            f("X", -1000.0, 1000.0),
-            f("Y", -1000.0, 1000.0),
+            f("X", 0.0, 1.0),
+            f("Y", 0.0, 1.0),
         ],
     );
+    m.insert("Island", vec![f("Size", 0.0, 1.0), f("Chaos", 0.0, 1.0)]);
     m.insert(
-        "Island",
+        "Ridge",
         vec![
-            f("Size", 0.1, 1.0),
-            f("Chaos", 0.0, 1.0),
-            f("Height", 0.0, 1.0),
-            f("Beaches", 0.0, 1.0),
+            num("Scale"),
+            num("Height"),
+            num("Definition"),
+            num("ScaleX"),
+            num("ScaleY"),
         ],
     );
     m.insert(
         "Canyon",
         vec![
-            f("Depth", 0.0, 1.0),
-            f("Width", 0.0, 1.0),
+            e("Style", &["Classic", "Eroded", "Eroded2", "Strata", "Both"]),
             f("Scale", 0.1, 5.0),
+            f("Slot", 0.0, 1.0),
+            f("Valley", 0.0, 1.0),
+            f("Surrounding", 0.0, 1.0),
+            f("Depth", 0.0, 1.0),
+            num("DetailWarp"),
+            b("AlternateStyle"),
         ],
     );
     m.insert(
         "Crater",
         vec![
-            f("Radius", 0.1, 1.0),
-            f("Depth", 0.0, 1.0),
-            f("InnerSlope", 0.0, 1.0),
-            f("OuterSlope", 0.0, 1.0),
+            e("Style", &["New", "Classic"]),
+            num("Scale"),
+            num("Formation"),
+            num("Height"),
+            e("Rim", &["Soft", "Sharp"]),
+            num("Shape"),
+            f("X", 0.0, 1.0),
+            f("Y", 0.0, 1.0),
         ],
     );
     m.insert(
         "Erosion2",
         vec![
-            f("Duration", 0.01, 2.0),
+            f("Duration", 0.0, 100.0),
             f("Downcutting", 0.0, 1.0),
-            f("ErosionScale", 1000.0, 20000.0),
+            f("ErosionScale", 10.0, 100000.0),
             f("Shape", 0.0, 1.0),
             f("ShapeDetailScale", 0.0, 1.0),
             f("ShapeSharpness", 0.0, 1.0),
+            f("SuspendedLoadDischargeAmount", 0.0, 1.0),
+            f("SuspendedLoadDischargeAngle", 0.0, 90.0),
+            f("BedLoadDischargeAmount", 0.0, 1.0),
+            f("BedLoadDischargeAngle", 0.0, 90.0),
+            f("CoarseSedimentsDischargeAmount", 0.0, 1.0),
+            f("CoarseSedimentsDischargeAngle", 0.0, 90.0),
+            num("DepositionBoost"),
+            b("DirectionalPrecipitation"),
+            int("Direction"),
+            num("RainShadow"),
+            range("Slope"),
+            range("Altitude"),
+            b("Reverse"),
         ],
     );
     m.insert(
@@ -689,7 +838,29 @@ static PROPERTY_SPECS: LazyLock<BTreeMap<&'static str, Vec<PropSpec>>> = LazyLoc
             f("RockSoftness", 0.0, 1.0),
             f("Strength", 0.0, 2.0),
             f("Downcutting", 0.0, 1.0),
+            num("Inhibition"),
+            num("BaseLevel"),
             i("FeatureScale", 50, 10000),
+            b("RealScale"),
+            int("TerrainScale"),
+            int("Verticality"),
+            num("Debris"),
+            num("Volume"),
+            num("SedimentRemoval"),
+            e(
+                "AreaEffect",
+                &[
+                    "ErosionStrength",
+                    "RockSoftness",
+                    "PrecipitationAmount",
+                    "None",
+                ],
+            ),
+            e("BiasType", &["Altitude", "Slope"]),
+            num("Bias"),
+            b("Reverse"),
+            b("AggressiveMode"),
+            b("Deterministic"),
         ],
     );
     m.insert(
@@ -697,9 +868,27 @@ static PROPERTY_SPECS: LazyLock<BTreeMap<&'static str, Vec<PropSpec>>> = LazyLoc
         vec![
             e(
                 "Style",
-                &["Alpine", "Fluvial", "Coastal", "Glacial", "Desert"],
+                &[
+                    "Simple",
+                    "Ancient",
+                    "Ancient2",
+                    "Alpine",
+                    "Rocky",
+                    "Exposed",
+                    "Flows",
+                    "Flows2",
+                    "Flows3",
+                    "Strata",
+                    "Withered",
+                    "SoftSoil",
+                    "SoftSoil2",
+                    "Dessicated",
+                    "Thin",
+                ],
             ),
             f("Influence", 0.0, 1.0),
+            int("Direction"),
+            e("BiasAngle", &["X", "N", "E", "S", "W"]),
         ],
     );
     m.insert(
@@ -709,25 +898,38 @@ static PROPERTY_SPECS: LazyLock<BTreeMap<&'static str, Vec<PropSpec>>> = LazyLoc
             f("Width", 0.0, 1.0),
             f("Depth", 0.0, 1.0),
             f("Downcutting", 0.0, 1.0),
-            i("Headwaters", 10, 1000),
+            e(
+                "RiverValleyWidth",
+                &["minus4", "minus2", "zero", "plus2", "plus4"],
+            ),
+            i("Headwaters", 1, 1000),
             b("RenderSurface"),
         ],
     );
     m.insert(
         "Lake",
         vec![
+            e("Type", &["Simple", "Advanced"]),
+            f("X", 0.0, 1.0),
+            f("Y", 0.0, 1.0),
+            num("WaterLevel"),
+            b("RenderSurface"),
+            e("Accuracy", &["Low", "Med", "High", "Ultra"]),
             f("Precipitation", 0.0, 100.0),
             f("SmallLakes", 0.0, 1.0),
+            b("FloodControl"),
+            num("WaterFloor"),
             f("ShoreSize", 0.0, 1.0),
             f("AltitudeBias", -1.0, 1.0),
+            num("SizeBias"),
         ],
     );
     m.insert(
         "Sea",
         vec![
+            e("Sea", &["Global", "Surrounding"]),
             f("Level", 0.0, 1.0),
-            f("BeachSize", 0.0, 1.0),
-            f("CoastalErosion", 0.0, 1.0),
+            b("CoastalErosion"),
             f("ShoreSize", 0.0, 1.0),
             f("ShoreHeight", 0.0, 1.0),
             f("Variation", 0.0, 1.0),
@@ -744,57 +946,152 @@ static PROPERTY_SPECS: LazyLock<BTreeMap<&'static str, Vec<PropSpec>>> = LazyLoc
             f("SettleDuration", 0.0, 1.0),
             e("MeltType", &["Uniform", "Directional"]),
             f("Melt", 0.0, 1.0),
+            num("MeltRemnants"),
+            int("Direction"),
             f("SnowLine", 0.0, 1.0),
             f("SlipOffAngle", 0.0, 90.0),
+            num("AdheredSnowMass"),
+            num("ModelScale"),
+            b("RealScale"),
+            int("TerrainScale"),
+            int("Verticality"),
         ],
     );
     m.insert(
         "Thermal",
         vec![
+            num("Duration"),
             f("Strength", 0.0, 1.0),
-            i("Iterations", 1, 50),
+            num("Anisotropy"),
             f("Angle", 0.0, 90.0),
-            f("Intensity", 0.0, 1.0),
+            num("Settling"),
+            num("SedimentRemoval"),
+            int("FeatureScale"),
+            b("RealScale"),
+            int("TerrainScale"),
+            int("Verticality"),
+        ],
+    );
+    m.insert(
+        "Glacier",
+        vec![
+            num("Scale"),
+            num("Scale2"),
+            num("Thickness"),
+            num("Height"),
+            int("Direction"),
+            num("Breakage"),
+            b("RoughEdges"),
+            b("Smooth"),
+            b("SecondaryBreakage"),
+            b("DiagonalBreakage"),
+            int("DiagonalBreakageDirection"),
+            int("BreakageCount"),
+            b("FlowBreakage"),
+            b("Extreme"),
+            num("FlowBreakageDepth"),
+            b("Substructure"),
+            num("SubstructureDensity"),
+            num("SubstructureDepth"),
+        ],
+    );
+    m.insert(
+        "Sediments",
+        vec![
+            e("Type", &["Fine", "Bulky", "Classic"]),
+            int("Passes"),
+            num("Scale"),
+            num("Angle"),
+            e("Style", &["A", "B"]),
+            b("GrainyDeposits"),
+        ],
+    );
+    m.insert(
+        "Sand",
+        vec![
+            num("Scale"),
+            int("Direction"),
+            num("Chaos"),
+            num("Softness"),
+            num("Height"),
+            b("WarpByTerrain"),
+        ],
+    );
+    m.insert(
+        "Sandstone",
+        vec![
+            int("Passes"),
+            int("Iterations"),
+            num("Spacing"),
+            num("Intensity"),
+            num("Convexity"),
+            num("Tilt"),
+            int("Direction"),
+            num("Chaos"),
+            b("Chipped"),
+            num("Chipping"),
         ],
     );
     m.insert(
         "FractalTerraces",
         vec![
             f("Intensity", 0.0, 1.0),
-            f("Spacing", 0.1, 0.4),
+            f("Spacing", 0.0, 1.0),
             i("Octaves", 1, 16),
+            num("Shape"),
+            b("ShapesSeparation"),
             i("MacroOctaves", 1, 8),
+            num("MicroShape"),
+            num("Character"),
+            num("ThicknessUniformity"),
+            num("HardnessUniformity"),
             f("StrataDetails", 0.0, 1.0),
+            b("ProtectRange"),
+            b("ApplyTilt"),
+            f("TiltAmount", 0.0, 1.0),
+            int("Direction"),
+            int("TiltSeed"),
             f("WarpAmount", 0.0, 1.0),
+            f("WarpSize", 0.0, 1.0),
+            e("WarpStyle", &["A", "B", "C", "D"]),
         ],
     );
     m.insert(
         "Terraces",
         vec![
-            i("NumTerraces", 2, 256),
+            i("NumTerraces", 1, 500),
             f("Uniformity", 0.0, 1.0),
             f("Steepness", 0.0, 1.0),
+            f("Intensity", 0.0, 1.0),
         ],
     );
     m.insert(
         "Stratify",
         vec![
-            i("Layers", 2, 50),
-            f("Strength", 0.0, 1.0),
             f("Spacing", 0.0, 1.0),
             i("Octaves", 1, 16),
             f("Intensity", 0.0, 1.0),
+            num("Shape"),
             f("TiltAmount", 0.0, 1.0),
+            int("Direction"),
         ],
     );
     m.insert(
         "Crumble",
-        vec![f("Intensity", 0.0, 1.0), f("Size", 0.0, 1.0)],
+        vec![
+            f("Duration", 0.0, 1.0),
+            f("Strength", 0.0, 1.0),
+            f("Coverage", 0.0, 1.0),
+            f("Horizontal", 0.0, 1.0),
+            f("Vertical", 0.0, 1.0),
+            f("RockHardness", 0.0, 1.0),
+            f("Edge", 0.0, 1.0),
+            f("Downcutting", 0.0, 1.0),
+            f("Depth", 0.0, 1.0),
+            e("Direction", &["X", "N", "E", "S", "W"]),
+        ],
     );
-    m.insert(
-        "Shear",
-        vec![f("Intensity", 0.0, 1.0), f("Angle", 0.0, 360.0)],
-    );
+    m.insert("Shear", vec![f("Strength", 0.0, 1.0)]);
     m.insert(
         "Combine",
         vec![
@@ -808,15 +1105,44 @@ static PROPERTY_SPECS: LazyLock<BTreeMap<&'static str, Vec<PropSpec>>> = LazyLoc
                     "Difference",
                     "Multiply",
                     "Divide",
+                    "Divide2",
                     "Max",
                     "Min",
+                    "Hypotenuse",
                     "Overlay",
                     "Power",
+                    "Exclusion",
+                    "Dodge",
+                    "Burn",
+                    "SoftLight",
+                    "HardLight",
+                    "PinLight",
+                    "GrainMerge",
+                    "GrainExtract",
+                    "Reflect",
+                    "Glow",
+                    "Phoenix",
                 ],
             ),
             f("Ratio", 0.0, 1.0),
-            e("Clamp", &["None", "Clamp", "Normalize"]),
+            e("Clamp", &["None", "Clamp", "Extend", "Normalize"]),
+            e("Enhance", &["None", "Autolevel", "Equalize"]),
             i("PortCount", 2, 16),
+        ],
+    );
+    m.insert(
+        "TextureBase",
+        vec![
+            f("Slope", 0.0, 1.0),
+            f("Scale", 0.0, 1.0),
+            f("Flows", 0.0, 1.0),
+            f("Soil", 0.0, 1.0),
+            f("Patches", 0.0, 1.0),
+            f("Chaos", 0.0, 1.0),
+            f("Peaks", 0.0, 1.0),
+            e("Accentuate", &["Off", "Old", "New"]),
+            e("Enhance", &["None", "Autolevel", "Equalize"]),
+            b("Reverse"),
         ],
     );
     m.insert(
@@ -826,28 +1152,72 @@ static PROPERTY_SPECS: LazyLock<BTreeMap<&'static str, Vec<PropSpec>>> = LazyLoc
                 "Library",
                 &["New", "Rock", "Sand", "Green", "Blue", "Color"],
             ),
-            i("LibraryItem", 0, 50),
-            b("Randomize"),
-            f("Bias", 0.0, 1.0),
+            i("LibraryItem", 0, 10000),
+            range("Range"),
+            f("Bias", -1.0, 1.0),
             e("Enhance", &["None", "Autolevel", "Equalize"]),
             b("Reverse"),
+            e("Rough", &["None", "Low", "Med", "High", "Ultra"]),
             f("Hue", -1.0, 1.0),
             f("Saturation", -1.0, 1.0),
             f("Lightness", -1.0, 1.0),
         ],
     );
-    m.insert("Height", vec![f("Low", 0.0, 1.0), f("High", 0.0, 1.0)]);
+    m.insert("Height", vec![range("Range"), f("Falloff", 0.0, 1.0)]);
     m.insert(
         "Slope",
-        vec![f("MinAngle", 0.0, 90.0), f("MaxAngle", 0.0, 90.0)],
+        vec![
+            range("Range"),
+            num("Falloff"),
+            e("Type", &["Accurate", "Normalized"]),
+            num("MicroAccent"),
+        ],
     );
-    m.insert("FlowMap", vec![i("Iterations", 10, 500)]);
-    m.insert("Blur", vec![f("Amount", 0.0, 1.0)]);
+    m.insert("FlowMap", vec![num("FlowLength"), num("FlowVolume")]);
+    m.insert("Blur", vec![f("Radius", 0.0, 1.0)]);
     m.insert(
         "Adjust",
-        vec![f("Brightness", -1.0, 1.0), f("Contrast", -1.0, 1.0)],
+        vec![
+            f("Multiply", 0.0, 10.0),
+            num("Shaper"),
+            range("Clamp"),
+            range("Clip"),
+            b("Drop"),
+            b("Autolevel"),
+            b("Equalize"),
+            b("Strong"),
+            b("Invert"),
+        ],
     );
-    m.insert("Warp", vec![f("Strength", 0.0, 1.0), f("Scale", 0.1, 10.0)]);
+    m.insert(
+        "Warp",
+        vec![
+            num("Size"),
+            num("Strength"),
+            num("ZScale"),
+            e(
+                "WarpSource",
+                &[
+                    "PerlinFBM",
+                    "VoronoiR",
+                    "VoronoiP",
+                    "VoronoiA",
+                    "VoronoiS",
+                    "VoronoiM",
+                    "VoronoiD",
+                ],
+            ),
+            num("Perturbation"),
+            int("Complexity"),
+            num("Roughness"),
+            b("Normalized"),
+            e("EdgeBehaviour", &["Edge", "Mirror"]),
+            num("Modulation"),
+            num("ModulationDirection"),
+            int("Iterations"),
+            e("Mode", &["Bitmap", "VectorField", "VectorFieldIntegral"]),
+        ],
+    );
     m.insert("PortalTransmit", vec![s("PortalName")]);
     m.insert("PortalReceive", vec![s("PortalName")]);
     m.insert(
@@ -857,22 +1227,69 @@ static PROPERTY_SPECS: LazyLock<BTreeMap<&'static str, Vec<PropSpec>>> = LazyLoc
     m.insert(
         "Perlin",
         vec![
-            f("Scale", 0.1, 10.0),
+            e("Type", &["FBM", "Ridged", "Billowy"]),
+            num("Scale"),
             i("Octaves", 1, 16),
-            f("Persistence", 0.0, 1.0),
             f("Gain", 0.0, 1.0),
+            num("Height"),
+            f("Clamp", 0.0, 1.0),
+            e("WarpType", &["None", "Simple", "Complex"]),
+            num("Frequency"),
+            num("Amplitude"),
+            int("WarpOctaves"),
+            num("ScaleX"),
+            num("ScaleY"),
+            f("X", 0.0, 1.0),
+            f("Y", 0.0, 1.0),
         ],
     );
     m.insert(
         "Voronoi",
-        vec![f("Scale", 0.1, 10.0), f("Jitter", 0.0, 1.0)],
+        vec![
+            num("Scale"),
+            f("Jitter", 0.0, 1.0),
+            e("Function", &["Euclidean", "Manhattan"]),
+            e("Form", &["C", "N", "R", "P", "A", "S", "M", "D"]),
+            num("Gain"),
+            num("Clamp"),
+            e("WarpType", &["None", "Simple", "Complex"]),
+            num("Frequency"),
+            num("Amplitude"),
+            int("WarpOctaves"),
+            num("ScaleX"),
+            num("ScaleY"),
+            f("X", 0.0, 1.0),
+            f("Y", 0.0, 1.0),
+        ],
     );
-    m.insert("LinearGradient", vec![f("Angle", 0.0, 360.0)]);
+    m.insert(
+        "LinearGradient",
+        vec![
+            num("Scale"),
+            int("Direction"),
+            e("EdgeBehavior", &["Clip", "Repeat", "Mirror"]),
+        ],
+    );
+    m.insert(
+        "RadialGradient",
+        vec![
+            num("Scale"),
+            num("Height"),
+            f("X", 0.0, 1.0),
+            f("Y", 0.0, 1.0),
+        ],
+    );
     m.insert(
         "Noise",
         vec![
-            e("Type", &["Perlin", "Simplex", "Value", "Worley"]),
-            f("Scale", 0.1, 10.0),
+            e(
+                "NoiseType",
+                &["Random", "Perlin", "Gaussian", "Fixed", "Micro"],
+            ),
+            num("Height"),
+            num("Density"),
+            b("RelativeDensity"),
+            e("BlendMode", &["Add", "Multiply", "Subtract"]),
         ],
     );
     m
@@ -895,6 +1312,25 @@ pub fn property_spec(node_type: &str, prop: &str) -> Option<PropSpec> {
         .find(|s| s.name == prop)
         .copied()
 }
+
+/// Export formats from Gaea2's published Export node reference.
+pub const SAVE_FORMATS: &[&str] = &[
+    "GaeaRaw",
+    "HalfRaw",
+    "HalfRaw16",
+    "UshortRaw",
+    "UshortRaw16",
+    "FloatRaw",
+    "FloatRaw32",
+    "JPEG",
+    "PNG8",
+    "PNG16",
+    "PNG64",
+    "TIFF8",
+    "TIFF16",
+    "TIFF32",
+    "EXR",
+];
 
 /// Keys that the generator owns; users must not set them as properties.
 pub const RESERVED_PROPERTY_KEYS: &[&str] = &[
@@ -981,7 +1417,7 @@ static CONTEXT_NODES: &[(&[&str], &[&str])] = &[
     ),
     (
         &["coast", "beach", "island", "ocean", "sea", "shore"],
-        &["Coast", "Beach", "Sea"],
+        &["Sea", "Island"],
     ),
     (
         &["volcan", "lava", "crater"],
@@ -993,7 +1429,7 @@ static CONTEXT_NODES: &[(&[&str], &[&str])] = &[
     ),
     (
         &["river", "valley", "stream"],
-        &["Rivers", "Sediment", "Lake"],
+        &["Rivers", "Sediments", "Lake"],
     ),
     (
         &["arctic", "glacier", "ice", "snow", "tundra"],
@@ -1085,7 +1521,7 @@ pub fn suggest_nodes(current_nodes: &[String], context: Option<&str>) -> Vec<Nod
     if !has_output {
         push(
             "Export",
-            "No Export node - nothing will be written on build".to_string(),
+            "No Export node: nothing will be written on build".to_string(),
             &mut out,
         );
     }
@@ -1101,7 +1537,7 @@ mod tests {
     fn test_valid_node_types() {
         assert!(is_valid_node_type("Mountain"));
         assert!(is_valid_node_type("Erosion2"));
-        assert!(is_valid_node_type("Output"));
+        assert!(is_valid_node_type("Export"));
         assert!(!is_valid_node_type("InvalidNode"));
         assert!(!is_valid_node_type("mountain"));
     }
@@ -1110,7 +1546,7 @@ mod tests {
     fn test_generator_nodes() {
         assert!(is_generator_node("Mountain"));
         assert!(is_generator_node("Perlin"));
-        assert!(!is_generator_node("Output"));
+        assert!(!is_generator_node("Export"));
         assert!(!is_generator_node("Blur"));
         for g in GENERATOR_NODES {
             assert!(is_valid_node_type(g), "generator {g} not a valid type");
@@ -1121,7 +1557,7 @@ mod tests {
     fn test_node_category() {
         assert_eq!(get_node_category("Mountain"), Some("Terrain"));
         assert_eq!(get_node_category("Erosion2"), Some("Simulate"));
-        assert_eq!(get_node_category("Output"), Some("Output"));
+        assert_eq!(get_node_category("Export"), Some("Output"));
         assert_eq!(get_node_category("Invalid"), None);
     }
 
@@ -1153,8 +1589,31 @@ mod tests {
         assert_eq!(suggest_node_type("Erosoin2"), Some("Erosion2"));
         assert_eq!(suggest_node_type("Dunes"), Some("DuneSea"));
         assert_eq!(suggest_node_type("SatelliteMap"), Some("SatMap"));
+        // Names earlier versions listed but Gaea2 does not have.
+        for (old, new) in [
+            ("Output", "Export"),
+            ("Rockmap", "RockMap"),
+            ("Sediment", "Sediments"),
+            ("Coast", "Sea"),
+            ("Max", "Combine"),
+        ] {
+            assert!(!is_valid_node_type(old), "{old}");
+            assert_eq!(suggest_node_type(old), Some(new));
+        }
         assert_eq!(suggest_node_type("CompletelyBogus"), None);
         assert_eq!(suggest_node_type("xy"), None);
+    }
+
+    #[test]
+    fn node_types_are_unique_ignoring_case() {
+        let total: usize = CATEGORIES.iter().map(|(_, n)| n.len()).sum();
+        assert_eq!(NODE_TYPES_LOWER.len(), total);
+        for n in UNDOCUMENTED_NODES {
+            assert!(is_valid_node_type(n), "{n}");
+        }
+        for n in OTHER_RELEASE_NODES {
+            assert!(!is_valid_node_type(n), "{n}");
+        }
     }
 
     #[test]

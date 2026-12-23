@@ -4,7 +4,7 @@
 //! checking, bandit security scanning, pip-audit dependency auditing, and
 //! markdown link checking as MCP tools. Every tool runs an external program
 //! as a bounded subprocess (no shell, hard timeout, capped output) on paths
-//! restricted to a configured allowlist, and every call is audit-logged.
+//! restricted to a configured allowlist, and every tool run is audit-logged.
 //!
 //! Usage:
 //!     # STDIO (how .mcp.json launches it)
@@ -89,7 +89,7 @@ struct Args {
     )]
     rate_limit: bool,
 
-    /// Maximum bytes of stdout/stderr kept per tool run (head and tail are kept)
+    /// Maximum bytes of tool output (head and tail) or list entries returned per result
     #[arg(
         long,
         default_value_t = DEFAULT_MAX_OUTPUT_BYTES,

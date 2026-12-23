@@ -6,7 +6,7 @@
 //!
 //! - force pushes (`--force`, `-f` in any short-flag cluster,
 //!   `--force-with-lease`, `--force-if-includes`, `+refspec`, `--mirror`)
-//! - skipped or redirected hooks (`--no-verify`, `commit -n`,
+//! - skipped or redirected hooks (`--no-verify`, `commit -n`, `am -n`,
 //!   `core.hooksPath` / config includes via `-c`, `--config-env`,
 //!   `GIT_CONFIG_*`, or `git config`)
 //! - pushes that can update `main` / `master` (explicit refspecs, `HEAD` or
@@ -20,8 +20,10 @@
 mod cli;
 mod policy;
 mod query;
+mod shell;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::process::exit;
 
 use wrapper_common::audit::Auditor;
@@ -39,7 +41,10 @@ fn main() {
 fn run() -> i32 {
     // Keep the raw OsStrings for exec so non-UTF-8 arguments (file names)
     // reach git byte-for-byte; policy checks use a lossy copy.
-    let os_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut argv = std::env::args_os();
+    let mut os_args: Vec<OsString> = Vec::new();
+    os_args.extend(argv.next().and_then(|name| dashed_subcommand(&name)));
+    os_args.extend(argv);
     let args: Vec<String> = os_args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -57,7 +62,7 @@ fn run() -> i32 {
 
     let inv = cli::parse(&args);
     let env = git_config_env();
-    let violations = policy::check(&inv, &env, &query::RealGit::new(&real, &inv));
+    let violations = policy::check(&inv, &env, &query::RealGit::new(&real));
 
     if !violations.is_empty() {
         let reasons = violations
@@ -74,6 +79,18 @@ fn run() -> i32 {
     let err = wrapper_common::exec::exec(&real, &os_args);
     auditor.error(&args, &err.to_string());
     report_error(&err)
+}
+
+/// The subcommand when git-guard is run through a dashed link such as
+/// `/usr/bin/git-upload-pack -> git`. Git reads its command from argv\[0\]
+/// there; the real binary is started under another name, so it has to be
+/// passed (and checked) as a normal argument.
+fn dashed_subcommand(argv0: &OsStr) -> Option<OsString> {
+    let name = Path::new(argv0).file_name()?.to_str()?;
+    let name = name.strip_suffix(std::env::consts::EXE_SUFFIX)?;
+    let command = name.strip_prefix("git-")?;
+    // This wrapper under its own name (`git-guard`, `git-guard-linux-x64`).
+    (!command.is_empty() && !name.starts_with(WRAPPER_NAME)).then(|| command.into())
 }
 
 /// `GIT_CONFIG_*` variables (the only ones the policy inspects).
@@ -121,6 +138,23 @@ fn blocked_message(violations: &[policy::Violation], real: &RealBinary) -> Strin
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn dashed_links_name_a_subcommand() {
+        let sub = |s: &str| super::dashed_subcommand(s.as_ref());
+        assert_eq!(sub("/usr/bin/git-upload-pack"), Some("upload-pack".into()));
+        assert_eq!(sub("git-push"), Some("push".into()));
+        for own in [
+            "git",
+            "/usr/bin/git",
+            "git-",
+            "git-guard",
+            "./git-guard-linux-x64",
+        ] {
+            assert_eq!(sub(own), None, "{own}");
+        }
+    }
+
     #[test]
     fn source_hash_is_valid() {
         assert!(wrapper_common::integrity::is_valid_hash(super::SOURCE_HASH));

@@ -245,6 +245,7 @@ jobs:
           # Setup PATH for subsequent steps (use GITHUB_WORKSPACE for absolute path)
           mkdir -p "$HOME/.local/bin"
           ln -sf "${GITHUB_WORKSPACE}/tools/rust/board-manager/target/release/board-manager" "$HOME/.local/bin/board-cli"
+          ln -sf "${GITHUB_WORKSPACE}/tools/rust/board-manager/target/release/board-manager" "$HOME/.local/bin/board-manager"
           echo "$HOME/.local/bin" >> $GITHUB_PATH
           echo "::endgroup::"
 
@@ -256,6 +257,7 @@ jobs:
           GITHUB_PROJECTS_TOKEN: ${{ secrets.github-projects-token || secrets.GH_PROJECTS_TOKEN }}
           AGENT_NAME: ${{ inputs.agent-name || github.event.inputs.agent-name || 'claude' }}
           STALE_THRESHOLD_HOURS: ${{ inputs.stale-claim-threshold || 2 }}
+          BOARD_CONFIG_PATH: ${{ inputs.board-config-path || 'ai-agents-board.yml' }}
         run: |
           echo "::group::Janitor - Clean Stale Claims"
           # Non-fatal: a janitor failure must not block picking up new work

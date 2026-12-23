@@ -41,7 +41,7 @@ Then route the sound: install [VoiceMeeter](../../../tools/mcp/mcp_virtual_chara
 
 Both servers are in `.mcp.json.full`, not in the default `.mcp.json`.
 
-> **Security.** In HTTP mode the server listens on all interfaces without authentication, and `play_audio` downloads any HTTP or HTTPS address it is given. Allow port 8025 only from the agent's machine, or use `--mode stdio` on one PC.
+> **Security.** In HTTP mode the server listens on all interfaces and accepts anyone unless `MCP_AUTH_TOKEN` is set. `play_audio` downloads HTTP and HTTPS addresses, including ones on your own network; it refuses link-local addresses and redirects from a public to an internal one. Set the token and allow port 8025 only from the agent's machine, or use `--mode stdio` on one PC.
 
 ## Speak One Line
 
@@ -76,12 +76,12 @@ Pass `model` explicitly. The code defaults to `eleven_v3`, but `docker-compose.y
 | `eleven_v3` | $0.08 | not stated | 5,000 | Code default. Supports tags |
 | `eleven_multilingual_v2` | $0.08 | not stated | 10,000 | Docker default. No tags |
 | `eleven_flash_v2_5` | $0.04 | about 100 ms | 40,000 | No tags |
-| `eleven_v4` | $0.08 | not stated | 100,000 | Not integrated (Text to Dialogue API) |
+| `eleven_v4` | $0.08 | not stated | 100,000 | Supported, with audio tags |
 | `eleven_v4_turbo` | $0.04 | about 100 ms | not listed | Not integrated (Text to Dialogue websocket) |
 
 Sources: ElevenLabs [models](https://elevenlabs.io/docs/overview/models) and [API pricing](https://elevenlabs.io/pricing/api), December 22, 2026. The latencies are vendor medians without application and network time. The speech server does not stream: it returns only when the whole file is saved, so short clips start sooner.
 
-> **Default voices expire on December 31, 2026,** [according to ElevenLabs](https://elevenlabs.io/docs/overview/capabilities/voices). The speech server falls back to one of them, `george`. Set `ELEVENLABS_DEFAULT_VOICE` to a voice you own, or pick one with `list_voices`.
+> **ElevenLabs' Default voices (George, Sarah, ...) expire on December 31, 2026.** The speech server defaults to Eldrin (`6WwXjDDEMyNmFG95zycZ`), the Infinity voice [ElevenLabs suggests in place of George](https://elevenlabs.io/docs/help-center/product/voices/my-voices/what-are-default-voices). Infinity voices need a paid plan for API use; on a free account set `ELEVENLABS_DEFAULT_VOICE` to a voice you own.
 
 Voice settings are top-level arguments of `synthesize_speech`: `stability`, `similarity_boost`, `style`, `speed`, and `use_speaker_boost`. Explicit values override a `preset`. With `eleven_v3`, stability is rounded to 0.0, 0.5, or 1.0.
 
@@ -145,7 +145,7 @@ Sequences fire events at fixed times, so the agent does not have to time its cal
 {"tool": "get_backend_status", "arguments": {}}
 ```
 
-The mock backend checks and records calls and plays nothing. The server's 90 unit tests run offline with `cargo test` in `tools/mcp/mcp_virtual_character/`. For detailed logs, start the server with `--log-level debug`.
+The mock backend checks and records calls and plays nothing. The server's unit tests run offline with `cargo test` in `tools/mcp/mcp_virtual_character/`. For detailed logs, start the server with `--log-level debug`.
 
 ## Troubleshooting
 
@@ -158,7 +158,7 @@ The mock backend checks and records calls and plays nothing. The server's 90 uni
 | Audio file not found | Replace `/output/` with `outputs/elevenlabs_speech/` and check the working directory |
 | Emote flickers off | The same emotion was sent twice |
 | Emotion accepted, nothing shown | `calm`, `disgusted`, and `contemptuous` have no emote, or a gesture was sent with it |
-| Speech will not stop | No tool stops audio already playing, not even `panic_reset`. Mute the VoiceMeeter strip and keep clips short |
+| Speech will not stop | Call `reset` or `panic_reset`; both stop the clip that is playing |
 
 ## Tool Reference
 

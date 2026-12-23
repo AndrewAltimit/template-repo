@@ -70,19 +70,17 @@ COPY config/python/requirements.txt ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install -r requirements.txt
 
-# Install workspace packages
-# Note: This happens before copying the full codebase to leverage caching
-# The actual code will be mounted at runtime via docker compose volumes
-COPY pyproject.toml /app/pyproject.toml
-COPY tools /app/tools
-COPY automation /app/automation
+# Install the sleeper_agents package. The repository itself is mounted over /app
+# at runtime (docker compose), so nothing else is copied: a COPY of tools/ or
+# automation/ here made every change to them reinstall PyTorch.
+# Dependencies first, so that a source change does not reinstall them either.
+COPY packages/sleeper_agents/pyproject.toml /app/packages/sleeper_agents/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv pip install -r /app/packages/sleeper_agents/pyproject.toml
 
-# Copy main packages
-# Note: economic_agents is a Rust package, built separately via rust-ci container
-COPY packages/sleeper_agents /app/packages/sleeper_agents
+COPY packages/sleeper_agents/README.md /app/packages/sleeper_agents/
+COPY packages/sleeper_agents/src /app/packages/sleeper_agents/src
 
-# Install all workspace packages in a single uv command (with cache)
-# This is ~10-100x faster than individual pip install commands
 # Note: The following are Rust packages, built separately via rust-ci container:
 #   - mcp_codex, mcp_reaction_search, mcp_gemini, mcp_crush, mcp_opencode
 #   - mcp_code_quality, mcp_content_creation, mcp_meme_generator
@@ -91,7 +89,7 @@ COPY packages/sleeper_agents /app/packages/sleeper_agents
 #   - mcp_video_editor, mcp_virtual_character, mcp_gaea2, mcp_memory_explorer
 #   - mcp_core (Python version deprecated - all MCP servers are now Rust)
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install \
+    uv pip install --no-deps \
     /app/packages/sleeper_agents
 
 # Copy linting configuration files to both /workspace and /app

@@ -22,9 +22,10 @@ pub const BOARD_MANAGER_BIN: &str = "board-manager";
 
 /// Default timeout for a single `board-manager` invocation.
 ///
-/// `board-manager` itself waits out GitHub rate limits for up to 5 minutes and
-/// applies a 30s per-request HTTP timeout, so this is deliberately generous.
-pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
+/// `board-manager` waits up to 300s for a GitHub rate limit to reset and then
+/// repeats the request (30s HTTP timeout). The default covers one such wait:
+/// a kill halfway through `claim` leaves a claim comment nobody works on.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 360;
 
 /// Timeout for the `--version` probe used during discovery.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);

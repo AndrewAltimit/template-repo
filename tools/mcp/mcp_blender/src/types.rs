@@ -1,7 +1,7 @@
 //! Shared types: job records and the validated string enums used by tool
 //! arguments.
 //!
-//! Enums are declared with [`string_enum!`], which keeps the accepted values,
+//! Enums are declared with `string_enum!`, which keeps the accepted values,
 //! the JSON-schema `enum` lists and the value forwarded to the Blender scripts
 //! in one place. Parsing is case-insensitive (`"cube"`, `"CUBE"` and `"Cube"`
 //! are all accepted) but the canonical spelling is always what gets forwarded.

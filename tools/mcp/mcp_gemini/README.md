@@ -66,7 +66,7 @@ curl -X POST http://localhost:8006/mcp/execute \
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GEMINI_ENABLED` | `true` | Enable/disable integration |
+| `GEMINI_ENABLED` | `false` | Off by default because this integration is not allowed in the lab |
 | `GEMINI_AUTO_CONSULT` | `true` | Enable auto-consultation |
 | `GEMINI_CLI_COMMAND` | `gemini` | CLI command to use |
 | `GEMINI_TIMEOUT` | `600` | Timeout in seconds |

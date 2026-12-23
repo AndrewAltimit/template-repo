@@ -18,14 +18,13 @@
 //! - 0: Success
 //! - 1: General error
 //! - 2: GitHub CLI missing or not authenticated
-//! - 3: GitHub token not found
 //! - 5: Agent not available (unknown, disabled or not installed)
 //! - 6: Agent execution failed
 //! - 7: Agent timed out
 //! - 8: Security check failed / denied
 //! - 130: Interrupted by user (Ctrl+C)
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,6 +134,11 @@ enum Commands {
         /// Output format (text or json)
         #[arg(long, default_value = "text")]
         format: String,
+
+        /// Also write the review comment to this file, with secrets masked.
+        /// The file is empty if there is no review.
+        #[arg(long, value_name = "PATH")]
+        output_file: Option<PathBuf>,
 
         /// Enable editor pass to clean up review formatting
         #[arg(long)]
@@ -251,12 +255,19 @@ fn check_format(format: &str, allowed: &[&str]) -> Result<(), Error> {
     }
 }
 
-/// Install a Ctrl+C handler; monitors poll the returned flag for graceful
-/// shutdown.
+/// Install a Ctrl+C/SIGTERM handler. The first signal stops running agents
+/// and clears the returned flag, which monitors poll between items; the
+/// second exits at once.
 fn install_interrupt_flag() -> Arc<AtomicBool> {
     let running = Arc::new(AtomicBool::new(true));
     let r = running.clone();
-    if let Err(e) = ctrlc::set_handler(move || r.store(false, Ordering::SeqCst)) {
+    let handler = move || {
+        if !r.swap(false, Ordering::SeqCst) {
+            exit(130);
+        }
+        utils::process::request_interrupt();
+    };
+    if let Err(e) = ctrlc::set_handler(handler) {
         warn!("Could not install Ctrl+C handler: {}", e);
     }
     running
@@ -302,6 +313,7 @@ async fn run(args: Args) -> Result<(), Error> {
             full,
             dry_run,
             format,
+            output_file,
             editor,
             editor_agent,
         } => {
@@ -313,6 +325,7 @@ async fn run(args: Args) -> Result<(), Error> {
                 full,
                 dry_run,
                 json: format == "json",
+                output_file,
                 editor_agent: editor.then_some(editor_agent),
             };
             commands::pr_review(opts).await?
@@ -366,6 +379,17 @@ async fn run(args: Args) -> Result<(), Error> {
     Ok(())
 }
 
+/// The review actions classify a failure by the last `Error: ` line of the log.
+/// Agent output may contain more such lines, so the final error must be one line.
+fn one_line(message: &str) -> String {
+    message
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[tokio::main]
 async fn main() {
     let args = Args::parse();
@@ -377,7 +401,7 @@ async fn main() {
         info!("GitHub AI Agents CLI completed");
     }
     if let Err(e) = result {
-        error!("Error: {}", e);
+        error!("Error: {}", one_line(&e.to_string()));
         if let Some(help) = e.help_text() {
             eprintln!("{}", help);
         }
@@ -422,6 +446,8 @@ mod tests {
                 "12",
                 "--profile",
                 "security",
+                "--output-file",
+                "claude-security-review.md",
                 "--editor",
             ],
             &["github-agents", "pr-review", "12", "--agent", "codex"],

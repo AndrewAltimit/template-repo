@@ -8,7 +8,8 @@
 //! 2. A fresh on-disk cache (within TTL and written for the same source URL).
 //! 3. A network fetch (bounded by `fetch_timeout` and [`MAX_CONFIG_BYTES`]);
 //!    on success the cache is rewritten atomically.
-//! 4. A stale cache, if the fetch failed. This is the offline fallback.
+//! 4. A stale cache of the same source, if the fetch failed. This is the
+//!    offline fallback.
 //!
 //! [`ConfigLoader::refresh`] only performs step 3 and never deletes the
 //! existing cache, so a failed refresh cannot strand the server without data.
@@ -21,7 +22,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
-use crate::types::{CacheMeta, CacheStatus, Reaction, ReactionConfig};
+use crate::types::{CacheMeta, CacheStatus, RawReactionConfig, Reaction, ReactionConfig};
 
 /// Default config URL.
 pub const DEFAULT_CONFIG_URL: &str =
@@ -39,6 +40,11 @@ pub const MAX_CONFIG_BYTES: usize = 8 * 1024 * 1024;
 
 const CACHE_FILE: &str = "reaction_config.json";
 const CACHE_META_FILE: &str = "cache_meta.json";
+
+/// How far in the future a cache timestamp may lie (clock adjustments) before
+/// the cache counts as stale. Otherwise a cache written while the clock was
+/// wrong would stay fresh until that date.
+const MAX_CLOCK_SKEW_SECS: f64 = 300.0;
 
 /// Errors that can occur during config loading.
 #[derive(Error, Debug)]
@@ -159,6 +165,7 @@ impl ConfigLoader {
         match self.read_meta().await {
             Some(meta) => {
                 meta.source_url == self.settings.config_url
+                    && meta.cached_at <= now_timestamp() + MAX_CLOCK_SKEW_SECS
                     && cache_age_secs(&meta) < self.settings.cache_ttl.as_secs_f64()
             },
             None => false,
@@ -309,6 +316,13 @@ impl ConfigLoader {
         }
 
         warn!("Config fetch failed: {fetch_err}");
+        // Another source's reactions are no substitute: serving them would
+        // hide a mistyped config URL.
+        if let Some(meta) = self.read_meta().await
+            && meta.source_url != self.settings.config_url
+        {
+            return Err(ConfigError::NoConfig(fetch_err.to_string()));
+        }
         match self.load_from_cache().await {
             Ok(raw) => {
                 let (reactions, warnings) = sanitize_reactions(raw);
@@ -363,7 +377,12 @@ fn local_path_for(source: &str) -> Option<PathBuf> {
     if lower.starts_with("http://") || lower.starts_with("https://") {
         None
     } else if let Some(rest) = source.strip_prefix("file://") {
-        Some(PathBuf::from(rest))
+        // Decodes `%20` and handles Windows drive letters; anything that is
+        // not an absolute file URL is taken literally.
+        reqwest::Url::parse(source)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+            .or_else(|| Some(PathBuf::from(rest)))
     } else {
         Some(PathBuf::from(source))
     }
@@ -381,13 +400,29 @@ fn cache_age_secs(meta: &CacheMeta) -> f64 {
 }
 
 async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
-    let tmp = path.with_extension("tmp");
-    tokio::fs::write(&tmp, bytes)
-        .await
-        .map_err(|e| ConfigError::Cache(format!("failed to write {}: {e}", tmp.display())))?;
-    tokio::fs::rename(&tmp, path)
-        .await
-        .map_err(|e| ConfigError::Cache(format!("failed to replace {}: {e}", path.display())))
+    // Servers in different containers share the cache volume, where even their
+    // pids are equal: each write needs a temp file of its own.
+    let tmp = path.with_extension(format!("{:016x}.tmp", unique_suffix()));
+    let result = match tokio::fs::write(&tmp, bytes).await {
+        Ok(()) => tokio::fs::rename(&tmp, path)
+            .await
+            .map_err(|e| ConfigError::Cache(format!("failed to replace {}: {e}", path.display()))),
+        Err(e) => Err(ConfigError::Cache(format!(
+            "failed to write {}: {e}",
+            tmp.display()
+        ))),
+    };
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    result
+}
+
+/// A value that differs between calls and between processes (`RandomState` is
+/// seeded from the operating system).
+fn unique_suffix() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(now_timestamp().to_bits())
 }
 
 fn describe_reqwest_error(e: &reqwest::Error, timeout: Duration) -> String {
@@ -403,11 +438,21 @@ fn describe_reqwest_error(e: &reqwest::Error, timeout: Duration) -> String {
 /// Parse a YAML (or JSON) config document and validate its reactions.
 ///
 /// Fails if the document is malformed or contains no usable reactions, so a
-/// bad upstream push can never overwrite a good cache.
+/// bad upstream push can never overwrite a good cache. A single malformed
+/// entry is skipped with a warning.
 pub fn parse_config(raw: &str) -> Result<(Vec<Reaction>, Vec<String>), ConfigError> {
-    let config: ReactionConfig = serde_norway::from_str(raw)
+    let config: RawReactionConfig = serde_norway::from_str(raw)
         .map_err(|e| ConfigError::Parse(format!("invalid YAML: {e}")))?;
-    let (reactions, warnings) = sanitize_reactions(config.reaction_images);
+    let mut warnings = Vec::new();
+    let mut entries = Vec::with_capacity(config.reaction_images.len());
+    for (i, value) in config.reaction_images.into_iter().enumerate() {
+        match serde_norway::from_value::<Reaction>(value) {
+            Ok(r) => entries.push((i, r)),
+            Err(e) => warnings.push(format!("entry #{i} skipped: {e}")),
+        }
+    }
+    let (reactions, more) = sanitize_entries(entries);
+    warnings.extend(more);
     for w in &warnings {
         warn!("Reaction config: {w}");
     }
@@ -438,11 +483,16 @@ fn is_valid_id(id: &str) -> bool {
 ///
 /// Returns the cleaned list and human-readable warnings.
 pub fn sanitize_reactions(raw: Vec<Reaction>) -> (Vec<Reaction>, Vec<String>) {
+    sanitize_entries(raw.into_iter().enumerate().collect())
+}
+
+/// [`sanitize_reactions`] for entries paired with their document position.
+fn sanitize_entries(raw: Vec<(usize, Reaction)>) -> (Vec<Reaction>, Vec<String>) {
     let mut out: Vec<Reaction> = Vec::with_capacity(raw.len());
     let mut positions: HashMap<String, usize> = HashMap::new();
     let mut warnings = Vec::new();
 
-    for (i, mut r) in raw.into_iter().enumerate() {
+    for (i, mut r) in raw {
         r.id = r.id.trim().to_string();
         if !is_valid_id(&r.id) {
             warnings.push(format!(
@@ -529,6 +579,21 @@ reaction_images:
     }
 
     #[test]
+    fn malformed_entries_are_skipped() {
+        let raw = format!(
+            "{SAMPLE}  - description: no id\n  - id: bad\n    tags: 7\n  - id: '../x'\n  - id: last\n"
+        );
+        let (reactions, warnings) = parse_config(&raw).unwrap();
+        let ids: Vec<&str> = reactions.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["felix", "confused", "last"]);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        for (warning, position) in warnings.iter().zip(["#2", "#3", "#4"]) {
+            assert!(warning.contains(position), "{warning}");
+        }
+        assert!(parse_config("reaction_images: [{description: no id}]").is_err());
+    }
+
+    #[test]
     fn sanitize_drops_invalid_ids_and_dedupes_last_wins() {
         use crate::types::reaction;
         let raw = vec![
@@ -554,6 +619,11 @@ reaction_images:
             Some(PathBuf::from("/tmp/x.yaml"))
         );
         assert_eq!(local_path_for("./x.yaml"), Some(PathBuf::from("./x.yaml")));
+        let dir = temp_dir("file url");
+        let url = reqwest::Url::from_file_path(dir.join("x.yaml")).unwrap();
+        assert!(url.as_str().contains("%20"));
+        assert_eq!(local_path_for(url.as_str()), Some(dir.join("x.yaml")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -623,6 +693,54 @@ reaction_images:
         assert!(a.is_cache_valid().await);
         let b = ConfigLoader::new(settings("http://127.0.0.1:9/b.yaml", dir.clone()));
         assert!(!b.is_cache_valid().await);
+        // Nor is it an offline fallback.
+        assert!(matches!(b.load().await, Err(ConfigError::NoConfig(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cache_from_the_future_is_not_fresh() {
+        let dir = temp_dir("future");
+        let url = "http://127.0.0.1:9/config.yaml";
+        let loader = ConfigLoader::new(settings(url, dir.clone()));
+        let (reactions, _) = parse_config(SAMPLE).unwrap();
+        loader.save_to_cache(&reactions).await.unwrap();
+        for (ahead, fresh) in [(60.0, true), (86_400.0, false)] {
+            let meta = CacheMeta {
+                cached_at: now_timestamp() + ahead,
+                source_url: url.to_string(),
+                reaction_count: reactions.len(),
+            };
+            std::fs::write(
+                dir.join(CACHE_META_FILE),
+                serde_json::to_string(&meta).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(loader.is_cache_valid().await, fresh, "{ahead}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_cache_writes_all_succeed() {
+        let dir = temp_dir("concurrent");
+        let path = dir.join(CACHE_FILE);
+        // Two servers refreshing the same volume, repeatedly.
+        let writer = |byte: u8| {
+            let path = path.clone();
+            tokio::spawn(async move {
+                for _ in 0..50 {
+                    write_atomic(&path, &vec![byte; 200_000]).await.unwrap();
+                    let seen = std::fs::read(&path).unwrap();
+                    assert_eq!(seen.len(), 200_000);
+                    assert!(seen.iter().all(|b| *b == seen[0]), "interleaved write");
+                }
+            })
+        };
+        let (a, b) = (writer(b'a'), writer(b'b'));
+        a.await.unwrap();
+        b.await.unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "leftovers");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

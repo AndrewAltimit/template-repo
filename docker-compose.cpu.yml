@@ -4,10 +4,11 @@ services:
     environment:
       - ENABLE_GPU=false
       - WHISPER_DEVICE=cpu
-      - DIART_DEVICE=cpu
     deploy:
       resources:
         limits:
           memory: 4G
+        reservations:
+          devices: !reset []
     # Remove GPU requirements - override by setting to empty
     runtime: ""

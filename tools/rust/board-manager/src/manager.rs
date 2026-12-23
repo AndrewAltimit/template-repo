@@ -32,7 +32,8 @@ use crate::security::{TrustConfig, load_trust_config};
 /// Safety cap on board pages (100 items each).
 const MAX_BOARD_PAGES: usize = 50;
 
-/// Safety cap on comment pages when checking approval (100 comments each).
+/// Safety cap on comment pages when reading claims or approvals (100
+/// comments each).
 const MAX_COMMENT_PAGES: usize = 20;
 
 /// GitHub search returns at most 1000 results (10 pages of 100).
@@ -334,7 +335,18 @@ impl BoardManager {
     /// All issues on the board with parsed metadata.
     pub async fn board_issues(&self) -> Result<Vec<Issue>> {
         let items = self.fetch_items(queries::BOARD_ITEMS).await?;
-        Ok(board::issues_from_items(&items, &self.config))
+        let issues = board::issues_from_items(&items, &self.config);
+        let foreign = board::foreign_count(&items, &self.config);
+        if foreign > 0 && issues.is_empty() {
+            warn!(
+                "All {} issues on the board belong to other repositories than '{}'; check \
+                 `repository` in the board config",
+                foreign, self.config.repository
+            );
+        } else if foreign > 0 {
+            debug!("Skipped {} issues of other repositories", foreign);
+        }
+        Ok(issues)
     }
 
     /// Ready work (all matches, highest priority first).
@@ -377,7 +389,7 @@ impl BoardManager {
     /// Issue numbers currently on the board.
     async fn board_issue_numbers(&self) -> Result<HashSet<u64>> {
         let items = self.fetch_items(queries::BOARD_NUMBERS).await?;
-        Ok(board::issue_numbers(&items))
+        Ok(board::issue_numbers(&items, &self.config))
     }
 
     /// Dependency graph of an issue (None when not on the board).
@@ -479,23 +491,53 @@ impl BoardManager {
 
     // ===== Claims =====
 
-    /// Active claim reconstructed from the most recent 100 comments.
+    /// Active claim reconstructed from the issue's comments.
     pub async fn get_active_claim(&self, number: u64) -> Result<Option<AgentClaim>> {
-        let data = self
-            .client
-            .query(queries::CLAIM_COMMENTS, self.repo_vars(number)?)
-            .await?;
-        let nodes = data
-            .get("repository")
-            .and_then(|r| r.get("issue"))
-            .filter(|i| !i.is_null())
-            .ok_or(BoardError::IssueNotFound(number))?
-            .get("comments")
-            .and_then(|c| c.get("nodes"))
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let events = claims::events_from_nodes(nodes, &self.claim_authors);
+        // Newest page first; `pages` is reversed into chronological order.
+        let mut pages: Vec<Vec<claims::ClaimEvent>> = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let mut vars = self.repo_vars(number)?;
+            vars["cursor"] = json!(cursor);
+            let data = self.client.query(queries::CLAIM_COMMENTS, vars).await?;
+            let comments = data
+                .get("repository")
+                .and_then(|r| r.get("issue"))
+                .filter(|i| !i.is_null())
+                .ok_or(BoardError::IssueNotFound(number))?
+                .get("comments");
+            // Without the comments a live claim would look like no claim.
+            let nodes = comments
+                .and_then(|c| c.get("nodes"))
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    BoardError::GraphQL(format!("comments of #{number} missing in response"))
+                })?;
+            pages.push(claims::events_from_nodes(nodes, &self.claim_authors));
+
+            let info = comments.and_then(|c| c.get("pageInfo"));
+            let more = info
+                .and_then(|i| i.get("hasPreviousPage"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            cursor = info
+                .and_then(|i| i.get("startCursor"))
+                .and_then(Value::as_str)
+                .filter(|_| more)
+                .map(String::from);
+            if cursor.is_none() {
+                break;
+            }
+            if pages.len() == MAX_COMMENT_PAGES {
+                warn!(
+                    "Issue #{} has more than {} comments; older claims ignored",
+                    number,
+                    MAX_COMMENT_PAGES * 100
+                );
+                break;
+            }
+        }
+        let events: Vec<_> = pages.into_iter().rev().flatten().collect();
         Ok(claims::resolve_active_claim(
             number,
             &events,
@@ -543,12 +585,22 @@ impl BoardManager {
             return Ok(ClaimOutcome::LostRace(winner));
         }
 
-        self.set_field(
-            &item_id,
-            "status",
-            FieldInput::Option(IssueStatus::InProgress.as_str()),
-        )
-        .await?;
+        if let Err(e) = self
+            .set_field(
+                &item_id,
+                "status",
+                FieldInput::Option(IssueStatus::InProgress.as_str()),
+            )
+            .await
+        {
+            // The caller sees a failure and will not work on the issue, so do
+            // not leave a live claim that blocks everyone else until it expires.
+            let body = claims::release_comment_for(agent, ReleaseReason::Error, Utc::now());
+            if let Err(release) = self.post_comment(&lookup.node_id, &body).await {
+                warn!("Could not release the claim on #{}: {}", number, release);
+            }
+            return Err(e);
+        }
         info!("Claimed #{} for {} (session {})", number, agent, session);
         Ok(ClaimOutcome::Claimed)
     }
@@ -630,10 +682,16 @@ impl BoardManager {
         };
 
         for issue in &in_progress {
-            let claim = match self.get_active_claim(issue.number).await? {
-                Some(c) => c,
-                None => {
+            let claim = match self.get_active_claim(issue.number).await {
+                Ok(Some(c)) => c,
+                Ok(None) => {
                     report.unclaimed_in_progress.push(issue.number);
+                    continue;
+                },
+                // One unreadable issue must not stop the cleanup of the others.
+                Err(e) => {
+                    warn!("Janitor could not read claims of #{}: {}", issue.number, e);
+                    report.failed.push(issue.number);
                     continue;
                 },
             };
@@ -845,7 +903,8 @@ impl BoardManager {
         Ok((approver.is_some(), approver))
     }
 
-    /// Find issues with `[Approved][agent]` comments via GitHub search.
+    /// Find issues with `[Approved][agent]` in the body or a comment via
+    /// GitHub search.
     /// With `verify`, only issues approved by an authorized user are returned.
     pub async fn find_approved_issues(
         &self,
@@ -854,7 +913,7 @@ impl BoardManager {
     ) -> Result<Vec<ApprovedIssue>> {
         let (owner, repo) = self.repo()?;
         let search = format!(
-            r#"repo:{}/{} is:issue is:open "[Approved][{}]" in:comments"#,
+            r#"repo:{}/{} is:issue is:open "[Approved][{}]" in:body,comments"#,
             owner, repo, agent
         );
 
@@ -1089,5 +1148,142 @@ mod tests {
             parse_issue_lookup(&data, 7, "P", &BoardConfig::default()),
             Err(BoardError::IssueNotFound(7))
         ));
+    }
+
+    // ===== Against a scripted GraphQL server =====
+
+    /// Serve GraphQL over plain HTTP: `reply` maps `(query, variables)` to a
+    /// response body. Returns the URL.
+    fn serve(reply: impl Fn(&str, &Value) -> Value + Send + 'static) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = BufReader::new(stream.unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                let response =
+                    reply(request["query"].as_str().unwrap(), &request["variables"]).to_string();
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    fn test_manager(url: &str) -> BoardManager {
+        let status = json!({ "id": "F", "name": "Status", "dataType": "SINGLE_SELECT",
+            "options": [{ "id": "T", "name": "Todo" }, { "id": "P", "name": "In Progress" }] });
+        BoardManager {
+            client: GraphQLClient::for_test(url),
+            config: repo_config(),
+            project: Some(ProjectInfo {
+                id: "P_main".into(),
+                title: String::new(),
+                fields: ProjectFields::from_nodes(&[status]),
+            }),
+            allowed_approvers: HashSet::new(),
+            claim_authors: HashSet::from(["admin".to_string()]),
+        }
+    }
+
+    fn comment(body: &str) -> Value {
+        json!({ "body": body, "createdAt": Utc::now().to_rfc3339(),
+                "author": { "__typename": "User", "login": "admin" } })
+    }
+
+    fn comments_page(nodes: Vec<Value>, previous: Option<&str>) -> Value {
+        json!({ "data": { "repository": { "issue": { "comments": {
+            "pageInfo": { "hasPreviousPage": previous.is_some(), "startCursor": previous },
+            "nodes": nodes
+        } } } } })
+    }
+
+    #[tokio::test]
+    async fn claim_older_than_the_last_page_is_found() {
+        let url = serve(|_, vars| match vars["cursor"].as_str() {
+            None => comments_page(vec![comment("chatter")], Some("C1")),
+            Some(_) => {
+                let claim = claims::claim_comment("claude", "s1", Utc::now(), 3600);
+                comments_page(vec![comment(&claim)], None)
+            },
+        });
+        let claim = test_manager(&url).get_active_claim(42).await.unwrap();
+        assert_eq!(claim.unwrap().session_id, "s1");
+    }
+
+    #[tokio::test]
+    async fn missing_comments_are_an_error_not_an_absent_claim() {
+        let url =
+            serve(|_, _| json!({ "data": { "repository": { "issue": { "comments": null } } } }));
+        assert!(test_manager(&url).get_active_claim(42).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_status_update_releases_the_claim() {
+        let posted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let log = posted.clone();
+        let url = serve(move |query, vars| {
+            let mut posted = log.lock().unwrap();
+            if query.contains("mutation AddComment") {
+                posted.push(comment(vars["body"].as_str().unwrap()));
+                json!({ "data": { "addComment": {} } })
+            } else if query.contains("mutation UpdateField") {
+                json!({ "data": null, "errors": [{ "message": "no permission" }] })
+            } else if query.contains("query ClaimComments") {
+                comments_page(posted.clone(), None)
+            } else {
+                json!({ "data": lookup_data("P_main") })
+            }
+        });
+        let manager = test_manager(&url);
+        assert!(manager.claim_work(42, "claude", "s1").await.is_err());
+        assert_eq!(posted.lock().unwrap().len(), 2);
+        assert_eq!(manager.get_active_claim(42).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn janitor_continues_after_an_unreadable_issue() {
+        let url = serve(|query, vars| {
+            if query.contains("query BoardItems") {
+                let item = |n: u64| {
+                    json!({ "id": "I", "content": { "number": n, "state": "OPEN" },
+                            "fieldValues": { "nodes": [
+                                { "name": "In Progress", "field": { "name": "Status" } }] } })
+                };
+                json!({ "data": { "node": { "items": {
+                    "pageInfo": { "hasNextPage": false }, "nodes": [item(1), item(2)] } } } })
+            } else if vars["number"] == 1 {
+                json!({ "data": { "repository": { "issue": null } } })
+            } else {
+                comments_page(vec![], None)
+            }
+        });
+        let opts = JanitorOptions {
+            agent: None,
+            threshold_secs: 60,
+            reset_status: IssueStatus::Todo,
+            dry_run: true,
+        };
+        let report = test_manager(&url).janitor(&opts).await.unwrap();
+        assert_eq!(report.failed, vec![1]);
+        assert_eq!(report.unclaimed_in_progress, vec![2]);
     }
 }

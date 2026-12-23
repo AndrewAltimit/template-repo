@@ -70,6 +70,12 @@ impl Config {
         });
         let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
         let number = |key: &str| var(key).and_then(|v| v.trim().parse::<u64>().ok());
+        let slots = |key: &str, default: usize| {
+            number(key)
+                .map_or(default, |n| usize::try_from(n).unwrap_or(usize::MAX))
+                // Semaphore::new panics above MAX_PERMITS.
+                .clamp(1, tokio::sync::Semaphore::MAX_PERMITS)
+        };
 
         Self {
             projects_dir: path("MCP_BLENDER_PROJECT_DIR")
@@ -79,12 +85,8 @@ impl Config {
             temp_dir: path("MCP_BLENDER_TEMP_DIR").unwrap_or_else(|| base_dir.join("temp")),
             scripts_dir,
             blender_path: path("BLENDER_PATH"),
-            max_concurrent_jobs: number("MAX_CONCURRENT_JOBS")
-                .map_or((cpus / 2).max(1), |n| n as usize)
-                .max(1),
-            max_concurrent_operations: number("MAX_CONCURRENT_OPERATIONS")
-                .map_or(cpus.max(2), |n| n as usize)
-                .max(1),
+            max_concurrent_jobs: slots("MAX_CONCURRENT_JOBS", cpus / 2),
+            max_concurrent_operations: slots("MAX_CONCURRENT_OPERATIONS", cpus.max(2)),
             operation_timeout: Duration::from_secs(
                 number("BLENDER_JOB_TIMEOUT_SECS")
                     .filter(|&s| s > 0)
@@ -96,7 +98,9 @@ impl Config {
                     .unwrap_or(DEFAULT_JOB_TIMEOUT_SECS),
             ),
             job_retention: Duration::from_secs(
-                3600 * number("BLENDER_JOB_RETENTION_HOURS").unwrap_or(DEFAULT_JOB_RETENTION_HOURS),
+                number("BLENDER_JOB_RETENTION_HOURS")
+                    .unwrap_or(DEFAULT_JOB_RETENTION_HOURS)
+                    .saturating_mul(3600),
             ),
             base_dir,
         }
@@ -207,6 +211,25 @@ mod tests {
             Duration::from_secs(DEFAULT_OPERATION_TIMEOUT_SECS)
         );
         assert_eq!(c.job_timeout, Duration::from_secs(DEFAULT_JOB_TIMEOUT_SECS));
+    }
+
+    #[test]
+    fn huge_numbers_do_not_panic() {
+        let max = u64::MAX.to_string();
+        let c = config(
+            &[
+                ("MAX_CONCURRENT_JOBS", &max),
+                ("MAX_CONCURRENT_OPERATIONS", &max),
+                ("BLENDER_JOB_RETENTION_HOURS", &max),
+            ],
+            true,
+        );
+        let _ = tokio::sync::Semaphore::new(c.max_concurrent_jobs);
+        let _ = tokio::sync::Semaphore::new(c.max_concurrent_operations);
+        let jobs = crate::jobs::JobManager::new(c.job_retention);
+        let (id, _) = jobs.create("render", None);
+        jobs.cancel(id).unwrap();
+        assert_eq!(jobs.list().len(), 1, "kept for the whole retention window");
     }
 
     #[test]

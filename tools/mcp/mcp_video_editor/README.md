@@ -30,7 +30,7 @@ Docker (compose service `mcp-video-editor`, profiles `services`/`gpu`):
 ```bash
 docker compose --profile services up -d mcp-video-editor
 # with the Whisper CLI baked in (large image, pulls PyTorch):
-docker compose build --build-arg INSTALL_WHISPER=true mcp-video-editor
+VIDEO_EDITOR_WHISPER=true docker compose build mcp-video-editor
 ```
 
 In the container, input videos must be visible inside it (the repo is mounted
@@ -55,10 +55,16 @@ read-only at `/app`) and outputs go to `/output` (host `./outputs/video-editor`)
 Every heavy tool (`analyze`, `create_edit`, `render`, `extract_clips`,
 `add_captions`) runs as a job and accepts `background` (default `false`).
 
-* `background: false` - the call waits and returns the result (with `job_id`).
-* `background: true` - the call returns `{"job_id": ...}` immediately; poll
+* `background: false`: the call waits and returns the result (with `job_id`).
+  Cancelling the request or disconnecting stops the job.
+* `background: true`: the call returns `{"job_id": ...}` immediately; poll
   `get_job_status` (progress 0-100 plus a `stage` string) and read `result`
-  when `status` is `completed`. `cancel_job` stops it.
+  when `status` is `completed`. `cancel_job` stops it, as does shutting the
+  server down.
+
+Outputs are written to a hidden `.partial-*` directory next to the destination
+and moved into place on success, so a failed or cancelled job leaves no partial
+file and does not touch an existing one.
 
 At most `MAX_PARALLEL_JOBS` jobs execute at once; others wait as `pending`.
 Jobs live in memory only (lost on restart); the oldest finished jobs are
@@ -68,7 +74,8 @@ pruned beyond `MAX_RETAINED_JOBS`.
 
 * Malformed arguments (missing required field, wrong type, unknown enum
   value) fail the call with an `InvalidParameters` error naming the field.
-  Nested options are **not** silently replaced by defaults.
+  Nested options are **not** silently replaced by defaults. Unknown fields are
+  ignored.
 * Operational failures (file not found, invalid settings, ffmpeg errors,
   Whisper missing) return an `isError` result whose text is
   `{"error": "...", "job_id": "..."}`. ffmpeg errors include the tail of its
@@ -103,7 +110,7 @@ word timestamps), `audio_analysis` (`duration`, `silence_segments`,
 **Speaker identification is energy-based**: with one time-synced video per
 speaker (each with its own microphone), the loudest input in each 100 ms
 window (by at least 3 dB, above the silence floor) is the active speaker;
-turns shorter than `speaker_switch_delay` are merged. Speaker IDs are
+turns shorter than `SPEAKER_SWITCH_DELAY` are merged. Speaker IDs are
 `SPEAKER_00`, `SPEAKER_01`, ... in input order. Single-file diarization is
 not available (no ML diarization backend), and a warning says so.
 
@@ -135,7 +142,11 @@ edge), highlight windows get the `zoom_in` effect, source changes get
 `transition_type`, and `picture_in_picture: "always"` overlays another input
 in the corner (`auto` currently behaves like `never`).
 
-Response: `edit_decision_list`, `estimated_duration`, `edl_file` (saved under
+`speaker_mapping` only applies to speaker turns; entries without effect are
+reported in `warnings`.
+
+Response: `edit_decision_list`, `estimated_duration` (transition overlap
+subtracted), `edl_file` (saved under
 `<output>/edl/`), `strategy` (`speaker`/`scene`/`interval`/`full`),
 `silence_removed`, resolved `editing_rules`, `warnings`.
 
@@ -147,7 +158,9 @@ EDL entry format (also accepted by `render`):
  "effects": ["zoom_in"], "pip_source": "/data/host.mp4", "pip_size": 0.25}
 ```
 
-`timestamp` is the in-point in `source`. Supported transitions: `cut`,
+`timestamp` is the in-point in `source` (and in `pip_source`). `transition_type`
+is the transition from the previous entry, ignored on the first; `action` is
+informational. Supported transitions: `cut`,
 `cross_dissolve`/`fade`, `dissolve`, `fadeblack`, `fadewhite`, `wipeleft`,
 `wiperight`, `wipeup`, `wipedown`, `slideleft`, `slideright`, `circleopen`,
 `circleclose`. Supported effects: `zoom_in`.
@@ -169,21 +182,26 @@ EDL entry format (also accepted by `render`):
 Without `edit_decision_list` an EDL is generated first (same logic and
 optional `editing_rules`/`speaker_mapping` as `create_edit`). Each decision
 is encoded to the target size (aspect preserved, letterboxed), fps and
-48 kHz stereo audio (silence is synthesised for sources without audio);
-zoom and PiP are applied per segment. Segments are then joined losslessly
-(concat, no re-encode) or, if any transitions are present, with an
+48 kHz stereo audio, both cut to the same whole number of frames (missing audio
+becomes silence); zoom and PiP are applied per segment. Segments are then joined
+by copying the video or, if any transitions are present, re-encoded with an
 `xfade`/`acrossfade` chain (transitions are clamped to 45% of the adjacent
 shots; EDLs over 64 segments fall back to hard cuts with a warning).
-Decisions running past the end of their source are shortened (warning).
+Decisions running past the end of their source are shortened (warning); if only
+the video stream ends early, its last frame is held (warning).
 
-* `format`: `mp4`, `mov`, `mkv`, `webm` (an `output_path` extension wins).
+* `format`: `mp4`, `mov`, `mkv`, `webm`. An `output_path` extension wins, and
+  any other extension is an error; without one, that of `format` is added.
 * `codec` (optional): `libx264`, `libx265`, `h264_nvenc`, `hevc_nvenc`,
   `libvpx-vp9`. Default: VP9 for webm, else NVENC if `hardware_acceleration`
-  and `ENABLE_GPU` are on and a test encode succeeds, else libx264.
+  and `ENABLE_GPU` are on and a test encode succeeds, else libx264. If NVENC
+  then fails (e.g. H.264 wider than 4096 pixels), the render is repeated with
+  libx264 (warning); an explicitly requested codec is never replaced.
 * `resolution` must use even dimensions; `bitrate` like `8M`/`2500k`.
 * `preview_mode`: 640x360, 15 fps, 2M, fast presets.
 * `add_captions`: transcribes the rendered result and burns in captions
-  (default style); the SRT is written next to the output. Needs Whisper.
+  (default style); the SRT is written next to the output. Needs Whisper. If no
+  speech is found the video is delivered without captions (warning).
 * `add_speaker_labels`: not implemented; ignored with a warning.
 
 Response: `output_path`, `duration`, `resolution`, `fps`, `codec`,
@@ -210,8 +228,13 @@ Ranges are padded, extended (centred) to `min_clip_length`, clamped to the
 video and truncated to `max_clip_length`. Keyword matching is a
 case-insensitive substring search over Whisper segments; overlapping matches
 are merged. Clips are re-encoded for frame-accurate cuts unless
-`stream_copy: true` (fast, cuts snap to keyframes). `speakers` is accepted
-but not supported (warning). Failed clips are listed in `failed_clips`.
+`stream_copy: true` (fast; the clip starts at the preceding keyframe, so it can
+be longer than asked). `duration` is measured from the written file. Ranges
+starting after the end of the video are skipped (warning), and clips cut short
+by a damaged source are flagged. `speakers` is accepted next to other criteria
+but not supported (warning). Failed clips are listed in `failed_clips`; the call
+is an error when every clip failed or the only criterion could not be evaluated
+(no Whisper, no audio, ranges outside the video).
 
 ### `video_editor/add_captions`
 
@@ -231,9 +254,14 @@ but not supported (warning). Failed clips are listed in `failed_clips`.
   `#RRGGBBAA` (`background: "none"` draws an outline instead of a box);
   `position` is `bottom`, `middle` or `top`.
 * Text is wrapped at `max_chars_per_line`, at most two lines per caption;
-  longer segments are split into consecutive captions.
+  longer segments are split into consecutive captions. `size` accepts 8 to 300,
+  and `max_chars_per_line` values below 8 count as 8.
 * `burn_in: false` muxes a selectable subtitle track (`mov_text` for
   mp4/mov, `srt` for mkv, `webvtt` for webm) without re-encoding.
+  The streams must suit the container (webm takes only VP8/VP9/AV1 and
+  Vorbis/Opus).
+* `output_path` follows the same extension rules as `render`, defaulting to mp4.
+  Without it the output is `renders/captioned_<name>.mp4`, replaced by each call.
 * Multiple languages produce `<name>_<lang>.<ext>` outputs.
 * `display_speaker_names` only applies when speaker labels exist, which is
   never the case for a single file.
@@ -245,6 +273,7 @@ but not supported (warning). Failed clips are listed in `failed_clips`.
 ```
 --mode <MODE>         standalone | stdio | server | client [default: standalone]
 --port <PORT>         HTTP port [default: 8000; the container uses 8019]
+--host <HOST>         Address the HTTP modes bind to [default: 0.0.0.0]
 --backend-url <URL>   Backend URL for client mode
 --log-level <LEVEL>   Log level [default: info]
 ```
@@ -256,7 +285,7 @@ but not supported (warning). Failed clips are listed in `failed_clips`.
 | `MCP_VIDEO_OUTPUT_DIR` | `./outputs/video-editor` | Root for all outputs (`renders/`, `clips/`, `edl/`) |
 | `MCP_VIDEO_ALLOWED_OUTPUT_DIRS` | (none) | Extra directories outputs may be written to (OS path-list separator) |
 | `MCP_VIDEO_CACHE_DIR` | OS cache dir `/mcp-video-editor` | Transcript cache |
-| `MCP_VIDEO_TEMP_DIR` | OS temp dir `/video_editor` | Intermediate files (auto-removed) |
+| `MCP_VIDEO_TEMP_DIR` | OS temp dir `/video_editor` | Intermediate files, removed when a job ends (a killed server can leave some behind) |
 | `WHISPER_BIN` | `whisper` | Whisper CLI executable |
 | `WHISPER_MODEL` | `medium` | Whisper model (tiny, base, small, medium, large, ...) |
 | `WHISPER_DEVICE` | `cpu` | `cpu` or `cuda` (passed as `--device`) |
@@ -284,11 +313,13 @@ overwriting arbitrary files.
 
 * Subprocesses are spawned without a shell; stdin is the null device.
 * Media paths are passed as `file:<path>`, so inputs cannot be URLs,
-  `concat:`/pipe pseudo-protocols or option-like strings.
+  `concat:`/pipe pseudo-protocols or option-like strings. ffmpeg's default
+  whitelist for `file:` also stops local playlists from fetching URLs.
 * Values embedded in ffmpeg filtergraphs (subtitle paths, caption styles) are
   escaped at both filtergraph levels; caption fonts/colours/positions and
   encoder names are validated against allowlists.
-* Every subprocess has a timeout and is killed when a job is cancelled.
+* Every subprocess has a timeout and is killed when its job is cancelled or the
+  server shuts down.
 
 ## Requirements
 
@@ -297,6 +328,11 @@ overwriting arbitrary files.
 * **whisper** (optional; `pip install openai-whisper`) for transcription,
   captions, keyword clips and keyword highlights. Transcripts are cached per
   source file (path, size, mtime), model and language.
+
+* **NVENC in Docker** needs the `video` driver capability
+  (`NVIDIA_DRIVER_CAPABILITIES=compute,utility,video`). Without it ffmpeg
+  cannot load `libnvidia-encode` and renders silently use libx264; the `codec`
+  field of the response shows which encoder ran.
 
 ## MCP configuration
 
@@ -339,10 +375,11 @@ Unit tests cover argument parsing, validation, the output path policy, WAV
 parsing, silence/peak/speaker detection, EDL generation, transition planning,
 filter escaping, SRT generation, jobs (cancel, panic, concurrency, pruning)
 and every tool's error paths. `src/integration_tests.rs` renders real (tiny,
-synthetic) videos end to end with ffmpeg - including multi-camera switching
-with cross-fades, PiP/zoom, silent sources, clip extraction, captions with a
-fake Whisper script and hostile subtitle paths - and skips itself when
-ffmpeg is not in `PATH`.
+synthetic) videos end to end with ffmpeg: multi-camera switching, frame-exact
+joins, PiP/zoom, sources with short, late or missing streams, truncated files,
+captions with a fake Whisper script, hostile subtitle paths, NVENC fallback and
+cancellation. These tests skip themselves when ffmpeg is not in `PATH`, which
+includes the repository's `rust-ci` image.
 
 ## Project structure
 
@@ -369,5 +406,6 @@ src/
 * `picture_in_picture: "auto"` is currently the same as `never`;
   `add_speaker_labels` is not implemented.
 * Jobs are in-memory only.
+* `fps` is a whole number, so 29.97 fps sources are rendered at e.g. 30.
 * Whisper transcription of long media on CPU is slow; use `background: true`,
   a smaller `WHISPER_MODEL`, or `WHISPER_DEVICE=cuda`.

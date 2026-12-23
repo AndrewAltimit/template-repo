@@ -33,8 +33,8 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-# Signal handling
-ctrlc = "3.5"
+# Signal handling (`termination`: SIGTERM too, which cancelled CI jobs send)
+ctrlc = { version = "3.5", features = ["termination"] }
 
 # Time handling
 chrono = { version = "0.4", features = ["serde"] }
@@ -58,6 +58,13 @@ tempfile = "3.27"
 # Comment-author trust levels and PR-safe config reads, shared with
 # automation-cli and board-manager.
 trust-common = { path = "../trust-common" }
+
+# Secret masking of the review file that `pr-review --output-file` writes.
+gh-validator = { path = "../gh-validator" }
+
+# Killing an agent CLI's whole process group
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 assert_cmd = "2.2"

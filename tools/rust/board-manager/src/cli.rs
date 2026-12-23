@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use tracing::warn;
 
 use crate::board::ReadyFilter;
+use crate::claims::{comment_value, format_duration};
 use crate::config::{get_github_token, load_config};
 use crate::error::{BoardError, Result};
 use crate::manager::{AddOptions, BoardManager, JanitorOptions};
@@ -193,7 +194,7 @@ pub enum BoardCommand {
     /// Show board configuration
     Config,
 
-    /// Find open issues with [Approved][AGENT] comments via GitHub search
+    /// Find open issues with `[Approved][AGENT]` via GitHub search
     FindApproved {
         /// Agent name in the trigger (default: claude)
         #[arg(short, long, default_value = "claude")]
@@ -236,7 +237,7 @@ pub enum BoardCommand {
         /// Issue number to check
         issue: u64,
 
-        /// Require the [Approved][..] trigger to name this agent
+        /// Require the `[Approved][..]` trigger to name this agent
         #[arg(short, long)]
         agent: Option<String>,
     },
@@ -577,7 +578,9 @@ async fn run_board(cmd: BoardCommand, manager: &BoardManager, out: Out) -> Resul
             session,
         } => {
             ensure_agent_allowed(&agent)?;
-            let success = manager.renew_claim(issue, &agent, &session).await?;
+            let agent = comment_value("--agent", &agent)?;
+            let session = comment_value("--session", &session)?;
+            let success = manager.renew_claim(issue, agent, session).await?;
             out.emit(
                 &json!({ "success": success, "issue": issue, "agent": agent }),
                 || {
@@ -598,7 +601,8 @@ async fn run_board(cmd: BoardCommand, manager: &BoardManager, out: Out) -> Resul
             reason,
         } => {
             let reason: ReleaseReason = parse_arg(&reason)?;
-            manager.release_work(issue, &agent, reason).await?;
+            let agent = comment_value("--agent", &agent)?;
+            manager.release_work(issue, agent, reason).await?;
             out.emit(
                 &json!({ "success": true, "issue": issue, "agent": agent, "reason": reason.as_str() }),
                 || println!("Released claim on issue #{} (reason: {})", issue, reason),
@@ -688,7 +692,7 @@ async fn run_board_admin(cmd: BoardCommand, manager: &BoardManager, out: Out) ->
                     config.owner
                 );
                 println!("  Repository: {}", config.repository);
-                println!("  Claim timeout: {}h", config.claim_timeout / 3600);
+                println!("  Claim timeout: {}", format_duration(config.claim_timeout));
                 println!("  Enabled agents: {:?}", config.enabled_agents);
             })
         },
@@ -811,7 +815,11 @@ async fn claim(
     if !manager.get_enabled_agents().is_empty() && !manager.get_config().is_agent_enabled(agent) {
         warn!("Agent '{}' is not in agents.enabled_agents", agent);
     }
-    let session_id = session.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let agent = comment_value("--agent", agent)?;
+    let session_id = match &session {
+        Some(s) => comment_value("--session", s)?.to_string(),
+        None => uuid::Uuid::new_v4().to_string(),
+    };
     let outcome = manager.claim_work(issue, agent, &session_id).await?;
 
     let mut result = json!({
@@ -890,7 +898,10 @@ async fn add_to_board(
 fn print_issue(i: &Issue) {
     println!("Issue #{}: {}", i.number, i.title);
     println!("  State: {}", i.state);
-    println!("  Status: {}", i.status);
+    println!(
+        "  Status: {}",
+        i.board_status.as_deref().unwrap_or(i.status.as_str())
+    );
     println!("  Priority: {}", i.priority);
     if let Some(t) = i.issue_type {
         println!("  Type: {}", t);

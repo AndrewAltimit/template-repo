@@ -2,16 +2,13 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::server::{
-    BlenderTool, Ctx, ToolError, ToolOutput, check_name, check_range, check_resolution, enum_prop,
-    project_prop,
+    BlenderTool, Ctx, ToolError, ToolOutput, check_frame_range, check_name, check_range,
+    check_resolution, enum_prop, project_prop,
 };
 use crate::types::{ImageFormat, RenderEngine, VideoFormat};
-
-/// Most frames a single animation/batch job may render.
-const MAX_FRAMES: i64 = 100_000;
 
 /// Render settings shared by the render tools (format type varies).
 #[derive(Debug, Deserialize, Serialize)]
@@ -33,6 +30,9 @@ pub struct RenderSettings<F> {
     denoise: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     film_transparent: Option<bool>,
+    /// Unknown keys, forwarded so the script can report them as ignored.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 impl<F> Default for RenderSettings<F> {
@@ -46,6 +46,7 @@ impl<F> Default for RenderSettings<F> {
             use_gpu: None,
             denoise: None,
             film_transparent: None,
+            extra: Map::new(),
         }
     }
 }
@@ -73,14 +74,14 @@ fn settings_schema(
 ) -> Value {
     json!({
         "type": "object",
-        "description": "Render settings (unset values keep the project's own settings)",
+        "description": "Render settings. resolution, resolution_percentage and film_transparent default to the project's own values; the others to the defaults listed here, whatever the project uses",
         "properties": {
             "resolution": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 16384 }, "minItems": 2, "maxItems": 2, "description": "[width, height]" },
             "resolution_percentage": { "type": "integer", "minimum": 1, "maximum": 100 },
             "samples": { "type": "integer", "minimum": 1, "default": default_samples },
             "engine": enum_prop(RenderEngine::ALL, Some(default_engine), "CYCLES works everywhere; EEVEE/Workbench need an OpenGL/EGL-capable host"),
             "format": enum_prop(formats, Some(default_format), "Output format"),
-            "use_gpu": { "type": "boolean", "default": false, "description": "Cycles: render on the GPU" },
+            "use_gpu": { "type": "boolean", "default": false, "description": "Cycles: render on the GPU; the job result's 'device' names the backend used, with a 'warning' if none was available" },
             "denoise": { "type": "boolean", "default": true, "description": "Cycles: denoise the result" },
             "film_transparent": { "type": "boolean", "description": "Transparent background" }
         }
@@ -141,7 +142,7 @@ get_job_result. The image is written to <output_dir>/renders/<job_id>.<ext>.";
     async fn run(ctx: &Ctx, args: Self::Args) -> ToolOutput {
         let project = ctx.project(&args.project)?;
         args.settings.validate()?;
-        check_range("frame", args.frame, -MAX_FRAMES, MAX_FRAMES * 10)?;
+        check_range("frame", args.frame, -100_000, 1_000_000)?;
         let format = args.settings.format.unwrap_or(ImageFormat::Png);
 
         let renders = ctx.config.output_dir.join("renders");
@@ -211,14 +212,8 @@ Output goes to <output_dir>/animations/<id>.<ext> (or that directory for FRAMES)
     async fn run(ctx: &Ctx, args: Self::Args) -> ToolOutput {
         let project = ctx.project(&args.project)?;
         args.settings.validate()?;
-        if args.end_frame < args.start_frame {
-            return Err(ToolError::invalid(format!(
-                "end_frame ({}) must be >= start_frame ({})",
-                args.end_frame, args.start_frame
-            )));
-        }
+        check_frame_range(args.start_frame, args.end_frame)?;
         let frames = args.end_frame - args.start_frame + 1;
-        check_range("frame count", frames, 1, MAX_FRAMES)?;
         let format = args.settings.format.unwrap_or(VideoFormat::Mp4);
 
         let animations = ctx.config.output_dir.join("animations");
@@ -274,7 +269,7 @@ impl BlenderTool for BatchRender {
     type Args = BatchRenderArgs;
     const NAME: &'static str = "batch_render";
     const DESCRIPTION: &'static str = "Render every combination of frames x cameras x view layers as separate images \
-(named <camera>[_<layer>]_frame_NNNN.<ext>) into <output_dir>/batch/<id>/. Defaults: frame 1, the active camera, \
+(named <camera>[_<layer>]_frame_NNNN.<ext>, with characters unsafe in file names replaced) into <output_dir>/batch/<id>/. Defaults: frame 1, the active camera, \
 all enabled view layers composited. Runs as an async job; get_job_result lists output_files.";
 
     fn schema() -> Value {

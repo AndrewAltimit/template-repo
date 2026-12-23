@@ -49,10 +49,14 @@ expressions (`played: false`) and inbound OSC tracking requires VRChat's
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--mode` | `standalone` | `standalone` (MCP over HTTP), `stdio`, `server` (REST only), `client` (proxy) |
+| `--host` | `0.0.0.0` | HTTP bind address |
 | `--port` | `8025` | HTTP port (ignored for stdio) |
 | `--backend-url` | - | Upstream for `client` mode |
 | `--log-level` | `info` | Also `RUST_LOG`. Logs go to stderr. |
 | `--backend` | - | Connect `mock` or `vrchat_remote` at startup (env `VIRTUAL_CHARACTER_BACKEND`). Failure is logged, not fatal. |
+
+Over HTTP, anyone who can reach the port can call every tool unless
+`MCP_AUTH_TOKEN` is set (clients then send `Authorization: Bearer <token>`).
 
 ## Environment variables
 
@@ -65,37 +69,38 @@ overrides them. Invalid values are ignored with a warning.
 | `VIRTUAL_CHARACTER_OSC_IN` | `9000` | VRChat's OSC input port (we send) |
 | `VIRTUAL_CHARACTER_OSC_OUT` | `9001` | VRChat's OSC output port (we listen) |
 | `VIRTUAL_CHARACTER_USE_VRCEMOTE` | `true` | Express emotions/gestures via VRCEmote |
-| `VIRTUAL_CHARACTER_EMOTE_TIMEOUT` | `10` | Seconds before an active emote auto-clears (`0` = never) |
+| `VIRTUAL_CHARACTER_EMOTE_TIMEOUT` | `10` | Seconds before an active emote auto-clears (0-3600, `0` = never) |
 | `VIRTUAL_CHARACTER_AUDIO_PLAYBACK` | `auto` | `auto` (local if host is loopback), `local`, `none` |
-| `VIRTUAL_CHARACTER_AUDIO_DEVICE` | `VoiceMeeter Input` | Output device for local playback (VLC / paplay) |
+| `VIRTUAL_CHARACTER_AUDIO_DEVICE` | `VoiceMeeter Input` on Windows | Output device for local playback: start of the device name (VLC) or sink name (paplay) |
 | `VIRTUAL_CHARACTER_AUDIO_DIRS` | - | Extra directories `play_audio` may read files from (OS path-list syntax) |
 | `VIRTUAL_CHARACTER_BACKEND` | - | Same as `--backend` |
 
 ## Tools
 
 All tools return a JSON object with `"success": true`, or an MCP error
-result with a readable message. Arguments are type-checked: wrong types,
-unknown emotions/gestures and out-of-range values are errors, never silently
-ignored.
+result with a readable message. Arguments are checked: unknown names, wrong
+types, unknown emotions/gestures and out-of-range values are errors. The
+exceptions are movement axes (clamped to -1..1) and `duration` of a movement
+(capped at 60 s).
 
 | Tool | Parameters | Description |
 |------|------------|-------------|
 | `set_backend` | `backend` (req: `mock`, `vrchat_remote`), `config` | Connect; replaces the current backend and stops sequence playback. On failure no backend is left connected. |
-| `disconnect_backend` | - | Disconnect, stop playback, release ports |
+| `disconnect_backend` | - | Reset the avatar, stop playback, disconnect, release ports |
 | `list_backends` | - | Available backends and which is active |
 | `get_backend_status` | - | Connection, health and statistics (see below) |
 | `get_avatar_state` | - | World/avatar id, current emotion/gesture, avatar parameters received from VRChat |
-| `send_animation` | `emotion`, `emotion_intensity`, `gesture`, `gesture_intensity`, `parameters`, `blend_shapes` | Emotion / gesture / movement / avatar parameters in one call |
+| `send_animation` | `emotion`, `emotion_intensity`, `gesture`, `gesture_intensity`, `parameters`, `blend_shapes` | Emotion / gesture / movement / avatar parameters in one call; reports `emote_action` (as `send_vrcemote`'s `action`) and `notes` on parts that had no effect |
 | `send_vrcemote` | `emote_value` (req, 0-8) | Direct VRCEmote (vrchat_remote only); response includes `action` (`activated`, `toggled_off`, `cleared`, `unchanged`) |
-| `execute_behavior` | `behavior` (req: `greet`, `dance`, `sit`, `stand`, `jump`, `crouch`), `parameters` | High-level behaviors |
-| `reset` | - | Clear emotes, zero all movement inputs and `AudioPlaying` |
+| `execute_behavior` | `behavior` (req: `greet`, `dance`, `sit`, `stand`, `jump`, `crouch`), `parameters` | High-level behaviors; also reports `emote_action` and `notes` |
+| `reset` | - | Stop audio, clear emotes, zero all movement inputs and `AudioPlaying` |
 | `play_audio` | `audio_data` (req), `audio_format`, `sample_rate`, `text`, `expression_tags`, `duration` | Play speech; reports `played`, `method`, `format`, `duration`, `emotion`, `notes` |
 | `create_sequence` | `name` (req), `description`, `loop`, `interrupt_current` | Start building a sequence |
 | `add_sequence_event` | `event_type` (req), `timestamp` (req), type-specific fields | Add an event (validated immediately) |
 | `play_sequence` | `start_time` | Play in the background |
-| `pause_sequence` / `resume_sequence` / `stop_sequence` | - | Playback control |
+| `pause_sequence` / `resume_sequence` / `stop_sequence` | - | Playback control. Stopping also stops audio; pausing lets the current clip finish |
 | `get_sequence_status` | - | Position, events executed/failed, last error |
-| `panic_reset` | - | Stop and discard sequences, reset the avatar (works without a backend) |
+| `panic_reset` | - | Stop and discard sequences, stop audio, reset the avatar (works without a backend) |
 
 Emotions: `neutral, happy, sad, angry, surprised, fearful, disgusted,
 contemptuous, excited, calm`. Gestures: `none, wave, point, thumbs_up,
@@ -104,8 +109,8 @@ backflip, cheer, die, sadness`.
 
 `send_animation.parameters` keys: `move_forward`, `move_right`,
 `look_horizontal`, `look_vertical` (-1..1, auto-reset after `duration`
-seconds, default 2, max 60), `jump`, `run`, `crouch` (bool), and
-`avatar_params` (name -> number/bool). See
+seconds, default 2, max 60), `jump`, `run`, `crouch` (bool; `run` and `crouch`
+hold until changed or reset), and `avatar_params` (name -> number/bool). See
 [docs/VRCHAT_SETUP.md](docs/VRCHAT_SETUP.md) for the OSC mapping.
 
 ### vrchat_remote config
@@ -118,7 +123,7 @@ seconds, default 2, max 60), `jump`, `run`, `crouch` (bool), and
 | `emote_timeout` | `10` | Auto-clear seconds (0-3600, 0 disables) |
 | `listen` | `true` | Listen for VRChat OSC output |
 | `audio_playback` | `auto` | `auto`, `local`, `none` |
-| `audio_device` | `VoiceMeeter Input` | Local playback device |
+| `audio_device` | env / `VoiceMeeter Input` on Windows | Local playback device |
 | `chatbox_transcripts` | `false` | Show `play_audio` text in the VRChat chatbox |
 
 ### Status fields (vrchat_remote)
@@ -143,7 +148,9 @@ Details: [docs/VRCHAT_SETUP.md](docs/VRCHAT_SETUP.md).
 
 `play_audio` accepts file paths (allow-listed directories only), http(s)
 URLs, data URLs and base64 (50 MB cap, 30 s download timeout). The format is
-detected from magic bytes; duration is estimated from WAV/MP3 headers. The
+detected from magic bytes; duration is estimated from WAV/MP3 headers. A URL
+may point at this machine or the LAN, but a public server cannot redirect the
+download there, and link-local addresses are always refused. The
 dominant expression tag (from `expression_tags` or `[tags]` in `text`) sets
 the avatar's emotion. With `audio_playback=local` the clip plays through VLC,
 ffplay, PowerShell (WAV) or paplay/aplay without blocking the call; route it
@@ -181,7 +188,7 @@ Remote (server running on the VRChat PC):
 Docker (animation/movement only; the image sets `VIRTUAL_CHARACTER_AUDIO_PLAYBACK=none`):
 
 ```bash
-docker compose --profile services run --rm -T mcp-virtual-character mcp-virtual-character --mode stdio
+docker compose --profile services run --rm -T mcp-virtual-character --mode stdio
 ```
 
 ## Architecture
@@ -205,9 +212,9 @@ src/
 ```
 
 Background work (OSC receiver, movement auto-stop, emote auto-clear, audio
-state reset, audio players) is owned by the backend and aborted on
-disconnect, reconnect or drop, so ports are released and nothing keeps
-running against a stale connection.
+state reset, audio players) is owned by the backend and ends on disconnect,
+reconnect or drop. Disconnecting, which includes a normal server exit, first
+resets the avatar so that no input stays held.
 
 ## Testing
 
@@ -220,7 +227,7 @@ cargo test
 Tests run offline: the VRChat backend is exercised against a local UDP
 socket acting as VRChat (emote toggles, movement auto-stop, receiver
 tracking, reconnect port release), audio playback against stand-in player
-commands, and the full tool surface against the mock backend.
+commands, downloads against a local HTTP server, and the full tool surface against the mock backend.
 
 ## Limitations
 

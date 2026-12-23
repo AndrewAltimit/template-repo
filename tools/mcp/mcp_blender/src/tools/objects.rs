@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use crate::server::{
     BlenderTool, Ctx, ToolError, ToolOutput, check_name, check_names, check_range, enum_prop,
-    names_prop, project_prop, vec3_prop,
+    names_prop, project_prop, vec3_prop, with_notes,
 };
 use crate::types::{AdvancedPrimitiveType, AlignX, AlignY, ConstraintType, ParentType};
 
@@ -37,7 +37,7 @@ impl BlenderTool for AddConstraint {
     const DESCRIPTION: &'static str = "Add a constraint to an object.\n\nTypes: TRACK_TO, COPY_LOCATION, COPY_ROTATION, \
 COPY_SCALE, LIMIT_LOCATION, LIMIT_ROTATION, LIMIT_SCALE, FOLLOW_PATH (target must be a curve), DAMPED_TRACK, FLOOR, \
 CHILD_OF. Most types need target_object. settings: name, influence, track_axis, up_axis, use_x/use_y/use_z, \
-min_x/max_x/use_min_x... (limits), use_curve_follow, forward_axis, offset.";
+min_x/max_x/... (limits; giving a bound enables it, rotation in radians), use_curve_follow, forward_axis, offset.";
 
     fn schema() -> Value {
         json!({
@@ -367,7 +367,7 @@ impl BlenderTool for AddAdvancedPrimitives {
     const NAME: &'static str = "add_advanced_primitives";
     const DESCRIPTION: &'static str = "Add non-basic primitives.\n\nTypes: grid (x_subdivisions, y_subdivisions, size), \
 circle (vertices, radius, fill_type), ico_sphere (subdivisions, radius), empty (empty_type, display_size), \
-bezier_curve, nurbs_curve, nurbs_circle, metaball (metaball_type BALL/CAPSULE/PLANE/ELLIPSOID/CUBE).";
+bezier_curve, nurbs_curve, nurbs_circle (radius), metaball (radius, metaball_type BALL/CAPSULE/PLANE/ELLIPSOID/CUBE).";
 
     fn schema() -> Value {
         json!({
@@ -384,7 +384,17 @@ bezier_curve, nurbs_curve, nurbs_circle, metaball (metaball_type BALL/CAPSULE/PL
                             "name": { "type": "string" },
                             "location": vec3_prop("Location", None),
                             "rotation": vec3_prop("Euler rotation in radians", None),
-                            "scale": vec3_prop("Scale", None)
+                            "scale": vec3_prop("Scale", None),
+                            "size": { "type": "number", "default": 2.0, "description": "grid" },
+                            "x_subdivisions": { "type": "integer", "default": 10, "description": "grid" },
+                            "y_subdivisions": { "type": "integer", "default": 10, "description": "grid" },
+                            "radius": { "type": "number", "description": "circle, ico_sphere, curves (default 1), metaball (default 2)" },
+                            "vertices": { "type": "integer", "default": 32, "description": "circle" },
+                            "fill_type": enum_prop(&["NOTHING", "NGON", "TRIFAN"], Some("NOTHING"), "circle"),
+                            "subdivisions": { "type": "integer", "default": 2, "description": "ico_sphere" },
+                            "empty_type": enum_prop(&["PLAIN_AXES", "ARROWS", "SINGLE_ARROW", "CIRCLE", "CUBE", "SPHERE", "CONE", "IMAGE"], Some("PLAIN_AXES"), "empty"),
+                            "display_size": { "type": "number", "default": 1.0, "description": "empty" },
+                            "metaball_type": enum_prop(&["BALL", "CAPSULE", "PLANE", "ELLIPSOID", "CUBE"], Some("BALL"), "metaball")
                         },
                         "required": ["type"]
                     }
@@ -411,12 +421,13 @@ bezier_curve, nurbs_curve, nurbs_circle, metaball (metaball_type BALL/CAPSULE/PL
         let result = ctx
             .operation("advanced_objects.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "objects_added": count,
             "objects": result.get("objects_created"),
             "message": format!("Added {count} advanced primitives"),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }
 
@@ -453,8 +464,8 @@ impl BlenderTool for ParentObjects {
     type Args = ParentObjectsArgs;
     const NAME: &'static str = "parent_objects";
     const DESCRIPTION: &'static str = "Parent objects to a parent object. parent_type OBJECT (default), ARMATURE, or BONE \
-(requires bone_name on an armature parent). keep_transform keeps children where they are. Missing children are \
-reported in not_found.";
+(requires bone_name on an armature parent). keep_transform keeps children where they are. Without it the \
+child's own location becomes relative to the parent. Missing children are reported in not_found.";
 
     fn schema() -> Value {
         json!({

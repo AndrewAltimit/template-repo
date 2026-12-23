@@ -347,3 +347,142 @@ fn audit_log_masks_secrets() {
     assert!(log.contains("[MASKED_MY_SECRET]"));
     assert!(!log.contains("hunter2"));
 }
+
+#[test]
+fn secret_set_value_reaches_gh_but_not_the_audit_log() {
+    let env = Env::new();
+    for args in [
+        &["secret", "set", "X", "--body", "plain-value"][..],
+        &["secret", "set", "X", "-bplain-value"],
+        &["secret", "set", "X", "-u", "--body=plain-value"],
+    ] {
+        let o = env.run(args);
+        assert!(out(&o).contains("plain-value"), "{args:?}");
+    }
+    // Tokens on commands without content are masked in the log as well.
+    env.cmd(&["api", "user?access_token=gho_abcdef"])
+        .env("GH_TOKEN", "gho_abcdef")
+        .output()
+        .unwrap();
+    let log = std::fs::read_to_string(env.dir.path().join("logs/audit.log")).unwrap();
+    assert_eq!(log.lines().count(), 4);
+    assert!(!log.contains("plain-value"), "{log}");
+    assert!(!log.contains("gho_abcdef"), "{log}");
+}
+
+#[test]
+fn content_behind_boolean_flags_is_masked() {
+    let env = Env::new();
+    for args in [
+        &["pr", "review", "1", "-a", "-b", "pw hunter2-secret"][..],
+        &["pr", "review", "1", "-ab", "pw hunter2-secret"],
+        &["pr", "merge", "1", "-s", "-b", "pw hunter2-secret"],
+        &["issue", "close", "1", "-c", "pw hunter2-secret"],
+        &["workflow", "run", "x.yml", "-f", "note=pw hunter2-secret"],
+        &["pr", "yolo", "pw hunter2-secret"],
+    ] {
+        std::fs::write(
+            env.dir.path().join("ghconfig/config.yml"),
+            "aliases:\n  pr yolo: pr comment 1 --body\n",
+        )
+        .unwrap();
+        let o = env
+            .cmd(args)
+            .env("MY_SECRET", "hunter2-secret")
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", err(&o));
+        assert!(out(&o).contains("[MASKED_MY_SECRET]"), "{args:?}");
+    }
+}
+
+#[test]
+fn read_only_commands_do_not_need_config() {
+    let env = Env::new();
+    std::fs::remove_file(env.ws().join(".secrets.yaml")).unwrap();
+    for args in [
+        &["run", "list", "-b", "main"][..],
+        &["run", "download", "12", "-n", "logs"],
+        &["repo", "sync", "-b", "main"],
+        &["browse", "-b", "main"],
+        &["pr", "list", "--json", "number", "-t", "{{.}}"],
+    ] {
+        let o = env.run(args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", err(&o));
+        assert!(out(&o).contains(&format!("FAKE-GH {}", args.join(" "))));
+    }
+    // Content still does. The wrapper also searches the directories above its own
+    // binary, and target/ is usually inside a checkout with a config, so run a copy.
+    let gh = env.dir.path().join("gh-copy");
+    let copied = Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_gh"))
+        .arg(&gh)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let original = env.cmd(&[]);
+    let mut cmd = Command::new(&gh);
+    cmd.args(["pr", "comment", "1", "-b", "x"])
+        .current_dir(env.ws())
+        .env_clear();
+    for (key, value) in original.get_envs() {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        }
+    }
+    let o = cmd.output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+}
+
+#[test]
+fn tokens_outside_content_are_masked() {
+    let env = Env::new();
+    let token = format!("ghp_{}", "a".repeat(36));
+    let o = env.run(&["pr", "edit", "5", "--add-label", &token]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("FAKE-GH pr edit 5 --add-label [MASKED_GITHUB_TOKEN]"));
+    let o = env.run(&["pr", "create", "--fill", "-l", &token]);
+    assert!(!out(&o).contains(&token));
+
+    let header = format!("Authorization: token {token}");
+    for args in [
+        &["secret", "set", "X", "--body", &token][..],
+        &["api", "user", "-H", &header],
+        &["api", "x", "-H", &header, "-f", "body=hi"],
+    ] {
+        let o = env.run(args);
+        assert!(out(&o).contains(&token), "{args:?}: {}", err(&o));
+    }
+    let log = std::fs::read_to_string(env.dir.path().join("logs/audit.log")).unwrap();
+    assert!(!log.contains(&token), "{log}");
+}
+
+#[test]
+fn numeric_aliases_are_expanded() {
+    let env = Env::new();
+    std::fs::write(
+        env.dir.path().join("ghconfig/config.yml"),
+        "aliases:\n  1: pr comment 5 --body\n",
+    )
+    .unwrap();
+    let o = env.run(&["1", "ping @octocat"]);
+    assert!(out(&o).contains("FAKE-GH pr comment 5 --body ping `@octocat`"));
+}
+
+#[test]
+fn installer_reports_an_unsupported_platform() {
+    let dir = tempfile::tempdir().unwrap();
+    install_script(&dir.path().join("uname"), "#!/bin/sh\necho plan9\n");
+    // Read from stdin, as in `curl | bash`: this is not a checkout then.
+    let script = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh")).unwrap();
+    let o = Command::new("bash")
+        .current_dir(dir.path())
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .env("HOME", dir.path())
+        .stdin(script)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(err(&o).contains("Unsupported OS: plan9"), "{}", err(&o));
+}

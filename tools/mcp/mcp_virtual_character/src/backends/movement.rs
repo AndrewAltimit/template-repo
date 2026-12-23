@@ -142,6 +142,35 @@ pub fn parse_movement(params: &HashMap<String, Value>) -> BackendResult<Option<M
     }))
 }
 
+/// Custom avatar parameters by name.
+pub type AvatarParams = Vec<(String, AvatarParamValue)>;
+
+/// Parse a whole `parameters` map: movement plus `avatar_params`.
+///
+/// Unknown keys are errors, so a typo like `move_foward` is not reported as a
+/// successful command that did nothing.
+pub fn parse_parameters(
+    params: &HashMap<String, Value>,
+) -> BackendResult<(Option<MovementCommand>, AvatarParams)> {
+    if let Some(key) = params
+        .keys()
+        .find(|k| *k != "avatar_params" && !MOVEMENT_KEYS.contains(&k.as_str()))
+    {
+        return Err(BackendError::InvalidParameter(format!(
+            "unknown parameter '{key}' (expected: {}, avatar_params; custom avatar parameters go \
+             inside avatar_params)",
+            MOVEMENT_KEYS.join(", ")
+        )));
+    }
+    let movement = parse_movement(params)?;
+    if movement.is_none() && params.contains_key("duration") {
+        return Err(BackendError::InvalidParameter(
+            "duration only applies to movement; add e.g. move_forward".to_string(),
+        ));
+    }
+    Ok((movement, parse_avatar_params(params)?))
+}
+
 /// Validate an OSC parameter name (no whitespace or OSC pattern characters).
 pub fn validate_param_name(name: &str) -> BackendResult<()> {
     let bad = name.is_empty()
@@ -161,9 +190,7 @@ pub fn validate_param_name(name: &str) -> BackendResult<()> {
 }
 
 /// Parse `parameters.avatar_params` into typed values.
-pub fn parse_avatar_params(
-    params: &HashMap<String, Value>,
-) -> BackendResult<Vec<(String, AvatarParamValue)>> {
+pub fn parse_avatar_params(params: &HashMap<String, Value>) -> BackendResult<AvatarParams> {
     let Some(raw) = params.get("avatar_params") else {
         return Ok(Vec::new());
     };
@@ -284,6 +311,21 @@ mod tests {
             parse_avatar_params(&map(json!({"avatar_params": {"big": 10_000_000_000_i64}})))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn unknown_parameters_are_rejected() {
+        let err = parse_parameters(&map(json!({"move_foward": 1})))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("move_foward") && err.contains("move_forward"));
+        assert!(parse_parameters(&map(json!({"duration": 2}))).is_err());
+        let (m, p) = parse_parameters(&map(
+            json!({"jump": true, "duration": 1, "avatar_params": {"Hat": 1}}),
+        ))
+        .unwrap();
+        assert!(m.unwrap().jump);
+        assert_eq!(p.len(), 1);
     }
 
     #[test]

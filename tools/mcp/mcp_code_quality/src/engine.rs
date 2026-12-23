@@ -23,18 +23,26 @@ use crate::ratelimit::{self, RateLimiter};
 use crate::types::{
     CheckResult, Language, Linter, PythonFormatter, Severity, ToolStatus, error_type,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tracing::info;
 
 /// Default timeout for subprocess operations (10 minutes).
 pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
-/// Default per-stream output capture limit.
+/// Default limit on the tool output returned in a result.
 pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 100_000;
+/// Per-stream capture limit. Much larger than what is returned, because a
+/// report has to be complete to be parsed: a truncated bandit or eslint JSON
+/// document is unusable, and a truncated lint run would report a wrong count.
+const CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+/// Limit for tool messages quoted in `notes`.
+const MAX_NOTE_BYTES: usize = 2_000;
 /// Default number of tool processes allowed to run at once.
 pub const DEFAULT_MAX_CONCURRENT: usize = 4;
 /// Maximum number of issues / findings / vulnerabilities returned in a list.
@@ -195,7 +203,8 @@ impl CodeQualityEngine {
             ))
         })?;
         info!("{op}: {}", spec.display());
-        process::run(spec, self.config.timeout, self.config.max_output_bytes)
+        let capture = CAPTURE_BYTES.max(self.config.max_output_bytes);
+        let out = process::run(spec, self.config.timeout, capture)
             .await
             .map_err(|e| {
                 let (kind, reason) = match &e {
@@ -212,7 +221,13 @@ impl CodeQualityEngine {
                 let mut r = CheckResult::error(e.to_string(), kind);
                 r.command = Some(spec.display());
                 Box::new(r)
-            })
+            })?;
+        // A tool that crashed (or was OOM-killed) may have printed part of its
+        // report; never interpret that as a finished run.
+        if out.code < 0 {
+            return Err(self.tool_failure(op, path, spec, &out));
+        }
+        Ok(out)
     }
 
     /// A result for a tool that ran but could not do its job.
@@ -229,16 +244,46 @@ impl CodeQualityEngine {
             false,
             json!({"reason": "tool_error", "tool": spec.program, "returncode": out.code}),
         );
+        let ending = if out.code < 0 {
+            "crashed or was killed by a signal".to_string()
+        } else {
+            format!("exited with code {}", out.code)
+        };
         let mut r = CheckResult::error(
             format!(
-                "{} exited with code {} without producing a usable result",
-                spec.program, out.code
+                "{} {ending} without producing a usable result",
+                spec.program
             ),
             error_type::TOOL_ERROR,
         );
         fill_run_info(&mut r, spec, out);
-        r.output = Some(out.combined());
+        self.set_output(&mut r, out);
         Box::new(r)
+    }
+
+    /// Store the tool's output, cut to `max_output_bytes`.
+    fn set_output(&self, r: &mut CheckResult, out: &ProcessOutput) {
+        let (text, cut) = process::cap_text(&out.combined(), self.config.max_output_bytes);
+        r.output = Some(text);
+        if cut {
+            r.truncated = Some(true);
+        }
+    }
+
+    /// Limit a result list to [`MAX_LIST_ITEMS`] entries and roughly
+    /// `max_output_bytes` of JSON, setting `truncated` if anything was cut.
+    fn cap_list<T: Serialize>(&self, r: &mut CheckResult, items: Vec<T>) -> Vec<T> {
+        let (items, cut) = cap_list(items, self.config.max_output_bytes);
+        if cut {
+            r.truncated = Some(true);
+        }
+        items
+    }
+
+    /// Store an issue list; `issue_count` is the full count.
+    fn set_issues(&self, r: &mut CheckResult, issues: Vec<String>) {
+        r.issue_count = Some(issues.len());
+        r.issues = Some(self.cap_list(r, issues));
     }
 
     fn optional_text(&self, op: &str, path: &str, name: &str, v: Option<&str>) -> Step<()> {
@@ -335,9 +380,9 @@ impl CodeQualityEngine {
         let mut r = CheckResult::success();
         r.formatted = Some(formatted);
         if matches!(mode, FormatMode::Check { .. }) {
-            r.unformatted_files = Some(unformatted);
+            r.unformatted_files = Some(self.cap_list(&mut r, unformatted));
         }
-        r.output = Some(out.combined());
+        self.set_output(&mut r, &out);
         fill_run_info(&mut r, &cmd.spec, &out);
         for n in cmd.notes {
             r.note(n);
@@ -392,9 +437,8 @@ impl CodeQualityEngine {
         };
 
         // Non-zero exit with nothing parsed means the linter itself failed
-        // (bad config, compile error for clippy, crash); do not report that
-        // as a clean "0 issues".
-        if out.code != 0 && issues.is_empty() {
+        // (bad config, crash); do not report that as a clean "0 issues".
+        if commands::lint_exit_is_error(linter, out.code) || (out.code != 0 && issues.is_empty()) {
             return Err(self.tool_failure(OP, path, &cmd.spec, &out));
         }
         let passed = out.code == 0 && issues.is_empty();
@@ -407,8 +451,11 @@ impl CodeQualityEngine {
 
         let mut r = CheckResult::success();
         r.passed = Some(passed);
-        set_issues(&mut r, issues);
+        self.set_issues(&mut r, issues);
         fill_run_info(&mut r, &cmd.spec, &out);
+        if !cmd.diagnostics_on_stderr {
+            note_stderr(&mut r, &out);
+        }
         for n in cmd.notes {
             r.note(n);
         }
@@ -452,8 +499,9 @@ impl CodeQualityEngine {
 
         let mut r = CheckResult::success();
         r.passed = Some(passed);
-        set_issues(&mut r, issues);
+        self.set_issues(&mut r, issues);
         fill_run_info(&mut r, &spec, &out);
+        note_stderr(&mut r, &out);
         Ok(r)
     }
 
@@ -477,20 +525,36 @@ impl CodeQualityEngine {
         self.optional_text(OP, &a.path, "pattern", a.pattern.as_deref())?;
         self.optional_text(OP, &a.path, "markers", a.markers.as_deref())?;
 
+        // One directory per run: concurrent runs must not share a data file.
+        let coverage_dir = match a.coverage.then(ScratchDir::new).transpose() {
+            Ok(dir) => dir,
+            Err(e) => {
+                let msg = format!("cannot create a coverage data directory: {e}");
+                self.audit.record(
+                    OP,
+                    &a.path,
+                    false,
+                    json!({"reason": "exception", "error": &msg}),
+                );
+                return Err(Box::new(CheckResult::error(msg, error_type::EXCEPTION)));
+            },
+        };
+        let coverage_file = coverage_dir.as_ref().map(|d| d.0.join("coverage"));
+
         let spec = commands::pytest_command(&PytestRequest {
             target,
             working_dir: wd.as_deref(),
             pattern: a.pattern.as_deref(),
             markers: a.markers.as_deref(),
             verbose: a.verbose,
-            coverage: a.coverage,
+            coverage_file: coverage_file.as_deref(),
             fail_fast: a.fail_fast,
         });
         let out = self.exec(OP, &a.path, &spec).await?;
         let summary = parsers::pytest_summary(&out.stdout);
         // pytest exit codes: 0 ok, 1 failures, 2 interrupted, 3 internal
         // error, 4 usage error, 5 no tests collected.
-        if matches!(out.code, 3 | 4) || (out.code == 2 && summary.is_none()) {
+        if !matches!(out.code, 0 | 1 | 2 | 5) || (out.code == 2 && summary.is_none()) {
             return Err(self.tool_failure(OP, &a.path, &spec, &out));
         }
         let passed = out.code == 0;
@@ -504,7 +568,7 @@ impl CodeQualityEngine {
         let mut r = CheckResult::success();
         r.passed = Some(passed);
         r.summary = summary;
-        r.output = Some(out.combined());
+        self.set_output(&mut r, &out);
         if out.code == 5 {
             r.note("pytest collected no tests (exit code 5)");
         }
@@ -544,31 +608,32 @@ impl CodeQualityEngine {
         let Some(report) = parsers::bandit(&out.stdout) else {
             return Err(self.tool_failure(OP, path, &spec, &out));
         };
-        let passed = report.findings.is_empty();
+        // A file bandit could not parse was not scanned, so the scan as a whole
+        // is not clean even without findings.
+        let passed = report.findings.is_empty() && report.errors.is_empty();
         self.audit.record(
             OP,
             path,
             passed,
-            json!({"finding_count": report.findings.len()}),
+            json!({"finding_count": report.findings.len(), "unscanned_files": report.errors.len()}),
         );
 
         let mut r = CheckResult::success();
         r.passed = Some(passed);
         r.finding_count = Some(report.findings.len());
-        let (findings, cut) = cap_list(report.findings);
-        r.findings = Some(findings);
+        r.findings = Some(self.cap_list(&mut r, report.findings));
         r.summary = Some(report.summary);
         if !report.errors.is_empty() {
-            r.note(format!(
+            r.note(short_note(&format!(
                 "bandit could not scan {} file(s): {}",
                 report.errors.len(),
                 Value::Array(report.errors)
-            ));
+            )));
+        }
+        if report.lines_scanned == Some(0) {
+            r.note("bandit found no Python code to scan");
         }
         fill_run_info(&mut r, &spec, &out);
-        if cut {
-            r.truncated = Some(true);
-        }
         Ok(r)
     }
 
@@ -585,26 +650,30 @@ impl CodeQualityEngine {
         let file = self.resolve_file(OP, requirements_file, None)?;
         let spec = commands::pip_audit_command(&file);
         let out = self.exec(OP, requirements_file, &spec).await?;
-        let Some(vulns) = parsers::pip_audit(&out.stdout) else {
+        let Some(report) = parsers::pip_audit(&out.stdout) else {
             return Err(self.tool_failure(OP, requirements_file, &spec, &out));
         };
+        let vulns = report.vulnerabilities;
         let passed = vulns.is_empty();
         self.audit.record(
             OP,
             requirements_file,
             passed,
-            json!({"vulnerability_count": vulns.len()}),
+            json!({"vulnerability_count": vulns.len(), "skipped": report.skipped.len()}),
         );
 
         let mut r = CheckResult::success();
         r.passed = Some(passed);
         r.vulnerability_count = Some(vulns.len());
-        let (vulns, cut) = cap_list(vulns);
-        r.vulnerabilities = Some(vulns);
-        fill_run_info(&mut r, &spec, &out);
-        if cut {
-            r.truncated = Some(true);
+        r.vulnerabilities = Some(self.cap_list(&mut r, vulns));
+        if !report.skipped.is_empty() {
+            r.note(short_note(&format!(
+                "pip-audit did not audit {} package(s): {}",
+                report.skipped.len(),
+                report.skipped.join("; ")
+            )));
         }
+        fill_run_info(&mut r, &spec, &out);
         Ok(r)
     }
 
@@ -662,12 +731,11 @@ impl CodeQualityEngine {
         r.files_checked = Some(report.files_checked);
         r.total_links = Some(report.total_links);
         r.broken_links = Some(report.broken_links);
-        let (broken, cut) = cap_list(report.broken);
-        r.broken = Some(broken);
-        fill_run_info(&mut r, &spec, &out);
-        if cut {
-            r.truncated = Some(true);
+        r.broken = Some(self.cap_list(&mut r, report.broken));
+        if report.files_checked == 0 {
+            r.note("no markdown files were found to check");
         }
+        fill_run_info(&mut r, &spec, &out);
         Ok(r)
     }
 
@@ -811,21 +879,64 @@ fn fill_run_info(r: &mut CheckResult, spec: &CommandSpec, out: &ProcessOutput) {
     }
 }
 
-/// Store an issue list, capped at [`MAX_LIST_ITEMS`]; `issue_count` is the
-/// full count.
-fn set_issues(r: &mut CheckResult, issues: Vec<String>) {
-    r.issue_count = Some(issues.len());
-    let (issues, cut) = cap_list(issues);
-    r.issues = Some(issues);
-    if cut {
-        r.truncated = Some(true);
+/// Quote what the tool printed on stderr. This is where ruff and ty say that
+/// they found nothing to check, which exit code 0 alone would hide.
+fn note_stderr(r: &mut CheckResult, out: &ProcessOutput) {
+    let text = out.stderr.trim();
+    if !text.is_empty() {
+        r.note(short_note(text));
     }
 }
 
-fn cap_list<T>(mut v: Vec<T>) -> (Vec<T>, bool) {
-    let cut = v.len() > MAX_LIST_ITEMS;
-    v.truncate(MAX_LIST_ITEMS);
+fn short_note(text: &str) -> String {
+    process::cap_text(text, MAX_NOTE_BYTES).0
+}
+
+/// Keep at most [`MAX_LIST_ITEMS`] leading items and `max_bytes` of JSON (but
+/// always the first item). Returns the list and whether it was cut.
+fn cap_list<T: Serialize>(mut v: Vec<T>, max_bytes: usize) -> (Vec<T>, bool) {
+    let mut bytes = 0;
+    let keep = v
+        .iter()
+        .take(MAX_LIST_ITEMS)
+        .take_while(|item| {
+            let size = serde_json::to_string(item).map_or(0, |s| s.len());
+            let first = bytes == 0;
+            bytes += size;
+            first || bytes <= max_bytes
+        })
+        .count();
+    let cut = keep < v.len();
+    v.truncate(keep);
     (v, cut)
+}
+
+/// A private temp directory, removed when dropped.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new() -> std::io::Result<Self> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        // The temp dir may be shared between containers that all run as the
+        // same pid, so the name also carries a timestamp. `create_dir` fails
+        // rather than reuse an existing directory or symlink.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "mcp-code-quality-{}-{nanos}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Rust edition for single-file rustfmt: read from the nearest Cargo.toml
@@ -1101,11 +1212,59 @@ mod tests {
 
     #[test]
     fn list_capping() {
-        let (v, cut) = cap_list((0..MAX_LIST_ITEMS + 5).collect::<Vec<_>>());
+        let (v, cut) = cap_list((0..MAX_LIST_ITEMS + 5).collect::<Vec<_>>(), 100_000);
         assert!(cut);
         assert_eq!(v.len(), MAX_LIST_ITEMS);
-        let (v, cut) = cap_list(vec![1, 2]);
+        let (v, cut) = cap_list(vec![1, 2], 100_000);
         assert!(!cut);
         assert_eq!(v.len(), 2);
+        // 10 bytes each as JSON; the first is kept even if it alone is too big.
+        let (v, cut) = cap_list(vec!["12345678"; 5], 25);
+        assert!(cut);
+        assert_eq!(v.len(), 2);
+        let (v, cut) = cap_list(vec!["12345678"; 2], 1);
+        assert!(cut);
+        assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    fn scratch_dirs_are_unique_and_removed() {
+        let (a, b) = (ScratchDir::new().unwrap(), ScratchDir::new().unwrap());
+        assert_ne!(a.0, b.0);
+        let path = a.0.clone();
+        fs::write(path.join("coverage"), "x").unwrap();
+        drop(a);
+        assert!(!path.exists());
+    }
+
+    /// Partial output of a crashed tool must not be parsed as a report.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tool_killed_by_signal_is_a_tool_error() {
+        let f = fixture("signal", false);
+        let spec = CommandSpec::new("sh")
+            .arg("-c")
+            .arg("echo a.py:1:1: F401 x; kill -9 $$");
+        let r = f.engine.exec("lint", "p", &spec).await.unwrap_err();
+        assert_eq!(r.error_type.as_deref(), Some(error_type::TOOL_ERROR));
+        assert!(r.error.unwrap().contains("signal"));
+        assert!(r.output.unwrap().contains("F401"));
+    }
+
+    /// Reports larger than the response limit must reach the parsers whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_is_larger_than_the_response_limit() {
+        let f = fixture("capture", false);
+        let spec = CommandSpec::new("sh")
+            .arg("-c")
+            .arg("head -c 300000 /dev/zero | tr '\\0' a");
+        let out = f.engine.exec("lint", "p", &spec).await.unwrap();
+        assert!(!out.truncated);
+        assert_eq!(out.stdout.len(), 300_000);
+        let mut r = CheckResult::success();
+        f.engine.set_output(&mut r, &out);
+        assert!(r.output.unwrap().len() < DEFAULT_MAX_OUTPUT_BYTES + 200);
+        assert_eq!(r.truncated, Some(true));
     }
 }

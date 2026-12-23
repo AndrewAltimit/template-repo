@@ -67,14 +67,22 @@ pub fn fmt_time(seconds: f64) -> String {
     format!("{:.3}", seconds.max(0.0))
 }
 
+/// Format a time value for filtergraphs and concat lists, where millisecond
+/// rounding would accumulate or miss a frame boundary.
+pub fn fmt_time_us(seconds: f64) -> String {
+    format!("{:.6}", seconds.max(0.0))
+}
+
 /// Basic information about a media file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MediaInfo {
     /// Container duration in seconds (0 if unknown).
     pub duration: f64,
-    /// Video width in pixels (0 if no video stream).
+    /// Displayed video width in pixels, after rotation metadata (0 if no
+    /// video stream).
     pub width: u32,
-    /// Video height in pixels (0 if no video stream).
+    /// Displayed video height in pixels, after rotation metadata (0 if no
+    /// video stream).
     pub height: u32,
     /// Average video frame rate.
     pub fps: f64,
@@ -130,6 +138,12 @@ pub fn parse_probe_json(json: &[u8], file_size: u64) -> Result<MediaInfo> {
         r_frame_rate: Option<String>,
         duration: Option<String>,
         disposition: Option<serde_json::Value>,
+        #[serde(default)]
+        side_data_list: Vec<SideData>,
+    }
+    #[derive(Deserialize)]
+    struct SideData {
+        rotation: Option<f64>,
     }
 
     let probe: Probe = serde_json::from_slice(json).context("Failed to parse ffprobe output")?;
@@ -159,6 +173,19 @@ pub fn parse_probe_json(json: &[u8], file_size: u64) -> Result<MediaInfo> {
         .filter(|f| f.is_finite() && *f > 0.0)
         .unwrap_or(0.0);
 
+    // Phones store portrait video as rotated landscape. ffmpeg applies the
+    // rotation when decoding, so report the size every filter will see.
+    let quarter_turned = video
+        .and_then(|v| v.side_data_list.iter().find_map(|s| s.rotation))
+        .is_some_and(|r| (r / 90.0).round().rem_euclid(2.0) == 1.0);
+    let (mut width, mut height) = (
+        video.and_then(|v| v.width).unwrap_or(0),
+        video.and_then(|v| v.height).unwrap_or(0),
+    );
+    if quarter_turned {
+        std::mem::swap(&mut width, &mut height);
+    }
+
     let format = probe.format.as_ref();
     let duration = format
         .and_then(|f| f.duration.as_deref())
@@ -175,8 +202,8 @@ pub fn parse_probe_json(json: &[u8], file_size: u64) -> Result<MediaInfo> {
 
     Ok(MediaInfo {
         duration,
-        width: video.and_then(|v| v.width).unwrap_or(0),
-        height: video.and_then(|v| v.height).unwrap_or(0),
+        width,
+        height,
         fps,
         video_codec: video.and_then(|v| v.codec_name.clone()),
         audio_codec: audio.and_then(|a| a.codec_name.clone()),
@@ -203,7 +230,8 @@ pub async fn probe(path: &Path) -> Result<MediaInfo> {
                 "error",
                 "-show_entries",
                 "format=duration,bit_rate,format_name:stream=codec_type,codec_name,width,height,\
-                 avg_frame_rate,r_frame_rate,duration:stream_disposition=attached_pic",
+                 avg_frame_rate,r_frame_rate,duration:stream_disposition=attached_pic:\
+                 stream_side_data=rotation",
                 "-of",
                 "json",
             ])
@@ -218,6 +246,23 @@ pub async fn probe(path: &Path) -> Result<MediaInfo> {
         )
     })?;
     parse_probe_json(&output.stdout, file_size)
+}
+
+/// Number of packets (frames) in the first video stream of `path`.
+pub async fn count_video_packets(path: &Path) -> Result<u64> {
+    let output = run_checked(
+        Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-count_packets"])
+            .args(["-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"])
+            .arg(media_arg(path)),
+        "ffprobe packet count",
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .trim_end_matches(',')
+        .parse()
+        .unwrap_or(0))
 }
 
 /// Supported output container formats.
@@ -519,6 +564,18 @@ mod tests {
         assert_eq!(info.fps, 30.0);
         assert_eq!(info.duration, 12.5);
         assert_eq!(info.file_size, 1234);
+    }
+
+    #[test]
+    fn probe_json_reports_displayed_size_of_rotated_video() {
+        for (rotation, expected) in [(-90, (240, 320)), (270, (240, 320)), (180, (320, 240))] {
+            let json = format!(
+                r#"{{"streams":[{{"codec_type":"video","width":320,"height":240,
+                     "side_data_list":[{{}},{{"rotation":{rotation}}}]}}],"format":{{}}}}"#
+            );
+            let info = parse_probe_json(json.as_bytes(), 0).unwrap();
+            assert_eq!((info.width, info.height), expected, "rotation {rotation}");
+        }
     }
 
     #[test]

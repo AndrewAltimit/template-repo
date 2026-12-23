@@ -105,12 +105,12 @@ sprite_tool! {
             };
             let path = PathBuf::from(&a.image_path);
             let alpha = a.alpha_threshold.unwrap_or(128);
-            let max_colors = a.max_colors.unwrap_or(64).clamp(1, 256) as usize;
+            let max_colors = args::in_range("max_colors", a.max_colors.unwrap_or(64), 1..=256)? as usize;
             let bg = a.background_color.map(|c| [c.0[0], c.0[1], c.0[2]]);
             let bg_tol = a.bg_tolerance.unwrap_or(30);
             let trim = a.trim_fringe.unwrap_or(true);
             let trim_luma = a.trim_luma_threshold.unwrap_or(200);
-            let trim_passes = a.trim_passes.unwrap_or(3).clamp(1, 5);
+            let trim_passes = args::in_range("trim_passes", a.trim_passes.unwrap_or(3), 1..=5)?;
             let (max_w, max_h) = (a.max_width, a.max_height);
             if max_w == Some(0) || max_h == Some(0) {
                 return Err(invalid("max_width/max_height must be >= 1".into()));

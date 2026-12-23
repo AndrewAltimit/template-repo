@@ -258,7 +258,7 @@ For enterprise environments requiring custom certificates, customize [`automatio
 5. **OpenCode** - Code generation via OpenRouter
 6. **Crush** - Code generation via OpenRouter
 7. **Meme Generator** - Create memes with templates
-8. **ElevenLabs Speech** - Advanced TTS with v3 model, 50+ audio tags, 74 languages ([Documentation](tools/mcp/mcp_elevenlabs_speech/docs/README.md))
+8. **ElevenLabs Speech** - Advanced TTS with v3 model, 50+ audio tags, 74 languages ([Documentation](tools/mcp/mcp_elevenlabs_speech/README.md))
 9. **Video Editor** - AI-powered video editing with transcription and scene detection ([Documentation](tools/mcp/mcp_video_editor/README.md))
 10. **Virtual Character** - AI agent embodiment in VRChat over OSC ([Documentation](tools/mcp/mcp_virtual_character/README.md))
 11. **GitHub Board** - GitHub Projects v2 board management, work claiming, agent coordination ([Documentation](tools/mcp/mcp_github_board/docs/README.md))

@@ -25,6 +25,10 @@
 //! Because the variable is a *visited list* rather than an "abort" flag, a
 //! wrapper invoked from inside the real binary (e.g. a git hook that runs
 //! `git status`) still resolves the real binary normally.
+//!
+//! The hardened binary ends the chain, so it gets no list. With one, a hook
+//! would find every wrapper copy already visited: the shell that runs the hook
+//! drops the setgid group, so each copy has to go through `/usr/bin` again.
 
 use crate::error::{CommonError, Result};
 use std::ffi::{OsStr, OsString};
@@ -49,7 +53,8 @@ pub struct RealBinary {
     name: String,
     path: PathBuf,
     guard_var: String,
-    chain: OsString,
+    /// `None` for the hardened binary, where the chain ends.
+    chain: Option<OsString>,
 }
 
 impl RealBinary {
@@ -63,13 +68,17 @@ impl RealBinary {
         &self.path
     }
 
-    /// A [`Command`] for the real binary with the wrapper chain variable set.
+    /// A [`Command`] for the real binary with the wrapper chain variable set
+    /// (or removed, for the hardened binary).
     ///
     /// The variable is set on the child only; the wrapper's own environment
     /// is never mutated (so no `unsafe` `std::env::set_var` is needed).
     pub fn command(&self) -> Command {
         let mut cmd = Command::new(&self.path);
-        cmd.env(&self.guard_var, &self.chain);
+        match &self.chain {
+            Some(chain) => cmd.env(&self.guard_var, chain),
+            None => cmd.env_remove(&self.guard_var),
+        };
         cmd
     }
 }
@@ -94,24 +103,41 @@ pub fn find_real_binary(binary_name: &str) -> Result<RealBinary> {
         .ok()
         .and_then(|p| p.canonicalize().ok());
     let visited = build_chain(std::env::var_os(&guard_var).as_deref(), self_exe.as_deref());
-    let chain = join_chain(&visited);
+    let chain = std::env::join_paths(&visited);
 
-    let make = |path: PathBuf| RealBinary {
+    let make = |path: PathBuf, chain: Option<OsString>| RealBinary {
         name: binary_name.to_string(),
         path,
         guard_var: guard_var.clone(),
-        chain: chain.clone(),
+        chain,
     };
 
     let hardened = hardened_path(binary_name);
     if is_executable_file(&hardened)
         && let Ok(canonical) = hardened.canonicalize()
     {
-        return Ok(make(canonical));
+        return Ok(make(canonical, None));
     }
 
+    // Without a chain entry for this wrapper, two copies (or this one alone)
+    // could exec each other forever: refuse instead.
+    let chain = match (&self_exe, chain) {
+        (Some(_), Ok(chain)) => chain,
+        (me, _) => {
+            let me = me
+                .as_deref()
+                .map_or_else(|| "unknown".to_string(), |p| p.display().to_string());
+            return Err(CommonError::BinaryNotFound {
+                binary_name: binary_name.to_string(),
+                searched_paths: format!(
+                    "none; this wrapper's own path ({me}) cannot be recorded, \
+                     so an exec loop could not be prevented"
+                ),
+            });
+        },
+    };
     let path_var = std::env::var_os("PATH").unwrap_or_default();
-    find_in_path(binary_name, &path_var, &visited).map(make)
+    find_in_path(binary_name, &path_var, &visited).map(|path| make(path, Some(chain)))
 }
 
 /// Previously visited wrappers (from the inherited chain variable) plus us.
@@ -129,17 +155,6 @@ fn build_chain(inherited: Option<&OsStr>, self_exe: Option<&Path>) -> Vec<PathBu
         visited.push(me.to_path_buf());
     }
     visited
-}
-
-/// Join the chain into a PATH-style list, dropping entries that cannot be
-/// represented (a path containing the separator). Dropping is safe: the only
-/// effect is that a later wrapper might re-visit that copy once, after which
-/// its own path is appended again.
-fn join_chain(visited: &[PathBuf]) -> OsString {
-    let representable = visited
-        .iter()
-        .filter(|p| std::env::join_paths(std::iter::once(p)).is_ok());
-    std::env::join_paths(representable).unwrap_or_default()
 }
 
 /// Scan `path_var` for `binary_name`, skipping anything in `visited`.
@@ -208,6 +223,27 @@ mod tests {
     fn guard_var_is_per_binary() {
         assert_eq!(recursion_guard_var("git"), "__WRAPPER_GUARD_RECURSION_GIT");
         assert_eq!(recursion_guard_var("gh"), "__WRAPPER_GUARD_RECURSION_GH");
+    }
+
+    #[test]
+    fn chain_ends_at_the_hardened_binary() {
+        let env_of = |chain: Option<OsString>| {
+            let real = RealBinary {
+                name: "git".into(),
+                path: "/x/git.real".into(),
+                guard_var: recursion_guard_var("git"),
+                chain,
+            };
+            let cmd = real.command();
+            let mut envs = cmd.get_envs();
+            let (name, value) = envs.next().expect("the variable is set or removed");
+            assert_eq!(name, "__WRAPPER_GUARD_RECURSION_GIT");
+            value.map(OsStr::to_os_string)
+        };
+        // Removed: a wrapper started by the real git (hook, git-submodule) must
+        // be free to use every copy again.
+        assert_eq!(env_of(None), None);
+        assert_eq!(env_of(Some("/a/git".into())), Some("/a/git".into()));
     }
 
     #[test]
@@ -336,7 +372,7 @@ mod tests {
                 name: "git".into(),
                 path: PathBuf::from("/usr/bin/git"),
                 guard_var: recursion_guard_var("git"),
-                chain: OsString::from("/home/u/.local/bin/git"),
+                chain: Some(OsString::from("/home/u/.local/bin/git")),
             };
             let cmd = real.command();
             let envs: Vec<_> = cmd.get_envs().collect();

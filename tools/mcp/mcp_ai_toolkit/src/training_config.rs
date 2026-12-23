@@ -7,6 +7,8 @@
 //! so they can be unit tested without a GPU.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use crate::config::{AIToolkitPaths, validate_name, validate_path};
@@ -41,13 +43,19 @@ pub struct CreateConfigArgs {
     pub quantize: Option<bool>,
     pub gradient_checkpointing: Option<bool>,
     pub cache_latents: Option<bool>,
-    pub caption_dropout_rate: Option<f32>,
+    pub caption_dropout_rate: Option<f64>,
     pub save_every: Option<u32>,
     pub sample_every: Option<u32>,
     pub disable_sampling: Option<bool>,
     pub low_vram: Option<bool>,
     pub overwrite: Option<bool>,
+    /// Arguments this tool does not have, reported back as a warning.
+    #[serde(flatten)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
 }
+
+/// Adapter upstream documents as required for training on FLUX.1-schnell.
+const SCHNELL_ADAPTER: &str = "ostris/FLUX.1-schnell-training-adapter";
 
 /// Model architecture flags derived from arguments / model name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +134,27 @@ pub fn build_config(
 ) -> Result<BuiltConfig, String> {
     validate_name(&args.name, "config").map_err(|e| format!("Invalid config name: {e}"))?;
     let mut warnings = Vec::new();
+    if !args.unknown.is_empty() {
+        let names: Vec<_> = args.unknown.keys().map(String::as_str).collect();
+        warnings.push(format!("ignored unknown arguments: {}", names.join(", ")));
+    }
+    // AI Toolkit replaces ${VAR} anywhere in a config with that environment
+    // variable (e.g. HF_TOKEN), and aborts if the variable is not set.
+    let texts = [
+        ("model_name", args.model_name.as_ref()),
+        ("dataset_path", Some(&args.dataset_path)),
+        ("trigger_word", args.trigger_word.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(field, text)| Some((field, text?)))
+    .chain(args.prompts.iter().flatten().map(|p| ("prompts", p)));
+    for (field, text) in texts {
+        if text.contains("${") {
+            return Err(format!(
+                "{field} must not contain '${{': AI Toolkit would substitute an environment variable"
+            ));
+        }
+    }
 
     let preset = match &args.preset {
         Some(id) => Some(ModelPreset::by_id(id).ok_or_else(|| {
@@ -142,7 +171,7 @@ pub fn build_config(
         .model_name
         .clone()
         .or_else(|| preset.as_ref().map(|p| p.model_path.clone()))
-        .unwrap_or_else(|| "runwayml/stable-diffusion-v1-5".to_string());
+        .unwrap_or_else(|| "stable-diffusion-v1-5/stable-diffusion-v1-5".to_string());
     if model_name.trim().is_empty() {
         return Err("model_name must not be empty".into());
     }
@@ -171,9 +200,9 @@ pub fn build_config(
 
     // Resolution
     let resolution = args.resolution.clone().unwrap_or_else(|| {
-        if arch.is_flow() {
+        if arch.is_flux {
             Resolution::Multiple(vec![512, 768, 1024])
-        } else if arch.is_xl {
+        } else if arch.is_xl || arch.is_v3 {
             Resolution::Single(1024)
         } else {
             Resolution::Single(512)
@@ -281,6 +310,7 @@ pub fn build_config(
             ]
         });
 
+    let schnell = arch.is_flux && model_name.to_ascii_lowercase().contains("schnell");
     let sample_size = res_values.iter().copied().max().unwrap_or(1024);
 
     let config = TrainingConfig {
@@ -335,6 +365,7 @@ pub fn build_config(
                     lr,
                     skip_first_sample: false,
                     disable_sampling: args.disable_sampling.unwrap_or(false),
+                    timestep_type: arch.is_v3.then(|| "linear".to_string()),
                     linear_timesteps: false,
                     dtype: if arch.is_flow() { "bf16" } else { "fp16" }.to_string(),
                     ema_config: EmaConfig {
@@ -351,6 +382,7 @@ pub fn build_config(
                     is_v3: arch.is_v3,
                     is_xl: arch.is_xl,
                     is_v_pred: false,
+                    assistant_lora_path: schnell.then(|| SCHNELL_ADAPTER.to_string()),
                     quantize,
                     low_vram: args.low_vram.unwrap_or(false),
                 },
@@ -363,8 +395,14 @@ pub fn build_config(
                     neg: String::new(),
                     seed: 42,
                     walk_seed: true,
-                    guidance_scale: if arch.is_flux { 4.0 } else { 7.5 },
-                    sample_steps: 20,
+                    guidance_scale: if schnell {
+                        1.0
+                    } else if arch.is_flow() {
+                        4.0
+                    } else {
+                        7.5
+                    },
+                    sample_steps: if schnell { 4 } else { 20 },
                 },
                 logging: Some(LoggingConfig {
                     log_every: 100,
@@ -391,6 +429,100 @@ pub fn build_config(
     })
 }
 
+/// Serialize a config as YAML with every string double-quoted.
+///
+/// AI Toolkit reads configs with PyYAML, which implements YAML 1.1 and turns
+/// plain scalars such as `yes`, `2024-01-01` or `1_000` into a bool, a date and
+/// an int. serde_norway targets YAML 1.2 and leaves those unquoted, so a config
+/// named after a date would crash the training run.
+pub fn to_yaml(config: &TrainingConfig) -> Result<String, String> {
+    let value = serde_norway::to_value(config).map_err(|e| e.to_string())?;
+    let mut out = String::from("---\n");
+    write_block(&mut out, &value, 0)?;
+    Ok(out)
+}
+
+/// Write a non-empty mapping or sequence, starting at the current column.
+fn write_block(out: &mut String, value: &serde_norway::Value, indent: usize) -> Result<(), String> {
+    use serde_norway::Value;
+    let pad = |out: &mut String, first: bool| {
+        if !first {
+            out.extend(std::iter::repeat_n(' ', indent));
+        }
+    };
+    let is_block = |v: &Value| match v {
+        Value::Mapping(m) => !m.is_empty(),
+        Value::Sequence(s) => !s.is_empty(),
+        _ => false,
+    };
+    match value {
+        Value::Mapping(map) => {
+            for (i, (key, v)) in map.iter().enumerate() {
+                pad(out, i == 0);
+                // Keys are the field names of the config structs.
+                out.push_str(key.as_str().ok_or("config keys must be strings")?);
+                out.push(':');
+                if is_block(v) {
+                    out.push('\n');
+                    out.extend(std::iter::repeat_n(' ', indent + 2));
+                    write_block(out, v, indent + 2)?;
+                } else {
+                    out.push(' ');
+                    write_scalar(out, v)?;
+                }
+            }
+        },
+        Value::Sequence(items) => {
+            for (i, v) in items.iter().enumerate() {
+                pad(out, i == 0);
+                out.push_str("- ");
+                if is_block(v) {
+                    write_block(out, v, indent + 2)?;
+                } else {
+                    write_scalar(out, v)?;
+                }
+            }
+        },
+        other => write_scalar(out, other)?,
+    }
+    Ok(())
+}
+
+fn write_scalar(out: &mut String, value: &serde_norway::Value) -> Result<(), String> {
+    use serde_norway::Value;
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => {
+            out.push('"');
+            for c in s.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    // Not allowed raw in YAML, or treated as a line break.
+                    c if c.is_control()
+                        || matches!(
+                            c,
+                            '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
+                        ) =>
+                    {
+                        let _ = write!(out, "\\u{:04x}", c as u32);
+                    },
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        },
+        Value::Mapping(_) => out.push_str("{}"),
+        Value::Sequence(_) => out.push_str("[]"),
+        Value::Tagged(_) => return Err("unexpected YAML tag in config".into()),
+    }
+    out.push('\n');
+    Ok(())
+}
+
 /// Outcome of [`validate_config_yaml`].
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Validation {
@@ -404,10 +536,30 @@ pub struct Validation {
 pub struct ConfigSummary {
     /// `config.name` (AI Toolkit's output sub-folder name).
     pub run_name: Option<String>,
-    /// `config.process[0].training_folder`, resolved against the base path.
+    /// Training folder of `config.process[0]` (see [`training_folder_of`]),
+    /// resolved against the base path.
     pub training_folder: Option<PathBuf>,
     /// `config.process[0].train.steps`.
     pub steps: Option<u32>,
+}
+
+/// The training folder AI Toolkit uses for `process`: its own, or for
+/// `job: train` the one at `config` level. Other job types do not read the latter.
+fn training_folder_of<'a>(
+    cfg: &'a serde_norway::Value,
+    process: &'a serde_norway::Value,
+) -> Option<&'a str> {
+    let own = process.get("training_folder").filter(|v| !v.is_null());
+    let folder = if own.is_none() && is_train_job(cfg) {
+        cfg.get("config")?.get("training_folder")
+    } else {
+        own
+    };
+    folder?.as_str()
+}
+
+fn is_train_job(cfg: &serde_norway::Value) -> bool {
+    cfg.get("job").and_then(|j| j.as_str()) == Some("train")
 }
 
 /// Extract [`ConfigSummary`] from parsed YAML.
@@ -423,8 +575,7 @@ pub fn summarize_config(paths: &AIToolkitPaths, cfg: &serde_norway::Value) -> Co
         .and_then(|n| n.as_str())
         .map(String::from);
     let training_folder = process
-        .and_then(|p| p.get("training_folder"))
-        .and_then(|t| t.as_str())
+        .and_then(|p| training_folder_of(cfg, p))
         .map(|t| resolve_against(&paths.base_path, t));
     let steps = process
         .and_then(|p| p.get("train"))
@@ -476,6 +627,12 @@ pub fn validate_config_yaml(paths: &AIToolkitPaths, cfg: &serde_norway::Value) -
         },
     }
 
+    // TrainJob insists on this key even if every process has its own.
+    let train_job_without_folder = is_train_job(cfg) && config.get("training_folder").is_none();
+    if train_job_without_folder {
+        errors.push("Missing required key for 'job: train': 'config.training_folder'".to_string());
+    }
+
     let processes = match config.get("process") {
         None => {
             errors.push("Missing required key: 'config.process'".to_string());
@@ -497,10 +654,9 @@ pub fn validate_config_yaml(paths: &AIToolkitPaths, cfg: &serde_norway::Value) -
     for (pi, process) in processes.iter().enumerate() {
         let at = |msg: &str| format!("process[{pi}]: {msg}");
 
-        if process.get("training_folder").is_none() {
-            warnings.push(at(
-                "missing 'training_folder' (AI Toolkit default will be used)",
-            ));
+        // AI Toolkit has no default and joins the run name onto it.
+        if !train_job_without_folder && training_folder_of(cfg, process).is_none() {
+            errors.push(at("missing 'training_folder'"));
         }
 
         // Datasets
@@ -509,11 +665,19 @@ pub fn validate_config_yaml(paths: &AIToolkitPaths, cfg: &serde_norway::Value) -
             Some(ds) if ds.is_empty() => errors.push(at("'datasets' array is empty")),
             Some(ds) => {
                 for (i, d) in ds.iter().enumerate() {
-                    let Some(folder) = d.get("folder_path").and_then(|v| v.as_str()) else {
+                    // AI Toolkit prefers `dataset_path`, which may also be a
+                    // JSON file mapping image paths to captions.
+                    let Some(folder) = ["dataset_path", "folder_path"]
+                        .iter()
+                        .find_map(|k| d.get(k)?.as_str())
+                    else {
                         errors.push(at(&format!("dataset {i} missing 'folder_path'")));
                         continue;
                     };
                     let folder_path = resolve_against(&paths.base_path, folder);
+                    if folder_path.is_file() {
+                        continue;
+                    }
                     if !folder_path.is_dir() {
                         errors.push(at(&format!("dataset {i} folder does not exist: {folder}")));
                         continue;
@@ -553,7 +717,8 @@ pub fn validate_config_yaml(paths: &AIToolkitPaths, cfg: &serde_norway::Value) -
                 if set > 1 {
                     errors.push(at("more than one of is_flux/is_xl/is_v2/is_v3 is true"));
                 }
-                is_flow = flag("is_flux") || flag("is_v3");
+                let arch = model.get("arch").and_then(|v| v.as_str());
+                is_flow = flag("is_flux") || flag("is_v3") || matches!(arch, Some("flux" | "sd3"));
             },
         }
 
@@ -661,9 +826,92 @@ mod tests {
         assert_eq!(p.train.dtype, "bf16");
         assert_eq!(p.sample.width, 1024);
         assert!(p.sample.prompts[0].starts_with("ohwx, "));
-        let yaml = serde_norway::to_string(&built.config).unwrap();
-        assert!(yaml.contains("job: extension"));
-        assert!(yaml.contains("type: sd_trainer"));
+        assert_eq!(p.model.assistant_lora_path, None);
+        let yaml = to_yaml(&built.config).unwrap();
+        assert!(yaml.contains("job: \"extension\""));
+        assert!(yaml.contains("- type: \"sd_trainer\""));
+    }
+
+    #[test]
+    fn schnell_and_sd35_follow_the_upstream_recipes() {
+        let paths = AIToolkitPaths::from_base("/ai");
+        let mut a = args("x", "ds");
+        a.preset = Some("flux-schnell".into());
+        let built = build_config(&paths, &a).unwrap();
+        let p = &built.config.config.process[0];
+        assert_eq!(
+            p.model.assistant_lora_path.as_deref(),
+            Some(SCHNELL_ADAPTER)
+        );
+        assert_eq!((p.sample.guidance_scale, p.sample.sample_steps), (1.0, 4));
+
+        a.preset = Some("sd35-large".into());
+        let built = build_config(&paths, &a).unwrap();
+        let p = &built.config.config.process[0];
+        assert!(matches!(p.datasets[0].resolution, Resolution::Single(1024)));
+        assert_eq!(p.train.timestep_type.as_deref(), Some("linear"));
+        assert_eq!(p.sample.guidance_scale, 4.0);
+    }
+
+    #[test]
+    fn preset_recommendations_are_what_a_config_gets() {
+        let paths = AIToolkitPaths::from_base("/ai");
+        for preset in ModelPreset::all_presets() {
+            let mut a = args("x", "ds");
+            a.preset = Some(preset.id.clone());
+            let built = build_config(&paths, &a).unwrap();
+            let p = &built.config.config.process[0];
+            let resolution = match &p.datasets[0].resolution {
+                Resolution::Single(r) => vec![*r],
+                Resolution::Multiple(v) => v.clone(),
+            };
+            assert_eq!(resolution, preset.recommended_resolution, "{}", preset.id);
+            assert_eq!(p.train.noise_scheduler, preset.recommended_scheduler);
+            assert_eq!(p.train.optimizer, preset.recommended_optimizer);
+            assert_eq!(p.model.quantize, preset.requires_quantize);
+        }
+    }
+
+    #[test]
+    fn yaml_quotes_strings_pyyaml_would_retype() {
+        let paths = AIToolkitPaths::from_base("/ai");
+        let mut a = args("2024-01-01", "ds");
+        a.trigger_word = Some("yes".into());
+        a.prompts = Some(vec!["a \"b\" \\ # c\n\u{85}: \u{2028}\u{e9}".into()]);
+        a.lr = Some(1e-5);
+        let built = build_config(&paths, &a).unwrap();
+        let yaml = to_yaml(&built.config).unwrap();
+        assert!(yaml.contains("name: \"2024-01-01\"\n"), "{yaml}");
+        assert!(yaml.contains("trigger_word: \"yes\"\n"), "{yaml}");
+        assert!(yaml.contains("caption_dropout_rate: 0.05\n"), "{yaml}");
+        // Same document as the regular serializer produces.
+        let parsed: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
+        assert_eq!(parsed, serde_norway::to_value(&built.config).unwrap());
+    }
+
+    #[test]
+    fn unknown_arguments_are_reported() {
+        let a: CreateConfigArgs = serde_json::from_value(serde_json::json!({
+            "name": "x", "dataset_path": "ds", "steps": 5, "learning_rate": 0.1
+        }))
+        .unwrap();
+        let built = build_config(&AIToolkitPaths::from_base("/ai"), &a).unwrap();
+        assert_eq!(built.config.config.process[0].train.steps, 5);
+        assert!(
+            built.warnings.iter().any(|w| w.contains("learning_rate")),
+            "{:?}",
+            built.warnings
+        );
+    }
+
+    #[test]
+    fn environment_placeholders_are_rejected() {
+        let paths = AIToolkitPaths::from_base("/ai");
+        let mut a = args("x", "ds");
+        a.prompts = Some(vec!["ok".into(), "a ${HF_TOKEN}".into()]);
+        assert!(build_config(&paths, &a).unwrap_err().contains("prompts"));
+        a.prompts = Some(vec!["costs $5 {really}".into()]);
+        assert!(build_config(&paths, &a).is_ok());
     }
 
     #[test]
@@ -729,10 +977,66 @@ mod tests {
         assert!(v.valid, "{:?}", v.errors);
         assert!(v.warnings.iter().any(|w| w.contains("no caption")));
 
+        // The newer spelling of the same settings, as upstream accepts it.
+        std::fs::write(tmp.path().join("captions.json"), b"{}").unwrap();
+        let newer: serde_norway::Value = serde_norway::from_str(
+            "job: extension\nconfig:\n  name: x\n  process:\n  - training_folder: out\n    datasets: [{dataset_path: datasets/cats}, {dataset_path: captions.json}]\n    model: {name_or_path: m, arch: flux}\n    train: {steps: 1, noise_scheduler: ddpm}\n",
+        )
+        .unwrap();
+        let v = validate_config_yaml(&paths, &newer);
+        assert!(v.valid, "{:?}", v.errors);
+        assert!(v.warnings.iter().any(|w| w.contains("flowmatch")));
+
         let summary = summarize_config(&paths, &yaml);
         assert_eq!(summary.run_name.as_deref(), Some("lora"));
         assert_eq!(summary.steps, Some(2000));
         assert_eq!(summary.training_folder, Some(paths.outputs_path.clone()));
+    }
+
+    /// `job: train` requires `config.training_folder` and its processes fall
+    /// back to it; the other job types ignore that key.
+    #[test]
+    fn training_folder_falls_back_to_the_train_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AIToolkitPaths::from_base(tmp.path());
+        std::fs::write(tmp.path().join("captions.json"), b"{}").unwrap();
+        for (job, config_folder, process_folder, expected, valid) in [
+            ("train", "training_folder: shared", "", Some("shared"), true),
+            (
+                "train",
+                "training_folder: shared",
+                "training_folder: null",
+                Some("shared"),
+                true,
+            ),
+            (
+                "train",
+                "training_folder: shared",
+                "training_folder: own",
+                Some("own"),
+                true,
+            ),
+            ("train", "", "training_folder: own", Some("own"), false),
+            ("train", "", "", None, false),
+            ("extension", "training_folder: shared", "", None, false),
+            ("extension", "", "training_folder: own", Some("own"), true),
+        ] {
+            let yaml = format!(
+                "job: {job}\nconfig:\n  name: x\n  {config_folder}\n  process:\n  - type: slider\n    {process_folder}\n    datasets: [{{dataset_path: captions.json}}]\n    model: {{name_or_path: m}}\n    train: {{steps: 1}}\n"
+            );
+            let cfg: serde_norway::Value = serde_norway::from_str(&yaml).unwrap();
+            let v = validate_config_yaml(&paths, &cfg);
+            assert_eq!(v.valid, valid, "{yaml}{:?}", v.errors);
+            if !valid {
+                assert_eq!(v.errors.len(), 1, "{:?}", v.errors);
+                assert!(v.errors[0].contains("training_folder"), "{:?}", v.errors);
+            }
+            assert_eq!(
+                summarize_config(&paths, &cfg).training_folder,
+                expected.map(|f| paths.base_path.join(f)),
+                "{yaml}"
+            );
+        }
     }
 
     #[test]
@@ -748,6 +1052,7 @@ mod tests {
 
         let y = "job: extension\nconfig:\n  name: x\n  process:\n    - model: {name_or_path: m, is_flux: true, is_xl: true}\n      datasets: []\n      train: {steps: 0}\n";
         let v = validate_config_yaml(&paths, &serde_norway::from_str(y).unwrap());
+        assert!(v.errors.iter().any(|e| e.contains("training_folder")));
         assert!(v.errors.iter().any(|e| e.contains("more than one")));
         assert!(v.errors.iter().any(|e| e.contains("steps")));
         assert!(v.errors.iter().any(|e| e.contains("datasets")));

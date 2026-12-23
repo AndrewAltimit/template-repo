@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::server::{
-    BlenderTool, Ctx, ToolError, ToolOutput, check_name, check_range, enum_prop, project_prop,
-    vec3_prop,
+    BlenderTool, Ctx, ToolError, ToolOutput, check_domain_resolution, check_frame_range,
+    check_name, check_range, enum_prop, project_prop, vec3_prop, with_notes,
 };
 use crate::types::{
     CollisionShape, GeometryNodeSetup, Interpolation, ModifierType, ParticleType, PhysicsType,
@@ -92,7 +92,7 @@ camera. Rotation is Euler XYZ in radians. Depth of field: dof_enabled, focus_dis
                 "dof_enabled": { "type": "boolean", "default": false },
                 "focus_distance": { "type": "number", "minimum": 0, "default": 10 },
                 "aperture": { "type": "number", "minimum": 0.1, "maximum": 128, "default": 2.8, "description": "f-stop" },
-                "focus_object": { "type": "string", "description": "Object to keep in focus (overrides focus_distance)" },
+                "focus_object": { "type": "string", "description": "Object to keep in focus (overrides focus_distance; omit to clear an earlier one)" },
                 "set_active": { "type": "boolean", "default": true, "description": "Make this the scene camera" }
             },
             "required": ["project"]
@@ -338,7 +338,8 @@ impl BlenderTool for SetupPhysics {
     const NAME: &'static str = "setup_physics";
     const DESCRIPTION: &'static str = "Add physics to a mesh object.\n\nTypes: rigid_body (settings: mass, friction, \
 bounce, collision_shape, rigid_body_type ACTIVE/PASSIVE), soft_body (mass, friction), cloth (quality, mass, \
-air_damping), fluid (liquid inflow; creates a 'FluidDomain' unless settings.domain names an existing one). Run \
+air_damping), fluid (liquid inflow; creates a 'FluidDomain' unless settings.domain names an existing one; resolution \
+8-1024, velocity). Run \
 bake_simulation afterwards to cache the simulation.";
 
     fn schema() -> Value {
@@ -377,6 +378,7 @@ bake_simulation afterwards to cache the simulation.";
         if let Some(bounce) = args.settings.bounce {
             check_range("settings.bounce", bounce, 0.0, 1.0)?;
         }
+        check_domain_resolution(&args.settings.extra, "resolution")?;
         let script_args = json!({
             "operation": "setup_physics",
             "project": project.path.to_string_lossy(),
@@ -387,13 +389,14 @@ bake_simulation afterwards to cache the simulation.";
         let result = ctx
             .operation("physics_sim.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "object": object_name,
             "physics_type": args.physics_type,
             "domain": result.get("domain"),
             "message": format!("Physics '{}' applied to '{object_name}'", args.physics_type),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }
 
@@ -422,7 +425,8 @@ impl BlenderTool for BakeSimulation {
     type Args = BakeSimulationArgs;
     const NAME: &'static str = "bake_simulation";
     const DESCRIPTION: &'static str = "Bake every simulation cache in the project (rigid body, soft body, cloth, \
-particles and fluid domains) for the frame range, then save the project. Runs as an async job; the project is locked \
+particles, dynamic hair and fluid domains) for the frame range, then save the project. The result has a 'warning' if \
+some could not be baked. Runs as an async job; the project is locked \
 against other edits while baking. Use get_job_status (wait_seconds) to follow it.";
 
     fn schema() -> Value {
@@ -439,18 +443,7 @@ against other edits while baking. Use get_job_status (wait_seconds) to follow it
 
     async fn run(ctx: &Ctx, args: Self::Args) -> ToolOutput {
         let project = ctx.project(&args.project)?;
-        if args.end_frame < args.start_frame {
-            return Err(ToolError::invalid(format!(
-                "end_frame ({}) must be >= start_frame ({})",
-                args.end_frame, args.start_frame
-            )));
-        }
-        check_range(
-            "frame count",
-            args.end_frame - args.start_frame + 1,
-            1,
-            100_000,
-        )?;
+        check_frame_range(args.start_frame, args.end_frame)?;
         let project_path = project.path.to_string_lossy().to_string();
         let (start, end) = (args.start_frame, args.end_frame);
         let id = ctx.start_job(Self::NAME, "physics_sim.py", &project, true, |_| {
@@ -493,8 +486,8 @@ impl BlenderTool for AddModifier {
     const NAME: &'static str = "add_modifier";
     const DESCRIPTION: &'static str = "Add a modifier to a mesh object.\n\nTypes and settings: SUBSURF (levels, \
 render_levels), ARRAY (count, relative_offset [x,y,z]), MIRROR (use_axis [bool,bool,bool], use_bisect), SOLIDIFY \
-(thickness, offset), BEVEL (width, segments, limit_method, angle_limit), DECIMATE (decimate_type, ratio), REMESH \
-(mode, voxel_size), SMOOTH (factor, iterations), WAVE (height, width_wave, speed, offset), DISPLACE (strength, \
+(thickness, offset), BEVEL (width, segments, limit_method, angle_limit), DECIMATE (decimate_type COLLAPSE with \
+ratio, UNSUBDIV with iterations, DISSOLVE with angle_limit), REMESH (mode VOXEL with voxel_size, others with octree_depth), SMOOTH (factor, iterations), WAVE (height, width_wave, speed, offset), DISPLACE (strength, \
 mid_level). Returns the modifier name.";
 
     fn schema() -> Value {
@@ -523,13 +516,14 @@ mid_level). Returns the modifier name.";
         let result = ctx
             .operation("modifiers.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "object": object_name,
             "modifier_type": args.modifier_type,
             "modifier": result.get("modifier"),
             "message": format!("Modifier '{}' added to '{object_name}'", args.modifier_type),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }
 
@@ -566,7 +560,8 @@ impl BlenderTool for AddParticleSystem {
     const NAME: &'static str = "add_particle_system";
     const DESCRIPTION: &'static str = "Add a particle system to a mesh.\n\nemitter settings: frame_start, frame_end, \
 lifetime, emit_from, physics_type (NEWTONIAN/FLUID/NO), velocity, gravity, size, render_type (HALO, OBJECT with \
-render_object, ...). hair settings: length, segments, use_children, children_count.";
+render_object, ...). hair settings: length, segments, use_children, children_count, use_dynamics (with mass, \
+stiffness, damping).";
 
     fn schema() -> Value {
         json!({
@@ -650,12 +645,7 @@ impl BlenderTool for AddSmokeSimulation {
     async fn run(ctx: &Ctx, args: Self::Args) -> ToolOutput {
         let project = ctx.project(&args.project)?;
         let object_name = check_name("object_name", &args.object_name)?.to_string();
-        if let Some(res) = args.settings.get("resolution") {
-            let res = res
-                .as_u64()
-                .ok_or_else(|| ToolError::invalid("settings.resolution must be an integer"))?;
-            check_range("settings.resolution", res, 8, 1024)?;
-        }
+        check_domain_resolution(&args.settings, "resolution")?;
         let script_args = json!({
             "operation": "add_smoke_simulation",
             "project": project.path.to_string_lossy(),
@@ -666,13 +656,14 @@ impl BlenderTool for AddSmokeSimulation {
         let result = ctx
             .operation("particles.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "object": object_name,
             "smoke_type": args.smoke_type,
             "domain": result.get("domain"),
             "message": format!("Smoke simulation added to '{object_name}'"),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }
 
@@ -701,7 +692,9 @@ impl BlenderTool for CreateGeometryNodes {
 created when the object does not exist).\n\nSetups: scatter, array, grid, curve, spiral, volume, wave_deform, twist, \
 noise_displace, extrude, voronoi_scatter, mesh_to_points, crystal_scatter, crystal_cluster, custom, proximity_mask, \
 blur_attribute, map_range_displacement, edge_crease_detection, organic_mutation. parameters are setup-specific (e.g. \
-count, seed, scale, angle, amplitude, apply_crystal_material).";
+seed, scale, amplitude, apply_crystal_material); names a setup does not use come back in ignored_settings. scatter: \
+count is the approximate total, density is per square unit, instance_object names the object to scatter. \
+proximity_mask requires target_object (mesh or curve).";
 
     fn schema() -> Value {
         json!({
@@ -729,13 +722,15 @@ count, seed, scale, angle, amplitude, apply_crystal_material).";
         let result = ctx
             .operation("geometry_nodes.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "object": object_name,
+            "object_created": result.get("object_created"),
             "node_setup": args.node_setup,
             "modifier": result.get("modifier"),
             "node_group": result.get("node_group"),
             "message": format!("Geometry nodes '{}' applied to '{object_name}'", args.node_setup),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }

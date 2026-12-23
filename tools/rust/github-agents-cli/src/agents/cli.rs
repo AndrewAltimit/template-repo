@@ -3,10 +3,16 @@
 //! Each supported agent has its own CLI interface:
 //! - Claude: `claude --print --dangerously-skip-permissions [--model M]`, prompt on stdin
 //! - OpenCode (2.x): `opencode run --standalone -m openrouter/<model>`, prompt on stdin
-//! - Crush: `crush run -q <prompt>`
+//! - Crush: `crush run -q --model openrouter/<model> --small-model
+//!   openrouter/<model> <prompt>`
 //!
 //! Prompts go through stdin wherever the CLI supports it so large issue
 //! bodies and diffs never hit the kernel's per-argument size limit.
+//!
+//! Claude's tools depend on the call ([`ToolAccess`]). Reviews and analysis may
+//! run commands to validate a finding; backlog refinement reads issues that
+//! nobody approved and gets file reads only. Neither has edit tools or MCP
+//! servers. OpenCode and Crush are not restricted.
 
 use async_trait::async_trait;
 use std::env;
@@ -15,17 +21,49 @@ use tokio::process::Command;
 use tokio::sync::OnceCell;
 use tracing::{debug, info};
 
-use super::base::{Agent, AgentCapability, AgentContext};
+use super::base::{Agent, AgentCapability, AgentContext, ToolAccess};
 use crate::error::Error;
 use crate::utils::process::{find_binary, is_transient_error, run_with_timeout};
 use crate::utils::text::{strip_ansi_codes, truncate_str};
 
-/// Default OpenRouter model for OpenCode/Crush (matches `.agents.yaml`).
+/// Default OpenRouter model for OpenCode and Crush (matches `.agents.yaml`).
 pub const DEFAULT_OPENROUTER_MODEL: &str = "particle-ai/particle-1";
 
 /// Crush receives its prompt as an argument; refuse prompts that would exceed
 /// the Linux per-argument limit (128 KiB) rather than failing obscurely.
 const MAX_ARG_PROMPT_BYTES: usize = 120 * 1024;
+
+/// Claude flags for calls that report rather than change code (reviews,
+/// analysis). It can run commands to check its claims, but gets no edit tools
+/// and no MCP servers (`--strict-mcp-config` without a config loads none).
+pub(crate) const CLAUDE_REVIEW_ARGS: &[&str] =
+    &["--tools", "Bash,Read,Grep,Glob", "--strict-mcp-config"];
+
+/// Claude flags for text that no approver has looked at: no commands either.
+const CLAUDE_READ_ONLY_ARGS: &[&str] = &["--tools", "Read,Grep,Glob", "--strict-mcp-config"];
+
+/// `model` with the `openrouter/` provider prefix, which may be left out.
+fn openrouter_model_ref(model: &str) -> String {
+    let model = model.trim();
+    if model.starts_with("openrouter/") {
+        model.to_string()
+    } else {
+        format!("openrouter/{model}")
+    }
+}
+
+/// Crush flags that select `model` for both of its roles. Its config is not
+/// enough: Crush silently replaces a configured model it does not know, and a
+/// choice saved by its TUI overrides the config.
+pub(crate) fn crush_model_args(model: &str) -> [String; 4] {
+    let model = openrouter_model_ref(model);
+    [
+        "--model".into(),
+        model.clone(),
+        "--small-model".into(),
+        model,
+    ]
+}
 
 /// Supported CLI agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,12 +179,8 @@ impl CliAgent {
             .as_deref()
     }
 
-    /// OpenRouter model for OpenCode/Crush (`OPENCODE_MODEL` / `CRUSH_MODEL`).
-    fn openrouter_model(&self) -> String {
-        let var = match self.kind {
-            CliKind::Crush => "CRUSH_MODEL",
-            _ => "OPENCODE_MODEL",
-        };
+    /// Model from `var` (`OPENCODE_MODEL` or `CRUSH_MODEL`), else the default.
+    fn openrouter_model(var: &str) -> String {
         env::var(var)
             .ok()
             .filter(|m| !m.trim().is_empty())
@@ -154,11 +188,25 @@ impl CliAgent {
     }
 
     /// Build the command and stdin payload for this agent.
-    fn build_command(&self, exe: &str, prompt: &str) -> Result<(Command, Option<String>), Error> {
+    fn build_command(
+        &self,
+        exe: &str,
+        prompt: &str,
+        tools: ToolAccess,
+    ) -> Result<(Command, Option<String>), Error> {
         let mut cmd = Command::new(exe);
         let stdin = match self.kind {
             CliKind::Claude => {
                 cmd.args(["--print", "--dangerously-skip-permissions"]);
+                match tools {
+                    ToolAccess::Full => {},
+                    ToolAccess::Validate => {
+                        cmd.args(CLAUDE_REVIEW_ARGS);
+                    },
+                    ToolAccess::ReadOnly => {
+                        cmd.args(CLAUDE_READ_ONLY_ARGS);
+                    },
+                }
                 if let Ok(model) = env::var("CLAUDE_MODEL")
                     && !model.trim().is_empty()
                 {
@@ -167,12 +215,7 @@ impl CliAgent {
                 Some(prompt.to_string())
             },
             CliKind::OpenCode => {
-                let model = self.openrouter_model();
-                let model = if model.starts_with("openrouter/") {
-                    model
-                } else {
-                    format!("openrouter/{model}")
-                };
+                let model = openrouter_model_ref(&Self::openrouter_model("OPENCODE_MODEL"));
                 // `--standalone` runs a private server for this invocation
                 // instead of the shared background service, so each run sees
                 // this process's environment (API key, model) and nothing
@@ -194,7 +237,9 @@ impl CliAgent {
                         ),
                     });
                 }
-                cmd.args(["run", "-q", prompt]);
+                cmd.args(["run", "-q"])
+                    .args(crush_model_args(&Self::openrouter_model("CRUSH_MODEL")))
+                    .arg(prompt);
                 None
             },
         };
@@ -270,11 +315,6 @@ impl Agent for CliAgent {
             })?
             .to_string();
 
-        let prompt = match context.extra.get("code").and_then(|v| v.as_str()) {
-            Some(code) => format!("Code Context:\n```\n{code}\n```\n\nTask: {prompt}"),
-            None => prompt.to_string(),
-        };
-
         info!(
             "Agent {} generating (mode: {}, prompt: {} bytes)",
             name,
@@ -282,7 +322,7 @@ impl Agent for CliAgent {
             prompt.len()
         );
 
-        let (cmd, stdin) = self.build_command(&exe, &prompt)?;
+        let (cmd, stdin) = self.build_command(&exe, prompt, context.tools)?;
         let output = run_with_timeout(name, cmd, stdin.as_deref(), self.timeout).await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -348,21 +388,72 @@ mod tests {
     fn crush_rejects_oversized_prompt() {
         let agent = CliAgent::crush(1);
         let big = "x".repeat(MAX_ARG_PROMPT_BYTES + 1);
-        assert!(agent.build_command("crush", &big).is_err());
-        assert!(agent.build_command("crush", "small").is_ok());
+        assert!(
+            agent
+                .build_command("crush", &big, ToolAccess::Full)
+                .is_err()
+        );
+        assert!(
+            agent
+                .build_command("crush", "small", ToolAccess::Full)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn crush_model_is_pinned_for_both_roles() {
+        for model in ["x/y", "openrouter/x/y", " x/y\n"] {
+            assert_eq!(
+                crush_model_args(model),
+                [
+                    "--model",
+                    "openrouter/x/y",
+                    "--small-model",
+                    "openrouter/x/y"
+                ]
+            );
+        }
     }
 
     #[test]
     fn claude_prompt_goes_to_stdin() {
         let agent = CliAgent::claude(1);
-        let (_cmd, stdin) = agent.build_command("claude", "hello").unwrap();
+        let (_cmd, stdin) = agent
+            .build_command("claude", "hello", ToolAccess::Full)
+            .unwrap();
         assert_eq!(stdin.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn claude_tools_follow_the_access_level() {
+        let args = |tools| {
+            let (cmd, _) = CliAgent::claude(1)
+                .build_command("claude", "x", tools)
+                .unwrap();
+            cmd.as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        for (access, tools) in [
+            (ToolAccess::Validate, "Bash,Read,Grep,Glob"),
+            (ToolAccess::ReadOnly, "Read,Grep,Glob"),
+        ] {
+            assert!(
+                args(access)
+                    .windows(3)
+                    .any(|w| w == ["--tools", tools, "--strict-mcp-config"])
+            );
+        }
+        assert!(!args(ToolAccess::Full).iter().any(|a| a == "--tools"));
     }
 
     #[test]
     fn opencode_runs_standalone_with_openrouter_model() {
         let agent = CliAgent::opencode(1);
-        let (cmd, stdin) = agent.build_command("opencode", "hello").unwrap();
+        let (cmd, stdin) = agent
+            .build_command("opencode", "hello", ToolAccess::Full)
+            .unwrap();
         let args: Vec<String> = cmd
             .as_std()
             .get_args()

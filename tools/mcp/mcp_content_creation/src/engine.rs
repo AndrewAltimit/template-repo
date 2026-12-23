@@ -6,7 +6,9 @@
 //! - `-no-shell-escape` plus `shell_escape=f` disable `\write18`;
 //! - `openin_any=p` / `openout_any=p` (kpathsea "paranoid" mode) forbid
 //!   reading or writing absolute paths, parent directories, and dotfiles, so
-//!   `\input{/etc/passwd}` or `\openout` to arbitrary locations fail;
+//!   `\input{/etc/passwd}` or `\openout` to arbitrary locations fail. This is
+//!   not airtight: pdfTeX does not apply the check to `\pdfobj ... file {...}`,
+//!   which can embed any file the server can read into the output PDF;
 //! - `dvips -R2` disables backtick commands in `\special`;
 //! - every subprocess has a deadline and is killed when it expires.
 //!
@@ -20,6 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 use tracing::{debug, info, warn};
@@ -27,7 +30,7 @@ use tracing::{debug, info, warn};
 use crate::latex;
 use crate::manim;
 use crate::paths::{PathPolicy, sanitize_stem, unique_stem};
-use crate::process::{self, CmdError, truncate_chars};
+use crate::process::{self, CmdError, last_chars, truncate_chars};
 use crate::types::{
     CompileLatexArgs, CompileResult, LatexFormat, LatexTemplate, ManimArgs, ManimFormat,
     ManimQuality, ManimResult, PreviewPdfArgs, PreviewResult, RenderTikzArgs, ResponseMode,
@@ -52,6 +55,8 @@ const MAX_LATEX_PASSES: u32 = 4;
 const QUICK_TIMEOUT: Duration = Duration::from_secs(30);
 /// Job name used for the main `.tex` file inside the temp directory.
 const JOB_NAME: &str = "document";
+/// How much of a `.log` or `.aux` file is read back.
+const MAX_AUX_READ_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Names (or paths) of the external executables the engine invokes.
 #[derive(Debug, Clone)]
@@ -64,6 +69,8 @@ pub struct Binaries {
     pub pdftoppm: String,
     pub pdf2svg: String,
     pub manim: String,
+    /// Not run by this server: manim calls it to render `Tex` and `MathTex`.
+    pub dvisvgm: String,
 }
 
 impl Default for Binaries {
@@ -77,6 +84,7 @@ impl Default for Binaries {
             pdftoppm: "pdftoppm".into(),
             pdf2svg: "pdf2svg".into(),
             manim: "manim".into(),
+            dvisvgm: "dvisvgm".into(),
         }
     }
 }
@@ -202,13 +210,15 @@ impl ContentEngine {
                     "Provide only one of 'content' or 'input_path', not both",
                 );
             },
-            (Some(content), None) => (content.clone(), None, "document".to_string()),
+            (Some(content), None) => (content.clone().into_bytes(), None, "document".to_string()),
             (None, Some(path)) => {
                 let resolved = match self.paths.resolve_input_file(path) {
                     Ok(p) => p,
                     Err(e) => return CompileResult::failure(e),
                 };
-                match tokio::fs::read(&resolved).await {
+                // One byte over the limit is enough to reject the file without
+                // loading all of it.
+                match read_limited(&resolved, MAX_LATEX_BYTES as u64 + 1).await {
                     Ok(bytes) if bytes.len() > MAX_LATEX_BYTES => {
                         return CompileResult::failure(format!(
                             "input file is larger than {} bytes",
@@ -221,7 +231,7 @@ impl ContentEngine {
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_else(|| "document".into());
                         (
-                            String::from_utf8_lossy(&bytes).into_owned(),
+                            bytes,
                             resolved.parent().map(Path::to_path_buf),
                             sanitize_stem(&stem),
                         )
@@ -233,7 +243,11 @@ impl ContentEngine {
             },
         };
 
-        if raw.len() > MAX_LATEX_BYTES {
+        let source = raw;
+        // For inspection only: sources in legacy encodings (latin1, ...) must
+        // reach LaTeX byte for byte.
+        let raw = String::from_utf8_lossy(&source);
+        if source.len() > MAX_LATEX_BYTES {
             return CompileResult::failure(format!(
                 "content is larger than {} bytes",
                 MAX_LATEX_BYTES
@@ -249,6 +263,11 @@ impl ContentEngine {
             ));
         }
         let document = latex::wrap_with_template(&raw, template);
+        let document = if document == raw {
+            source
+        } else {
+            document.into_bytes()
+        };
 
         let preview_spec = match (&args.preview_pages, args.visual_feedback) {
             (Some(spec), _) => spec.clone(),
@@ -296,7 +315,13 @@ impl ContentEngine {
                     )),
                     Ok(pages) => {
                         let pages = cap_pages(pages, &mut warnings);
-                        let base = file_stem(&output.path);
+                        // Already sanitized and unique; shortening it again
+                        // could drop the unique suffix.
+                        let base = output
+                            .path
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| unique_stem("document"));
                         let (paths, errs) =
                             self.export_pages(&output.path, &base, &pages, dpi).await;
                         warnings.extend(errs);
@@ -315,6 +340,7 @@ impl ContentEngine {
             container_path: Some(output.path.to_string_lossy().into_owned()),
             page_count,
             file_size_kb: Some(file_size_kb(&output.path).await),
+            preview_paths,
             warnings: non_empty(warnings),
             ..Default::default()
         };
@@ -322,7 +348,6 @@ impl ContentEngine {
             result.format = Some(format.as_str().to_string());
             result.compile_time_seconds = Some(round2(start.elapsed().as_secs_f64()));
             result.latex_passes = Some(output.passes);
-            result.preview_paths = preview_paths;
         }
         result
     }
@@ -352,6 +377,14 @@ impl ContentEngine {
             Err(e) => return CompileResult::failure(e),
         };
         let dpi = clamp_dpi(args.dpi.unwrap_or(PREVIEW_DPI_HIGH), &mut warnings);
+        if latex::has_documentclass(&args.tikz_code)
+            && (args.tikz_libraries.is_some() || args.packages.is_some())
+        {
+            warnings.push(
+                "tikz_libraries and packages ignored because tikz_code is a full document"
+                    .to_string(),
+            );
+        }
         if format != TikzFormat::Png && args.dpi.is_some() {
             warnings.push("dpi only applies to PNG output".to_string());
         }
@@ -359,13 +392,29 @@ impl ContentEngine {
         let _permit = self.acquire().await;
 
         let output = match self
-            .run_latex_job(&document, None, LatexFormat::Pdf, "tikz")
+            .run_latex_job(document.as_bytes(), None, LatexFormat::Pdf, "tikz")
             .await
         {
             Ok(o) => o,
             Err(e) => return CompileResult::failure(e),
         };
         warnings.extend(output.warnings);
+
+        // The standalone class puts every tikzpicture on its own page.
+        let page_count = match self.pdf_page_count(&output.path).await {
+            Ok(n) => Some(n),
+            Err(e) => {
+                warnings.push(format!("could not determine page count: {}", e));
+                None
+            },
+        };
+        if let Some(n) = page_count.filter(|n| *n > 1 && format != TikzFormat::Pdf) {
+            warnings.push(format!(
+                "the diagram has {} pages; only page 1 was converted to {}",
+                n,
+                format.as_str()
+            ));
+        }
 
         let final_path = match format {
             TikzFormat::Pdf => output.path.clone(),
@@ -388,7 +437,7 @@ impl ContentEngine {
             ..Default::default()
         };
         if format == TikzFormat::Pdf {
-            result.page_count = Some(1);
+            result.page_count = page_count;
         }
         if mode == ResponseMode::Standard {
             result.format = Some(format.as_str().to_string());
@@ -521,7 +570,7 @@ impl ContentEngine {
             return ManimResult::failure(format!(
                 "Manim failed ({}):\n{}",
                 out.status,
-                truncate_chars(&out.diagnostic_tail(40), 6000)
+                last_chars(&out.diagnostic_tail(40), 6000)
             ));
         }
 
@@ -538,7 +587,7 @@ impl ContentEngine {
                 "Manim exited successfully but produced no .{} file for scene '{}'. Output:\n{}",
                 ext,
                 scene,
-                truncate_chars(&out.diagnostic_tail(20), 3000)
+                last_chars(&out.diagnostic_tail(20), 3000)
             ));
         };
 
@@ -580,6 +629,7 @@ impl ContentEngine {
             // pdf2svg has no version flag; running it bare prints usage.
             ("pdf2svg", b.pdf2svg.clone(), vec![]),
             ("manim", b.manim.clone(), vec!["--version"]),
+            ("dvisvgm", b.dvisvgm.clone(), vec!["--version"]),
         ];
 
         let mut set = tokio::task::JoinSet::new();
@@ -629,7 +679,7 @@ impl ContentEngine {
     /// latex output directory.
     async fn run_latex_job(
         &self,
-        document: &str,
+        document: &[u8],
         source_dir: Option<&Path>,
         format: LatexFormat,
         stem_prefix: &str,
@@ -666,9 +716,12 @@ impl ContentEngine {
 
         let mut warnings = Vec::new();
         let mut passes = 0;
-        let mut bibtex_done = false;
+        let mut contents = Vec::new();
         let summary = loop {
             passes += 1;
+            // If this pass dies, output left by the previous one must not be
+            // mistaken for its result.
+            let _ = tokio::fs::remove_file(&tex_output).await;
             let mut cmd = Command::new(compiler);
             cmd.args(["-interaction=nonstopmode", "-no-shell-escape"])
                 .arg(format!("{}.tex", JOB_NAME))
@@ -679,13 +732,20 @@ impl ContentEngine {
                 .map_err(|e| e.to_string())?;
             debug!("{} pass {} exited with {}", compiler, passes, out.status);
 
+            if out.status.code().is_none() {
+                return Err(format!(
+                    "{} crashed or was killed ({})",
+                    compiler, out.status
+                ));
+            }
+
             let log = read_lossy(&dir.join(format!("{}.log", JOB_NAME))).await;
             let summary = latex::parse_log(&log);
 
             if !tex_output.exists() {
                 return Err(describe_failure(
                     &summary,
-                    document,
+                    &String::from_utf8_lossy(document),
                     &out.diagnostic_tail(15),
                 ));
             }
@@ -694,16 +754,17 @@ impl ContentEngine {
             }
 
             let mut rerun = summary.needs_rerun;
+            // LaTeX does not ask for a rerun when a table of contents changes,
+            // and inserting one can shift the page numbers it lists, so repeat
+            // until these files are stable.
+            let previous = std::mem::replace(&mut contents, read_contents_files(dir).await);
+            rerun |= contents != previous;
             if passes == 1 {
-                rerun |= latex::needs_toc_pass(document);
-                if !bibtex_done {
-                    let aux = read_lossy(&dir.join(format!("{}.aux", JOB_NAME))).await;
-                    if latex::aux_needs_bibtex(&aux) {
-                        bibtex_done = true;
-                        rerun = true;
-                        if let Some(w) = self.run_bibtex(dir, source_dir).await {
-                            warnings.push(w);
-                        }
+                let aux = read_lossy(&dir.join(format!("{}.aux", JOB_NAME))).await;
+                if latex::aux_needs_bibtex(&aux) {
+                    rerun = true;
+                    if let Some(w) = self.run_bibtex(dir, source_dir).await {
+                        warnings.push(w);
                     }
                 }
             }
@@ -727,7 +788,7 @@ impl ContentEngine {
         warnings.extend(summary.warnings);
 
         let produced = if format == LatexFormat::Ps {
-            self.run_dvips(dir, &tex_output).await?
+            self.run_dvips(dir, &tex_output, source_dir).await?
         } else {
             tex_output
         };
@@ -765,7 +826,12 @@ impl ContentEngine {
     }
 
     /// Convert DVI to PostScript with shell-outs disabled.
-    async fn run_dvips(&self, dir: &Path, dvi: &Path) -> Result<PathBuf, String> {
+    async fn run_dvips(
+        &self,
+        dir: &Path,
+        dvi: &Path,
+        source_dir: Option<&Path>,
+    ) -> Result<PathBuf, String> {
         let dvips = &self.cfg.binaries.dvips;
         let ps = dvi.with_extension("ps");
         let mut cmd = Command::new(dvips);
@@ -775,7 +841,8 @@ impl ContentEngine {
             .arg(&ps)
             .arg(dvi)
             .current_dir(dir);
-        apply_tex_env(&mut cmd, None);
+        // dvips reads the document's EPS figures itself.
+        apply_tex_env(&mut cmd, source_dir);
         let out = process::run(cmd, dvips, self.cfg.latex_timeout)
             .await
             .map_err(|e| e.to_string())?;
@@ -907,12 +974,18 @@ fn apply_tex_env(cmd: &mut Command, source_dir: Option<&Path>) {
         // Paranoid mode would allow writes anywhere under TEXMFOUTPUT.
         .env_remove("TEXMFOUTPUT");
     if let Some(src) = source_dir {
-        // Let \input, \includegraphics and \bibliography find files next to the
-        // source document. The trailing separator keeps the default search path.
+        // Let \input, \includegraphics, \bibliography and \bibliographystyle find
+        // files next to the source document. The build directory comes first:
+        // otherwise a "document.tex" beside the source would be compiled instead
+        // of the requested file. The trailing separator keeps the default path.
         let sep = if cfg!(windows) { ";" } else { ":" };
-        let mut value = OsString::from(src.as_os_str());
+        let mut value = OsString::from(".");
         value.push(sep);
-        cmd.env("TEXINPUTS", &value).env("BIBINPUTS", &value);
+        value.push(src.as_os_str());
+        value.push(sep);
+        for var in ["TEXINPUTS", "BIBINPUTS", "BSTINPUTS"] {
+            cmd.env(var, &value);
+        }
     }
 }
 
@@ -923,7 +996,7 @@ fn describe_failure(summary: &latex::LogSummary, document: &str, tail: &str) -> 
         if tail.is_empty() {
             "LaTeX compilation failed (no log produced)".to_string()
         } else {
-            format!("LaTeX compilation failed:\n{}", truncate_chars(tail, 2000))
+            format!("LaTeX compilation failed:\n{}", last_chars(tail, 2000))
         }
     } else {
         format!("LaTeX compilation failed:\n{}", summary.errors.join("\n"))
@@ -1019,8 +1092,33 @@ async fn file_size_kb(path: &Path) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Read at most `limit` bytes of a file.
+async fn read_limited(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    let file = tokio::fs::File::open(path).await?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes).await?;
+    Ok(bytes)
+}
+
+/// The table of contents and lists written by the last LaTeX pass.
+async fn read_contents_files(dir: &Path) -> Vec<Vec<u8>> {
+    let mut files = Vec::new();
+    for ext in ["toc", "lof", "lot"] {
+        let path = dir.join(format!("{}.{}", JOB_NAME, ext));
+        let bytes = read_limited(&path, MAX_AUX_READ_BYTES)
+            .await
+            .unwrap_or_default();
+        if !bytes.is_empty() {
+            files.push(bytes);
+        }
+    }
+    files
+}
+
+/// Contents of a `.log` or `.aux` file. Bounded, because a document can write
+/// an arbitrarily large log.
 async fn read_lossy(path: &Path) -> String {
-    tokio::fs::read(path)
+    read_limited(path, MAX_AUX_READ_BYTES)
         .await
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default()
@@ -1053,6 +1151,7 @@ mod tests {
             pdftoppm: missing("pdftoppm"),
             pdf2svg: missing("pdf2svg"),
             manim: missing("manim"),
+            dvisvgm: missing("dvisvgm"),
         };
         (ContentEngine::new(cfg), project, output)
     }
@@ -1214,7 +1313,7 @@ mod tests {
     async fn dependency_status_lists_all_tools() {
         let (engine, _p, _o) = offline_engine();
         let deps = engine.dependency_status().await;
-        assert_eq!(deps.len(), 8);
+        assert_eq!(deps.len(), 9);
         assert_eq!(deps[0].name, "pdflatex");
         assert!(deps.iter().all(|d| !d.available && d.hint.is_some()));
     }
@@ -1266,5 +1365,179 @@ mod tests {
         assert!(msg.contains("template='article'"));
         let msg = describe_failure(&s, "\\documentclass{article}", "");
         assert!(!msg.contains("Hint"));
+    }
+
+    /// Engine whose external tools are small shell scripts, to check how it
+    /// drives them without needing TeX.
+    #[cfg(unix)]
+    fn scripted_engine(
+        scripts: &[(&str, &str)],
+    ) -> (ContentEngine, tempfile::TempDir, tempfile::TempDir) {
+        let (engine, project, output) = offline_engine();
+        let mut cfg = engine.cfg.clone();
+        for (name, body) in scripts {
+            let path = output.path().join(format!("fake-{name}"));
+            // Written by a child process: a write handle in this process could
+            // leak into a concurrently spawned test child and make exec fail
+            // with ETXTBSY.
+            let status = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    r#"printf '#!/bin/sh\n%s\n' "$BODY" > "$0" && chmod +x "$0""#,
+                ])
+                .arg(&path)
+                .env("BODY", body)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let path = path.to_string_lossy().into_owned();
+            match *name {
+                "pdflatex" => cfg.binaries.pdflatex = path,
+                "latex" => cfg.binaries.latex = path,
+                "dvips" => cfg.binaries.dvips = path,
+                "pdfinfo" => cfg.binaries.pdfinfo = path,
+                "pdftoppm" => cfg.binaries.pdftoppm = path,
+                other => panic!("no script slot for {other}"),
+            }
+        }
+        (ContentEngine::new(cfg), project, output)
+    }
+
+    #[cfg(unix)]
+    fn inline(content: &str) -> CompileLatexArgs {
+        CompileLatexArgs {
+            content: Some(content.into()),
+            ..Default::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_of_an_earlier_pass_is_not_reported_as_success() {
+        let (engine, _p, _o) = scripted_engine(&[(
+            "pdflatex",
+            "if [ -f ran ]; then echo '! Second pass broke.' > document.log; exit 1; fi
+             touch ran; echo pdf > document.pdf; echo 'Rerun to get x' > document.log",
+        )]);
+        let r = engine.compile_latex(inline("x")).await;
+        assert!(!r.success, "{r:?}");
+        assert!(r.error.unwrap().contains("Second pass broke"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn crashed_compiler_is_a_failure() {
+        let (engine, _p, _o) =
+            scripted_engine(&[("pdflatex", "echo partial > document.pdf; kill -9 $$")]);
+        let r = engine.compile_latex(inline("x")).await;
+        assert!(r.error.unwrap().contains("crashed or was killed"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reruns_until_the_table_of_contents_is_stable() {
+        // Pass 1 writes the entries, pass 2 shifts them, pass 3 agrees.
+        let (engine, _p, _o) = scripted_engine(&[(
+            "pdflatex",
+            "echo pdf > document.pdf; echo x >> n
+             if [ $(wc -l < n) = 1 ]; then echo page1; else echo page2; fi > document.toc",
+        )]);
+        let r = engine.compile_latex(inline("x")).await;
+        assert_eq!(r.latex_passes, Some(3), "{r:?}");
+
+        let (engine, _p, _o) = scripted_engine(&[("pdflatex", "echo pdf > document.pdf")]);
+        let r = engine.compile_latex(inline("x")).await;
+        assert_eq!(r.latex_passes, Some(1), "{r:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn source_dir_is_searched_after_the_build_dir() {
+        let env = r#"echo "$TEXINPUTS|$BIBINPUTS|$BSTINPUTS" > "#;
+        let (engine, project, _o) = scripted_engine(&[
+            ("latex", &format!("{env} document.dvi")),
+            // The dvi and the environment dvips itself sees.
+            (
+                "dvips",
+                &format!(r#"cat "$5" > "$4"; {env} env; cat env >> "$4""#),
+            ),
+        ]);
+        std::fs::write(project.path().join("paper.tex"), "x").unwrap();
+        let r = engine
+            .compile_latex(CompileLatexArgs {
+                input_path: Some("paper.tex".into()),
+                output_format: Some(LatexFormat::Ps),
+                ..Default::default()
+            })
+            .await;
+        assert!(r.success, "{r:?}");
+        let seen = std::fs::read_to_string(r.container_path.unwrap()).unwrap();
+        let src = project.path().canonicalize().unwrap();
+        let want = format!(".:{}:", src.display());
+        assert_eq!(seen, format!("{want}|{want}|{want}\n").repeat(2));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn legacy_encodings_reach_latex_unchanged() {
+        let (engine, project, _o) =
+            scripted_engine(&[("pdflatex", "cp document.tex document.pdf")]);
+        let source = b"\\documentclass{article} caf\xe9";
+        std::fs::write(project.path().join("latin1.tex"), source).unwrap();
+        let r = engine
+            .compile_latex(CompileLatexArgs {
+                input_path: Some("latin1.tex".into()),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(std::fs::read(r.container_path.unwrap()).unwrap(), source);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn previews_of_long_named_files_do_not_collide() {
+        let (engine, project, _o) = scripted_engine(&[
+            ("pdflatex", "echo pdf > document.pdf"),
+            ("pdfinfo", "echo 'Pages: 1'"),
+            (
+                "pdftoppm",
+                r#"for last; do :; done; echo png > "$last.png""#,
+            ),
+        ]);
+        let name = format!("{}.tex", "long-report-name-".repeat(3));
+        std::fs::write(project.path().join(&name), "x").unwrap();
+        let args = CompileLatexArgs {
+            input_path: Some(name),
+            preview_pages: Some("1".into()),
+            response_mode: Some(ResponseMode::Minimal),
+            ..Default::default()
+        };
+        // Previews are paths, so the minimal mode returns them too.
+        let a = engine.compile_latex(args.clone()).await.preview_paths;
+        let b = engine.compile_latex(args).await.preview_paths;
+        assert_eq!(a.as_ref().unwrap().len(), 1);
+        assert_ne!(a, b);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn tikz_reports_real_page_count() {
+        let (engine, _p, _o) = scripted_engine(&[
+            ("pdflatex", "echo pdf > document.pdf"),
+            ("pdfinfo", "echo 'Pages: 2'"),
+            (
+                "pdftoppm",
+                r#"for last; do :; done; echo png > "$last.png""#,
+            ),
+        ]);
+        let args = |format| RenderTikzArgs {
+            tikz_code: "\\tikz{a} \\tikz{b}".into(),
+            output_format: Some(format),
+            ..Default::default()
+        };
+        let r = engine.render_tikz(args(TikzFormat::Pdf)).await;
+        assert_eq!(r.page_count, Some(2), "{r:?}");
+        let r = engine.render_tikz(args(TikzFormat::Png)).await;
+        assert!(r.warnings.unwrap()[0].contains("only page 1"));
     }
 }

@@ -1,43 +1,57 @@
 #!/bin/bash
-# stop_claude.sh - Stop any running Claude Code processes
+# stop_claude.sh - Stop your running Claude Code processes, after confirmation
 
-set -e
+set -euo pipefail
 
-echo "🛑 Stopping Claude Code processes..."
-echo ""
+case "${1:-}" in
+    "") ;;
+    -h | --help)
+        echo "Usage: $(basename "$0")"
+        echo "Lists your running Claude Code processes and stops them after confirmation."
+        exit 0
+        ;;
+    *)
+        echo "Error: unknown argument: $1 (see --help)" >&2
+        exit 1
+        ;;
+esac
 
-# Check if any claude processes are running
-CLAUDE_PIDS=$(pgrep -f "claude" | grep -v $$ 2>/dev/null || true)
+# Match the process name exactly and only your own processes. Matching the full
+# command line (pgrep -f claude) also hits editors, `tail claude.log` and this
+# script itself.
+find_claude() { pgrep -u "$(id -u)" -x claude || true; }
 
-if [ -z "$CLAUDE_PIDS" ]; then
-    echo "✅ No Claude Code processes found running."
+mapfile -t PIDS < <(find_claude)
+if [ ${#PIDS[@]} -eq 0 ]; then
+    echo "No Claude Code processes found."
     exit 0
 fi
 
-# Display found processes
-echo "Found Claude Code processes:"
-ps -fp $CLAUDE_PIDS
-echo ""
+echo "Claude Code processes:"
+ps -fp "$(
+    IFS=,
+    echo "${PIDS[*]}"
+)"
 
-# Ask for confirmation
-read -p "⚠️  Kill these processes? (y/N): " -n 1 -r
-echo ""
-
-if [[ $REPLY =~ ^[Yy]$ ]]; then
-    # Kill the processes
-    echo "Terminating Claude Code processes..."
-    pkill -f "claude"
-
-    # Wait a moment
-    sleep 1
-
-    # Check if any processes remain
-    REMAINING=$(pgrep -f "claude" 2>/dev/null || true)
-    if [ -z "$REMAINING" ]; then
-        echo "✅ All Claude Code processes have been terminated."
-    else
-        echo "⚠️  Some processes may still be running. Use 'pkill -9 -f claude' to force kill."
-    fi
-else
-    echo "❌ Cancelled. No processes were terminated."
+read -p "Stop these processes? (y/N): " -n 1 -r || true
+echo
+if [[ ! ${REPLY:-} =~ ^[Yy]$ ]]; then
+    echo "Cancelled."
+    exit 0
 fi
+
+# Only the processes shown above: one started since then was not confirmed.
+kill "${PIDS[@]}" 2>/dev/null || true
+for _ in 1 2 3 4 5; do
+    LEFT=()
+    for pid in "${PIDS[@]}"; do
+        ! kill -0 "$pid" 2>/dev/null || LEFT+=("$pid")
+    done
+    if [ ${#LEFT[@]} -eq 0 ]; then
+        echo "Stopped."
+        exit 0
+    fi
+    sleep 1
+done
+echo "Still running: ${LEFT[*]}. To force: kill -9 ${LEFT[*]}" >&2
+exit 1

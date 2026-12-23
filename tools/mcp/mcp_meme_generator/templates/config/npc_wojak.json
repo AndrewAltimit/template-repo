@@ -7,10 +7,10 @@
       "id": "claim",
       "position": {
         "x": 140,
-        "y": 55
+        "y": 45
       },
       "width": 250,
-      "height": 100,
+      "height": 80,
       "default_font_size": 28,
       "max_font_size": 36,
       "min_font_size": 18,
@@ -18,7 +18,7 @@
       "text_color": "black",
       "stroke_color": "white",
       "stroke_width": 0,
-      "max_chars": 40,
+      "max_chars": 65,
       "recommended_text": "You can't just add print statements to debug",
       "usage": "NPC's confident claim (Panel 1, top-left)"
     },

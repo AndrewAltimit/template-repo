@@ -35,5 +35,10 @@ mcp-macros = { path = "../mcp-macros" }
 name = "echo_server"
 path = "examples/echo_server.rs"
 
+# Driven by the official MCP conformance suite (see README.md, Testing).
+[[example]]
+name = "conformance_server"
+path = "examples/conformance_server.rs"
+
 [lints]
 workspace = true

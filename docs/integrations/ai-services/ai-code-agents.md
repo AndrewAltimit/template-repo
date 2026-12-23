@@ -119,7 +119,6 @@ mcp__opencode__consult_opencode(
     query="Create user auth system",  # Required
     context="Using FastAPI",           # Optional context
     mode="generate",                   # generate, refactor, review, explain, quick
-    comparison_mode=True,              # Compare with Claude's response
     force=False                        # Force even if disabled
 )
 
@@ -189,14 +188,13 @@ opencode run --standalone --agent plan "Plan a migration of legacy.py to SOLID p
 # Interactive mode
 crush
 
-# Single query
-crush run -q "Binary search implementation"
+# Single query (name the model: crush falls back to another one without telling you)
+crush run -q -m openrouter/particle-ai/particle-1 --small-model openrouter/particle-ai/particle-1 "Binary search implementation"
 
-# Explain code
-crush run -e complex.py
-
-# Convert code
-crush run -c script.py -t javascript
+# Same model, plus file input, through the launcher
+./tools/cli/agents/run_crush.sh -q "Binary search implementation"
+./tools/cli/agents/run_crush.sh -e complex.py
+./tools/cli/agents/run_crush.sh -c script.py -t javascript
 ```
 
 ## GitHub Workflow Integration
@@ -278,12 +276,13 @@ The response agent reads each reviewer's output from a file, overridable by env 
 OPENROUTER_API_KEY="sk-or-..."
 OPENCODE_MODEL="particle-ai/particle-1"
 OPENCODE_TIMEOUT=300
-OPENCODE_MAX_CONTEXT=8000
+OPENCODE_MAX_PROMPT=32000
 
 # Crush (OpenRouter)
 OPENROUTER_API_KEY="sk-or-..."
 CRUSH_TIMEOUT=300
-CRUSH_MAX_PROMPT=4000
+CRUSH_MODEL="particle-ai/particle-1"
+CRUSH_MAX_PROMPT=32000
 ```
 
 ### MCP Configuration (.mcp.json)
@@ -363,9 +362,8 @@ curl http://localhost:8015/health  # Crush
 ### Debug Mode
 
 ```bash
-# Enable debug logging
-export OPENCODE_DEBUG=true
-export CRUSH_DEBUG=true
+# Pass --log-level debug to a server
+docker compose --profile services run --rm -T mcp-crush mcp-crush --mode stdio --log-level debug
 ```
 
 ## Testing

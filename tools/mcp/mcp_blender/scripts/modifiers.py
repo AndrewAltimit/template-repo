@@ -4,31 +4,23 @@
 import os
 import sys
 
-import bpy
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mcp_common import (  # noqa: E402  pylint: disable=wrong-import-position
+    ScriptError,
     project_operation,
+    require_object,
     run,
 )
 
 
-def add_modifier(args):
+def add_modifier(args):  # noqa: C901
     """Add modifier to an object."""
     object_name = args["object_name"]
     modifier_type = args["modifier_type"]
     settings = args.get("settings", {})
 
-    # Get the object
-    if object_name not in bpy.data.objects:
-        return {"success": False, "error": f"Object '{object_name}' not found"}
-
-    obj = bpy.data.objects[object_name]
-
-    # Make sure it's a mesh object for most modifiers
-    if modifier_type not in ["ARMATURE", "HOOK", "LATTICE"] and obj.type != "MESH":
-        return {"success": False, "error": f"Object '{object_name}' is not a mesh"}
+    obj = require_object(object_name, "MESH")
 
     # Add the modifier
     modifier_name = f"{modifier_type}_{len(obj.modifiers)}"
@@ -74,13 +66,21 @@ def add_modifier(args):
     elif modifier_type == "DECIMATE":
         mod = obj.modifiers.new(name=modifier_name, type="DECIMATE")
         mod.decimate_type = settings.get("decimate_type", "COLLAPSE")
-        mod.ratio = settings.get("ratio", 0.5)
+        if mod.decimate_type == "COLLAPSE":
+            mod.ratio = settings.get("ratio", 0.5)
+        elif mod.decimate_type == "UNSUBDIV":
+            mod.iterations = settings.get("iterations", 2)
+        else:  # DISSOLVE
+            mod.angle_limit = settings.get("angle_limit", 0.0872665)  # 5 degrees
 
     elif modifier_type == "REMESH":
         mod = obj.modifiers.new(name=modifier_name, type="REMESH")
         mod.mode = settings.get("mode", "VOXEL")
-        mod.voxel_size = settings.get("voxel_size", 0.1)
-        mod.adaptivity = settings.get("adaptivity", 0.0)
+        if mod.mode == "VOXEL":
+            mod.voxel_size = settings.get("voxel_size", 0.1)
+            mod.adaptivity = settings.get("adaptivity", 0.0)
+        else:  # BLOCKS, SMOOTH, SHARP
+            mod.octree_depth = settings.get("octree_depth", 4)
 
     elif modifier_type == "SMOOTH":
         mod = obj.modifiers.new(name=modifier_name, type="SMOOTH")
@@ -98,101 +98,16 @@ def add_modifier(args):
         mod = obj.modifiers.new(name=modifier_name, type="DISPLACE")
         mod.strength = settings.get("strength", 1.0)
         mod.mid_level = settings.get("mid_level", 0.5)
-        # Could add texture support here
 
     else:
-        return {"success": False, "error": f"Unsupported modifier type: {modifier_type}"}
+        raise ScriptError(f"Unsupported modifier type: {modifier_type}")
 
-    # Update the object to apply the modifier
-    obj.update_from_editmode()
-
-    return {"success": True, "modifier": modifier_name}
-
-
-def apply_modifier(args):
-    """Apply a modifier permanently to an object."""
-    object_name = args["object_name"]
-    modifier_name = args["modifier_name"]
-
-    # Get the object
-    if object_name not in bpy.data.objects:
-        return {"success": False, "error": f"Object '{object_name}' not found"}
-
-    obj = bpy.data.objects[object_name]
-
-    # Find the modifier
-    if modifier_name not in obj.modifiers:
-        return {"success": False, "error": f"Modifier '{modifier_name}' not found on object"}
-
-    # Select and make active
-    bpy.context.view_layer.objects.active = obj
-    obj.select_set(True)
-
-    # Apply the modifier
-    try:
-        bpy.ops.object.modifier_apply(modifier=modifier_name)
-        return {"success": True, "message": f"Modifier '{modifier_name}' applied"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-def remove_modifier(args):
-    """Remove a modifier from an object."""
-    object_name = args["object_name"]
-    modifier_name = args["modifier_name"]
-
-    # Get the object
-    if object_name not in bpy.data.objects:
-        return {"success": False, "error": f"Object '{object_name}' not found"}
-
-    obj = bpy.data.objects[object_name]
-
-    # Find and remove the modifier
-    if modifier_name not in obj.modifiers:
-        return {"success": False, "error": f"Modifier '{modifier_name}' not found on object"}
-
-    obj.modifiers.remove(obj.modifiers[modifier_name])
-
-    return {"success": True, "message": f"Modifier '{modifier_name}' removed"}
-
-
-def stack_modifiers(args):
-    """Add multiple modifiers in a specific order."""
-    object_name = args["object_name"]
-    modifier_stack = args["modifier_stack"]
-
-    # Get the object
-    if object_name not in bpy.data.objects:
-        return {"success": False, "error": f"Object '{object_name}' not found"}
-
-    added_modifiers = []
-
-    for mod_config in modifier_stack:
-        mod_args = {
-            "object_name": object_name,
-            "modifier_type": mod_config["type"],
-            "settings": mod_config.get("settings", {}),
-        }
-        result = add_modifier(mod_args)
-
-        if result["success"]:
-            added_modifiers.append(result["modifier"])
-        else:
-            return {"success": False, "error": f"Failed to add modifier: {result['error']}", "added": added_modifiers}
-
-    return {"success": True, "modifiers": added_modifiers}
+    return {"success": True, "modifier": mod.name}
 
 
 def main():
     """Dispatch the requested operation (see mcp_common.run)."""
-    run(
-        {
-            "add_modifier": project_operation(add_modifier),
-            "apply_modifier": project_operation(apply_modifier),
-            "remove_modifier": project_operation(remove_modifier),
-            "stack_modifiers": project_operation(stack_modifiers),
-        }
-    )
+    run({"add_modifier": project_operation(add_modifier)})
 
 
 if __name__ == "__main__":

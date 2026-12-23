@@ -17,6 +17,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!/tools/cli/lib/
 lib64/
 parts/
 sdist/
@@ -284,3 +285,9 @@ infra/**/provider.tf
 
 # Scratch output from local sleeper_agents runs (archive kept runs under packages/sleeper_agents/docs/results/)
 /evaluation_results/
+
+# Incremental review state written by github-agents pr-review
+.github/.pr-review-state/
+
+# Release build output (automation/ci-cd/build-release-binaries.sh)
+/rust-binaries/

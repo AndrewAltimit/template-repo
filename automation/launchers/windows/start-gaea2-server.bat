@@ -8,6 +8,10 @@ cd /d "%~dp0\..\..\..\"
 echo Starting Gaea2 MCP Server (Rust)...
 echo.
 
+REM The built-in default output directory is a Linux path
+if "%GAEA2_OUTPUT_DIR%"=="" set "GAEA2_OUTPUT_DIR=%USERPROFILE%\gaea2_output"
+if not exist "%GAEA2_OUTPUT_DIR%" mkdir "%GAEA2_OUTPUT_DIR%"
+
 REM Look for release binary first, then debug
 if exist "tools\mcp\mcp_gaea2\target\release\mcp-gaea2.exe" (
     echo Using release binary

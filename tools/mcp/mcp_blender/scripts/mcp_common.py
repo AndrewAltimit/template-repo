@@ -9,6 +9,9 @@ and communicates back through exactly one machine-readable line on stdout::
 
     MCP_RESULT:{"success": true, ...}
 
+``success: false`` comes with an ``error`` message, and ``ignored_settings``
+lists free-form settings the operation did not use.
+
 The Rust side looks for the *last* line carrying that marker, so Blender's
 own log noise (and anything else a script prints) never breaks parsing.
 
@@ -22,10 +25,11 @@ size limit and are never visible in ``ps`` output. For ad-hoc debugging the
 legacy forms ``-- '<json>'`` and ``-- --args '<json>'`` are still accepted.
 """
 
-import io
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import traceback
 
@@ -37,55 +41,41 @@ class ScriptError(Exception):
     """A user-facing failure; its message is returned to the MCP client verbatim."""
 
 
-class _Tee(io.TextIOBase):
-    """Write-through stdout wrapper that remembers the last lines printed.
+class _Settings(dict):
+    """A dict that remembers which keys an operation looked at.
 
-    Older operation functions report failures by printing a message and
-    returning ``False``; remembering the tail lets :func:`run` surface that
-    message as the structured ``error`` instead of losing it in the log.
+    Free-form settings are passed through by the server; reporting the keys
+    nobody read tells the client about typos and unsupported options.
     """
 
-    def __init__(self, inner, keep=50):
-        super().__init__()
-        self._inner = inner
-        self._keep = keep
-        self._partial = ""
-        self.lines = []
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.used = set()
 
-    def write(self, s):
-        self._inner.write(s)
-        data = self._partial + s
-        parts = data.split("\n")
-        self._partial = parts.pop()
-        for line in parts:
-            if line.strip():
-                self.lines.append(line.strip())
-        if len(self.lines) > self._keep:
-            del self.lines[: len(self.lines) - self._keep]
-        return len(s)
+    def __getitem__(self, key):
+        self.used.add(key)
+        return super().__getitem__(key)
 
-    def flush(self):
-        self._inner.flush()
+    def __contains__(self, key):
+        self.used.add(key)
+        return super().__contains__(key)
 
-    def last_json_object(self):
-        """Return the last printed line that parses as a JSON object, if any."""
-        for line in reversed(self.lines):
-            if line.startswith("{") and line.endswith("}"):
-                try:
-                    value = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(value, dict):
-                    return value
-        return None
+    def get(self, key, default=None):
+        self.used.add(key)
+        return super().get(key, default)
 
-    def last_message(self):
-        """Return the most recent error-looking line, else the last plain line."""
-        plain = [line for line in self.lines if not (line.startswith("{") and line.endswith("}"))]
-        for line in reversed(plain):
-            if line.startswith("Error") or "error" in line.lower().split(":", 1)[0]:
-                return line
-        return plain[-1] if plain else None
+
+def _track_settings(args):
+    """Wrap the free-form parts of ``args``; returns ``[(label prefix, settings)]``."""
+    tracked = []
+    for name in ("settings", "parameters", "material"):
+        if isinstance(args.get(name), dict):
+            args[name] = _Settings(args[name])
+            tracked.append(("", args[name]))
+    if isinstance(args.get("objects"), list):
+        args["objects"] = [_Settings(o) if isinstance(o, dict) else o for o in args["objects"]]
+        tracked.extend((f"objects[{i}].", o) for i, o in enumerate(args["objects"]) if isinstance(o, dict))
+    return tracked
 
 
 def parse_cli(argv=None):
@@ -227,18 +217,84 @@ def require_object(name, obj_type=None):
     return obj
 
 
+def rgba(value, default=None):
+    """Accept an RGB or RGBA sequence and return a 4-tuple."""
+    color = [float(c) for c in (value or default)]
+    if len(color) == 3:
+        color.append(1.0)
+    if len(color) != 4:
+        raise ScriptError(f"Colors need 3 or 4 components, got {len(color)}")
+    return tuple(color)
+
+
+def safe_file_part(name):
+    """Turn a datablock name into a single safe file-name component.
+
+    Blender names may contain ``/``, ``..``, ``#`` (frame padding) and ``{}``
+    (path templates), all of which are significant in Blender file paths.
+    Names that had to be altered get a short hash, so "Tank A" and "Tank_A"
+    stay distinct.
+    """
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", name)
+    if safe != name:
+        safe += "_" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    return safe
+
+
+def fluid_cache_root():
+    """Blend-file relative directory holding the fluid caches of this project."""
+    import bpy  # pylint: disable=import-outside-toplevel
+
+    return f"//fluid_cache/{safe_file_part(Path(bpy.data.filepath).stem)}"
+
+
+def fluid_cache_directory(obj):
+    """Blend-file relative cache directory of the fluid domain ``obj``."""
+    return f"{fluid_cache_root()}/{safe_file_part(obj.name)}"
+
+
+def set_fluid_cache(obj, domain_settings):
+    """Give a fluid domain its own cache directory and a bakeable cache type.
+
+    Blender derives the default directory from a per-process counter, so the
+    first domain made by every headless run gets the same name and projects
+    overwrite each other's bakes. The default REPLAY type only fills the cache
+    during playback: baking it writes a single frame.
+    """
+    domain_settings.cache_directory = fluid_cache_directory(obj)
+    domain_settings.cache_type = "ALL"
+
+
+def add_smoke_material(domain, fire):
+    """Give a gas domain a volume material; without one it renders as a solid box."""
+    import bpy  # pylint: disable=import-outside-toplevel
+
+    mat = bpy.data.materials.new(f"{domain.name} Material")
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    nodes.clear()
+    output = nodes.new("ShaderNodeOutputMaterial")
+    output.location = (400, 0)
+    volume = nodes.new("ShaderNodeVolumePrincipled")
+    volume.inputs["Density"].default_value = 5.0
+    if fire:
+        volume.inputs["Blackbody Intensity"].default_value = 1.0
+    mat.node_tree.links.new(volume.outputs["Volume"], output.inputs["Volume"])
+    domain.data.materials.append(mat)
+    return mat
+
+
 def project_operation(func):
     """Wrap ``func(args) -> dict`` so it runs against ``args["project"]``.
 
-    The project is opened first and saved afterwards unless the function
-    reported ``success: False``.
+    The project is opened first and saved afterwards; nothing is saved when
+    the function raises.
     """
 
     def wrapper(args, _job_id):
         open_project(args.get("project"))
         result = func(args)
-        if not (isinstance(result, dict) and result.get("success") is False):
-            save_project()
+        save_project()
         return result
 
     wrapper.__name__ = func.__name__
@@ -246,48 +302,46 @@ def project_operation(func):
     return wrapper
 
 
-def _normalize(value, tee):
-    """Turn an operation's return value into a result dict."""
-    if isinstance(value, dict):
-        result = dict(value)
-        result.setdefault("success", True)
-        return result
-    if value is False:
-        message = tee.last_message() or "operation failed (no error message was printed)"
-        return {"success": False, "error": message}
-    # True / None: prefer a JSON object the operation printed itself.
-    printed = tee.last_json_object()
-    if printed is not None:
-        printed.setdefault("success", True)
-        return printed
-    return {"success": True}
+def _die_with_server():
+    """Ask Linux to kill this process if the MCP server that started it dies.
+
+    The server kills Blender on timeout and cancellation, but it cannot do so
+    when it is itself killed; without this a long render would keep running.
+    """
+    parent = os.environ.get("BLENDER_MCP_SERVER_PID")
+    if not sys.platform.startswith("linux") or parent != str(os.getppid()):
+        return
+    import ctypes  # pylint: disable=import-outside-toplevel
+    import signal  # pylint: disable=import-outside-toplevel
+
+    pr_set_pdeathsig = 1
+    ctypes.CDLL(None).prctl(pr_set_pdeathsig, signal.SIGKILL)
 
 
 def run(operations):
     """Parse CLI args, dispatch ``args["operation"]`` and emit the result.
 
-    ``operations`` maps operation names to ``fn(args, job_id)``. A function may
-    return a dict (the result), ``True``/``None`` (success) or ``False``
-    (failure, message taken from the last printed line), or raise. Exits with
-    status 0 on success and 1 on failure.
+    ``operations`` maps operation names to ``fn(args, job_id)``, which returns
+    a result dict or raises (:class:`ScriptError` for user-facing messages).
+    Exits with status 0 on success and 1 on failure.
     """
-    real_stdout = sys.stdout
-    tee = _Tee(real_stdout)
-    sys.stdout = tee
     try:
+        _die_with_server()
         args, job_id = parse_cli()
+        tracked = _track_settings(args)
         operation = args.get("operation")
         func = operations.get(operation)
         if func is None:
             raise ScriptError(f"Unknown operation '{operation}'. Supported: {', '.join(sorted(operations))}")
-        result = _normalize(func(args, job_id), tee)
+        result = {"success": True, **func(args, job_id)}
+        ignored = [f"{label}{key}" for label, group in tracked for key in group if key not in group.used]
+        if ignored:
+            result["ignored_settings"] = ignored
     except ScriptError as exc:
         result = {"success": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001 - report every failure to the server
         traceback.print_exc(file=sys.stderr)
-        result = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
-    finally:
-        sys.stdout = real_stdout
+        result = {"success": False, "error": f"{type(exc).__name__}: {str(exc).strip()}"}
 
     emit(result)
-    sys.exit(0 if result.get("success") else 1)
+    sys.exit(0 if result["success"] else 1)

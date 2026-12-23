@@ -6,6 +6,7 @@ rust-version = "1.91"
 description = "Shared comment-author trust levels and PR-safe loading of .agents.yaml"
 license = "MIT"
 repository = "https://github.com/AndrewAltimit/template-repo"
+readme = "README.md"
 keywords = ["github", "security", "trust", "agents"]
 categories = ["development-tools"]
 

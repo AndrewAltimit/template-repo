@@ -172,7 +172,8 @@ jobs:
           REFINEMENT_OUTPUT=$(github-agents refinement-monitor $CMD_ARGS 2>"$STDERR_LOG") || {
             echo "Refinement command failed. Stderr:"
             cat "$STDERR_LOG"
-            REFINEMENT_OUTPUT='[]'
+            echo "::error::Backlog refinement failed"
+            exit 1
           }
           rm -f "$STDERR_LOG"
 

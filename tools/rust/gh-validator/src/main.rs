@@ -4,7 +4,7 @@
 //! the setgid `/usr/bin/gh` in hardened mode).
 //!
 //! Commands that carry no user content (`gh pr list`, `gh api user`) are
-//! executed immediately. Commands that post content - `--body`, `--title`,
+//! executed immediately; only tokens in their arguments are masked. Commands that post content - `--body`, `--title`,
 //! `--notes`, `--body-file`, `--notes-file`, `pr create --template`,
 //! `gh api -f/-F/--input`, `gh gist create` - are validated first:
 //! secrets masked, emoji rejected, @mentions neutralized, reaction images
@@ -20,7 +20,7 @@ use std::process::{Command, exit};
 use gh_validator::aliases::{self, Resolution};
 use gh_validator::args::{self, Parsed};
 use gh_validator::sanitize::{self, Outcome, Validators};
-use gh_validator::{Error, SecretMasker, UrlValidator, load_config, policy};
+use gh_validator::{Config, Error, SecretMasker, UrlValidator, load_config, policy};
 use wrapper_common::audit::Auditor;
 use wrapper_common::binary_finder::{self, RealBinary};
 
@@ -62,12 +62,18 @@ fn run() -> i32 {
 
     match plan(&args, &os_args, strip_invalid_images) {
         Ok(Plan::Exec { args: None }) => {
-            auditor.allowed(&args);
-            execute(&real, &os_args, &auditor, &args)
+            let log = log_args(&args, &Config::default());
+            auditor.allowed(&log);
+            execute(&real, &os_args, &auditor, &log)
         },
         Ok(Plan::Exec { args: Some(new) }) => {
-            auditor.allowed(&new);
-            execute(&real, &new, &auditor, &new)
+            let log: Vec<String> = new
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let log = log_args(&log, &Config::default());
+            auditor.allowed(&log);
+            execute(&real, &new, &auditor, &log)
         },
         Ok(Plan::Run {
             args: new,
@@ -78,11 +84,13 @@ fn run() -> i32 {
             for notice in &notices {
                 eprintln!("[gh-validator] {notice}");
             }
-            auditor.allowed(&new);
+            // Content is masked already, `gh api` headers are not.
+            let log = log_args(&new, &Config::default());
+            auditor.allowed(&log);
             let code = match wrapper_common::exec::run(&real, &new) {
                 Ok(code) => code,
                 Err(e) => {
-                    auditor.error(&new, &e.to_string());
+                    auditor.error(&log, &e.to_string());
                     return report(&Error::from(e));
                 },
             };
@@ -107,8 +115,8 @@ fn run() -> i32 {
 /// What to do with an invocation.
 enum Plan {
     /// Exec gh directly: with the original arguments (`None`) or with
-    /// alias-expanded ones.
-    Exec { args: Option<Vec<String>> },
+    /// alias-expanded or masked ones.
+    Exec { args: Option<Vec<OsString>> },
     /// Spawn gh with sanitized arguments, then clean up / notify.
     Run {
         args: Vec<String>,
@@ -124,11 +132,9 @@ fn plan(args: &[String], os_args: &[OsString], strip_images: bool) -> Result<Pla
     let mut parsed = args::parse(args);
     let mut effective: Option<Vec<String>> = None;
 
-    if let Some((cmd_index, cmd)) = parsed.positionals.first().cloned()
-        && !aliases::is_builtin(&cmd)
-    {
-        let setgid = wrapper_common::platform::is_setgid_elevated();
-        match aliases::resolve(args, cmd_index) {
+    let setgid = wrapper_common::platform::is_setgid_elevated();
+    if let Some((_, cmd)) = parsed.positionals.first().cloned() {
+        match aliases::resolve(args) {
             Resolution::Expanded(expanded) => {
                 parsed = args::parse(&expanded);
                 effective = Some(expanded);
@@ -136,7 +142,13 @@ fn plan(args: &[String], os_args: &[OsString], strip_images: bool) -> Result<Pla
             Resolution::Shell(_) if setgid => {
                 return Err(policy::setgid_block(format!("shell alias '{cmd}'")));
             },
-            Resolution::Unknown if setgid => {
+            Resolution::Unreadable => {
+                return Err(Error::Blocked {
+                    reason: format!("cannot tell whether '{cmd}' is an alias"),
+                    help: Some("gh's config.yml is not valid YAML (duplicate keys?). Fix it."),
+                });
+            },
+            Resolution::Unknown if setgid && !aliases::is_builtin(&cmd) && cmd != "help" => {
                 return Err(policy::setgid_block(format!("unknown command '{cmd}'")));
             },
             // Non-hardened: shell aliases re-enter this wrapper for inner
@@ -145,23 +157,46 @@ fn plan(args: &[String], os_args: &[OsString], strip_images: bool) -> Result<Pla
         }
     }
     let current = effective.as_deref().unwrap_or(args);
+    if setgid
+        && matches!(parsed.command(), Some("extension" | "extensions" | "ext"))
+        && parsed.subcommand() == Some("exec")
+    {
+        return Err(policy::setgid_block("gh extension exec".to_string()));
+    }
     policy::check(&parsed, current)?;
 
     let pr_create = is_pr_create(&parsed);
-    let needs_content = !parsed.slots.is_empty() || policy::is_gist_create(&parsed);
+    let needs_content =
+        !parsed.slots.is_empty() || !policy::uploaded_files(&parsed, current).is_empty();
 
-    if !needs_content && !pr_create {
-        return Ok(Plan::Exec { args: effective });
-    }
     if !needs_content {
-        // `gh pr create --fill` etc.: nothing to sanitize, but run as a
-        // child so the monitoring notice can be printed afterwards.
-        return Ok(Plan::Run {
-            args: current.to_vec(),
-            temp_files: sanitize::TempFiles::default(),
-            notices: Vec::new(),
-            pr_create,
-        });
+        // No config needed: only the built-in token formats are masked.
+        let masked = sanitize::mask_plain_args(current);
+        if pr_create {
+            // `gh pr create --fill` etc.: run as a child so the monitoring
+            // notice can be printed afterwards.
+            let mut args = current.to_vec();
+            for (i, arg) in masked {
+                args[i] = arg;
+            }
+            return Ok(Plan::Run {
+                args,
+                temp_files: sanitize::TempFiles::default(),
+                notices: Vec::new(),
+                pr_create,
+            });
+        }
+        if masked.is_empty() && effective.is_none() {
+            return Ok(Plan::Exec { args: None });
+        }
+        let mut args: Vec<OsString> = match &effective {
+            Some(expanded) => expanded.iter().map(OsString::from).collect(),
+            None => os_args.to_vec(),
+        };
+        for (i, arg) in masked {
+            args[i] = arg.into();
+        }
+        return Ok(Plan::Exec { args: Some(args) });
     }
 
     if os_args.iter().any(|a| a.to_str().is_none()) {
@@ -190,12 +225,22 @@ fn plan(args: &[String], os_args: &[OsString], strip_images: bool) -> Result<Pla
     }
 }
 
-/// Arguments with secrets masked, for audit entries of refused commands
-/// (the configured masker when available, otherwise the built-in baseline).
+/// Arguments for audit entries of refused commands, masked with the
+/// configured secrets when a config is available.
 fn masked_for_log(args: &[String]) -> Vec<String> {
-    let mut config = load_config().unwrap_or_default();
-    config.settings.log_masked_secrets = false;
-    SecretMasker::new(&config).mask_args(args).0
+    log_args(args, &load_config().unwrap_or_default())
+}
+
+/// Arguments with secrets masked for the audit log: `gh secret set --body`
+/// values, plus whatever `config` and the built-in baseline recognise. The
+/// fast path passes an empty config, so it never reads `.secrets.yaml`.
+fn log_args(args: &[String], config: &Config) -> Vec<String> {
+    let mut args = args.to_vec();
+    for (index, offset) in args::parse(&args).secret_values {
+        args[index].truncate(offset);
+        args[index].push_str("***");
+    }
+    SecretMasker::new(config).quiet().mask_args(&args).0
 }
 
 fn is_pr_create(parsed: &Parsed) -> bool {

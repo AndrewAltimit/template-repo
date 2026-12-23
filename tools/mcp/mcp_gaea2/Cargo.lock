@@ -1031,6 +1031,7 @@ dependencies = [
  "base64",
  "chrono",
  "clap",
+ "libc",
  "mcp-core",
  "rand",
  "serde",

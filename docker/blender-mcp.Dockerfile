@@ -79,7 +79,7 @@ RUN groupadd -g ${GROUP_ID} blender || true && \
     useradd -m -u ${USER_ID} -g ${GROUP_ID} blender || true
 
 # Create directories
-RUN mkdir -p /app /app/projects /app/assets /app/outputs /app/temp /app/templates /app/blender/scripts && \
+RUN mkdir -p /app /app/projects /app/assets /app/outputs /app/temp /app/blender/scripts && \
     chown -R blender:blender /app
 
 WORKDIR /app
@@ -100,7 +100,6 @@ ENV MCP_BLENDER_PROJECT_DIR=/app/projects
 ENV MCP_BLENDER_ASSETS_DIR=/app/assets
 ENV MCP_BLENDER_OUTPUT_DIR=/app/outputs
 ENV MCP_BLENDER_TEMP_DIR=/app/temp
-ENV MCP_BLENDER_TEMPLATES_DIR=/app/templates
 ENV MCP_BLENDER_SCRIPTS_DIR=/app/blender/scripts
 
 # Switch to non-root user

@@ -505,6 +505,142 @@ async fn reindex_makes_legacy_facts_searchable() {
     assert_eq!(s["memories"][0]["created_at"], "2025-01-01T00:00:00+00:00");
 }
 
+/// Runs a callback before each embedding call, to interleave other operations
+/// with a tool that is waiting for the model.
+struct HookEmbedder<F>(HashEmbedder, F);
+
+#[async_trait::async_trait]
+impl<F> Embedder for HookEmbedder<F>
+where
+    F: Fn(&[String]) + Send + Sync,
+{
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+    fn dimension(&self) -> usize {
+        self.0.dimension()
+    }
+    fn is_ready(&self) -> bool {
+        true
+    }
+    fn is_semantic(&self) -> bool {
+        false
+    }
+    async fn embed(&self, texts: Vec<String>) -> std::result::Result<Vec<Vec<f32>>, String> {
+        (self.1)(&texts);
+        self.0.embed(texts).await
+    }
+}
+
+#[tokio::test]
+async fn reindex_does_not_bring_back_deleted_facts() {
+    let store = Arc::new(InMemoryStore::default());
+    let coll = harness().service.records_collection("ns");
+    for id in ["keep", "gone"] {
+        store.insert_raw(&coll, id, id, meta(&[]), vec![]);
+    }
+    let (s, c) = (store.clone(), coll.clone());
+    let embedder = HookEmbedder(HashEmbedder::default(), move |_: &[String]| {
+        s.remove_raw(&c, "gone");
+    });
+    let service = MemoryService::new(&test_config(), store.clone(), Arc::new(embedder));
+    let r = service.reindex_namespace("ns").await.unwrap();
+    assert_eq!(r["reindexed"], 1);
+    assert_eq!(store.count(&coll).await.unwrap(), 1);
+    assert!(store.embedding_of(&coll, "keep").is_some());
+}
+
+#[tokio::test]
+async fn search_overlapping_a_write_is_not_cached() {
+    use std::sync::{OnceLock, Weak};
+    let service: Arc<OnceLock<Weak<MemoryService>>> = Arc::default();
+    let hook = service.clone();
+    let embedder = HookEmbedder(HashEmbedder::default(), move |texts: &[String]| {
+        if texts[0] == "query"
+            && let Some(svc) = hook.get().and_then(Weak::upgrade)
+        {
+            // Finished before the search queries the store.
+            std::thread::spawn(move || {
+                tokio::runtime::Runtime::new()
+                    .unwrap()
+                    .block_on(svc.delete_memories("ns", vec!["x".into()]))
+            })
+            .join()
+            .unwrap()
+            .unwrap();
+        }
+    });
+    let svc = Arc::new(MemoryService::new(
+        &test_config(),
+        Arc::new(InMemoryStore::default()),
+        Arc::new(embedder),
+    ));
+    service.set(Arc::downgrade(&svc)).unwrap();
+    for _ in 0..2 {
+        let r = svc.search("query", "ns", 5, None).await.unwrap();
+        assert_eq!(r["cached"], false);
+    }
+}
+
+#[tokio::test]
+async fn failed_write_still_invalidates_the_cache() {
+    let h = harness();
+    let search = json!({"query": "q", "namespace": "ns"});
+    h.call("search_memories", search).await;
+    assert_eq!(h.service.cache_size(), 1);
+    // The database may have applied a write whose response was lost.
+    h.store.set_offline(true);
+    let r = h
+        .call_raw("delete_memories", json!({"namespace": "ns", "ids": ["x"]}))
+        .await
+        .unwrap();
+    assert!(r.is_error);
+    assert_eq!(h.service.cache_size(), 0);
+}
+
+#[tokio::test]
+async fn secret_named_metadata_is_redacted() {
+    let h = harness();
+    let r = h
+        .call(
+            "store_event",
+            json!({"content": "x", "actor_id": "a", "session_id": "s",
+                   "metadata": {"password": "hunter2", "db": {"api_key": "hunter2", "port": 1}}}),
+        )
+        .await;
+    assert_eq!(r["redactions"], json!(["generic_secret"]));
+    let ev = h
+        .call(
+            "list_session_events",
+            json!({"actor_id": "a", "session_id": "s"}),
+        )
+        .await;
+    let m = &ev["events"][0]["metadata"];
+    assert_eq!(m["password"], "[REDACTED]");
+    // Nested values stay valid JSON.
+    let db: Value = serde_json::from_str(m["db"].as_str().unwrap()).unwrap();
+    assert_eq!(db, json!({"api_key": "[REDACTED]", "port": 1}));
+}
+
+#[tokio::test]
+async fn damaged_collection_does_not_hide_the_others() {
+    let h = harness();
+    for ns in ["bad", "good"] {
+        h.call("store_facts", json!({"facts": ["x"], "namespace": ns}))
+            .await;
+    }
+    h.store.set_damaged(&h.service.records_collection("bad"));
+    let r = h
+        .call("list_namespaces", json!({"include_stored": true}))
+        .await;
+    let stored = r["stored"].as_array().unwrap();
+    assert_eq!(stored.len(), 2, "{r}");
+    assert_eq!(stored[0]["namespace"], "bad");
+    assert_eq!(stored[0]["count"], Value::Null);
+    assert!(stored[0]["error"].is_string());
+    assert_eq!(stored[1]["count"], 1);
+}
+
 #[tokio::test]
 async fn embedder_mismatch_is_rejected() {
     let store = Arc::new(InMemoryStore::default());
@@ -662,6 +798,7 @@ async fn database_outage_is_reported_not_panicked() {
     assert_eq!(status["status"], "connected");
     assert_eq!(status["embedder"]["id"], "hash-v1-256");
     assert_eq!(status["embedder"]["dimension"], 256);
+    assert_eq!(status["provider"]["semantic_search"], false);
     assert_eq!(status["provider"]["collection_prefix"], "agent_memory");
     assert!(status["cache"]["enabled"].as_bool().unwrap());
 }

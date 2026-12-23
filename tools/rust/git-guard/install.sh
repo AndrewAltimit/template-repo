@@ -18,7 +18,9 @@ echo ""
 BINARY_PATH="${SCRIPT_DIR}/target/release/git"
 if command -v cargo >/dev/null 2>&1; then
     echo "Building git-guard (release)..."
-    (cd "$SCRIPT_DIR" && cargo build --release)
+    # --target-dir: a CARGO_TARGET_DIR in the environment must not leave an old
+    # binary at the path we install from.
+    (cd "$SCRIPT_DIR" && cargo build --release --target-dir "${SCRIPT_DIR}/target")
     echo "Build complete."
 elif [ -f "$BINARY_PATH" ]; then
     echo "WARNING: cargo not found; installing existing binary: $BINARY_PATH"

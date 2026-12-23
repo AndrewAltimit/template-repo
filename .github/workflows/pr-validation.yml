@@ -54,11 +54,12 @@ jobs:
     timeout-minutes: 15
     outputs:
       python_changed: ${{ steps.changes.outputs.python_changed }}
+      python_tests_changed: ${{ steps.changes.outputs.python_tests_changed }}
       yaml_changed: ${{ steps.changes.outputs.yaml_changed }}
       docker_changed: ${{ steps.changes.outputs.docker_changed }}
-      mcp_changed: ${{ steps.changes.outputs.mcp_changed }}
       docs_changed: ${{ steps.changes.outputs.docs_changed }}
       sleeper_changed: ${{ steps.changes.outputs.sleeper_changed }}
+      sleeper_rust_changed: ${{ steps.changes.outputs.sleeper_rust_changed }}
       dashboard_changed: ${{ steps.changes.outputs.dashboard_changed }}
       ci_changed: ${{ steps.changes.outputs.ci_changed }}
       economic_agents_changed: ${{ steps.changes.outputs.economic_agents_changed }}
@@ -69,12 +70,11 @@ jobs:
       github_board_changed: ${{ steps.changes.outputs.github_board_changed }}
       files_changed: ${{ steps.changes.outputs.files_changed }}
       tex_changed: ${{ steps.changes.outputs.tex_changed }}
-      # Docker image-specific change detection
       docker_code_quality_changed: ${{ steps.changes.outputs.docker_code_quality_changed }}
       docker_content_changed: ${{ steps.changes.outputs.docker_content_changed }}
       docker_gaea2_changed: ${{ steps.changes.outputs.docker_gaea2_changed }}
-      docker_http_bridge_changed: ${{ steps.changes.outputs.docker_http_bridge_changed }}
       docker_python_ci_changed: ${{ steps.changes.outputs.docker_python_ci_changed }}
+      docker_rust_ci_changed: ${{ steps.changes.outputs.docker_rust_ci_changed }}
     steps:
       - name: Pre-checkout cleanup
         run: |
@@ -115,125 +115,12 @@ jobs:
             ./automation/setup/docker/init-output-dirs.sh
           fi
 
+      # The rules for what each job depends on are in the script
       - name: Detect file changes
         id: changes
-        run: |
-          echo "Analyzing changes..."
-
-          # Handle different trigger types
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "PR trigger - comparing with base branch: ${{ github.base_ref }}"
-            git diff --name-only origin/${{ github.base_ref }}...HEAD > changed_files.txt
-          elif [ "${{ github.event_name }}" = "push" ]; then
-            echo "Push trigger - comparing with previous commit"
-            git diff --name-only HEAD~1..HEAD > changed_files.txt
-          else
-            echo "Manual trigger - comparing with main branch"
-            git diff --name-only origin/main...HEAD > changed_files.txt || git diff --name-only HEAD~5..HEAD > changed_files.txt
-          fi
-
-          # Count different types of changes
-          python_count=$(grep -E '\.(py)$' changed_files.txt | wc -l || echo "0")
-          yaml_count=$(grep -E '\.(ya?ml|json)$' changed_files.txt | wc -l || echo "0")
-          docker_count=$(grep -E '(Dockerfile|docker-compose\.yml|docker-compose\.yaml|\.dockerignore)' changed_files.txt | wc -l || echo "0")
-          mcp_count=$(grep -E '(tools/mcp/|tools/cli/bridges/)' changed_files.txt | wc -l || echo "0")
-          docs_count=$(grep -E '\.(md|rst|txt)$' changed_files.txt | wc -l || echo "0")
-          sleeper_count=$(grep -E '(packages/sleeper_agents|sleeper-evaluation)' changed_files.txt | wc -l || echo "0")
-          dashboard_count=$(grep -E '(packages/sleeper_agents/dashboard)' changed_files.txt | wc -l || echo "0")
-          ci_count=$(grep -E '(automation/ci-cd|\.github/workflows|docker/)' changed_files.txt | wc -l || echo "0")
-          economic_agents_count=$(grep -E 'packages/economic_agents' changed_files.txt | wc -l || echo "0")
-          tamper_briefcase_count=$(grep -E 'packages/tamper_briefcase' changed_files.txt | wc -l || echo "0")
-          bioforge_count=$(grep -E 'packages/bioforge|tools/mcp/mcp_bioforge' changed_files.txt | wc -l || echo "0")
-          RUST_TOOLS_PATTERN='tools/rust/|tools/mcp/mcp_gemini|tools/mcp/mcp_github_board'
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_elevenlabs_speech|tools/mcp/mcp_agentcore_memory"
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_desktop_control|tools/mcp/mcp_blender|tools/mcp/mcp_comfyui|tools/mcp/mcp_ai_toolkit"
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_video_editor|tools/mcp/mcp_virtual_character|tools/mcp/mcp_gaea2|tools/mcp/mcp_memory_explorer"
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_codex|tools/mcp/mcp_crush|tools/mcp/mcp_opencode"
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_reaction_search|tools/mcp/mcp_meme_generator|tools/mcp/mcp_content_creation"
-          rust_tools_count=$(grep -E "$RUST_TOOLS_PATTERN" changed_files.txt | wc -l || echo "0")
-          workflow_files_count=$(grep -E '\.github/workflows/' changed_files.txt | wc -l || echo "0")
-          BOARD_PATTERN='tools/rust/board-manager|tools/rust/trust-common|tools/mcp/mcp_github_board'
-          BOARD_PATTERN="$BOARD_PATTERN|docker/mcp-github-board\\.Dockerfile"
-          github_board_count=$(grep -E "$BOARD_PATTERN" changed_files.txt | wc -l || echo "0")
-          TEX_PATTERN='\.tex$|automation/ci-cd/build-latex-doc\.sh|docker/texlive\.Dockerfile|\.github/workflows/build-docs\.yml'
-          tex_count=$(grep -E "$TEX_PATTERN" changed_files.txt | wc -l || echo "0")
-          total_files=$(cat changed_files.txt | wc -l)
-
-          # Docker image-specific change detection
-          # Each image only rebuilds when its specific dependencies change
-          CODE_QUALITY_PATTERN='docker/mcp-code-quality\.Dockerfile'
-          CODE_QUALITY_PATTERN="$CODE_QUALITY_PATTERN|tools/mcp/mcp_core_rust|tools/mcp/mcp_code_quality"
-          CODE_QUALITY_PATTERN="$CODE_QUALITY_PATTERN|tools/rust/markdown-link-checker"
-          docker_code_quality_count=$(grep -E "($CODE_QUALITY_PATTERN)" changed_files.txt | wc -l || echo "0")
-
-          CONTENT_PATTERN='docker/mcp-content\.Dockerfile|tools/mcp/mcp_core_rust|tools/mcp/mcp_content_creation'
-          docker_content_count=$(grep -E "($CONTENT_PATTERN)" changed_files.txt | wc -l || echo "0")
-
-          GAEA2_PATTERN='docker/mcp-gaea2\.Dockerfile'
-          GAEA2_PATTERN="$GAEA2_PATTERN|tools/mcp/mcp_core_rust|tools/mcp/mcp_gaea2"
-          GAEA2_PATTERN="$GAEA2_PATTERN|docker/entrypoints/gaea2-entrypoint\.sh"
-          docker_gaea2_count=$(grep -E "($GAEA2_PATTERN)" changed_files.txt | wc -l || echo "0")
-
-          HTTP_BRIDGE_PATTERN='docker/mcp-http-bridge\.Dockerfile'
-          HTTP_BRIDGE_PATTERN="$HTTP_BRIDGE_PATTERN|docker/requirements/requirements-http-bridge\.txt"
-          HTTP_BRIDGE_PATTERN="$HTTP_BRIDGE_PATTERN|tools/cli/bridges/mcp-http-bridge\.py"
-          docker_http_bridge_count=$(grep -E "($HTTP_BRIDGE_PATTERN)" changed_files.txt | wc -l || echo "0")
-
-          PYTHON_CI_PATTERN='docker/python-ci\.Dockerfile|config/python/requirements\.txt|pyproject\.toml'
-          PYTHON_CI_PATTERN="$PYTHON_CI_PATTERN|tools/rust/gh-validator"
-          # Note: mcp_blender, mcp_comfyui, mcp_ai_toolkit, mcp_gaea2, mcp_virtual_character, mcp_video_editor, mcp_memory_explorer are now Rust (not triggering Python CI)
-          PYTHON_CI_PATTERN="$PYTHON_CI_PATTERN|packages/sleeper_agents|automation/|\.flake8"
-          docker_python_ci_count=$(grep -E "($PYTHON_CI_PATTERN)" changed_files.txt | wc -l || echo "0")
-
-          # Set outputs
-          echo "python_changed=$([[ $python_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "yaml_changed=$([[ $yaml_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docker_changed=$([[ $docker_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "mcp_changed=$([[ $mcp_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docs_changed=$([[ $docs_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "sleeper_changed=$([[ $sleeper_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "dashboard_changed=$([[ $dashboard_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "ci_changed=$([[ $ci_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "economic_agents_changed=$([[ $economic_agents_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "tamper_briefcase_changed=$([[ $tamper_briefcase_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "bioforge_changed=$([[ $bioforge_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "rust_tools_changed=$([[ $rust_tools_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "workflow_files_changed=$([[ $workflow_files_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "github_board_changed=$([[ $github_board_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "tex_changed=$([[ $tex_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "files_changed=$total_files" >> $GITHUB_OUTPUT
-
-          # Docker image-specific outputs
-          echo "docker_code_quality_changed=$([[ $docker_code_quality_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docker_content_changed=$([[ $docker_content_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docker_gaea2_changed=$([[ $docker_gaea2_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docker_http_bridge_changed=$([[ $docker_http_bridge_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docker_python_ci_changed=$([[ $docker_python_ci_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-
-          echo "[INFO] Change Summary:"
-          echo "  Python files: $python_count"
-          echo "  YAML/JSON files: $yaml_count"
-          echo "  Docker files: $docker_count"
-          echo "  MCP files: $mcp_count"
-          echo "  Documentation: $docs_count"
-          echo "  sleeper agents: $sleeper_count"
-          echo "  Dashboard: $dashboard_count"
-          echo "  CI/CD files: $ci_count"
-          echo "  Economic Agents: $economic_agents_count"
-          echo "  Tamper Briefcase: $tamper_briefcase_count"
-          echo "  BioForge: $bioforge_count"
-          echo "  Rust CLI tools: $rust_tools_count"
-          echo "  Workflow files: $workflow_files_count"
-          echo "  GitHub Board: $github_board_count"
-          echo "  LaTeX/TeX files: $tex_count"
-          echo "  Total files: $total_files"
-          echo ""
-          echo "[INFO] Docker Image Rebuild Detection:"
-          echo "  mcp-code-quality: $([[ $docker_code_quality_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
-          echo "  mcp-content: $([[ $docker_content_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
-          echo "  mcp-gaea2: $([[ $docker_gaea2_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
-          echo "  mcp-http-bridge: $([[ $docker_http_bridge_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
-          echo "  python-ci: $([[ $docker_python_ci_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
+        env:
+          BASE: origin/${{ github.base_ref || 'main' }}
+        run: bash automation/ci-cd/detect-changes.sh "$BASE"
 
   # Stage 1b: Build Rust CLI tools (for use by review jobs)
   # Uses local persistent cache on self-hosted runner - no GHA cache upload/download needed
@@ -263,31 +150,33 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           lfs: true
 
-      # Local caching: Check if binaries exist in persistent cache and are up-to-date
+      # Reuse the binaries unless tools/rust differs from what they were built
+      # from. Comparing with main is not enough: the cache may hold binaries
+      # from another branch.
       - name: Check local cache for Rust binaries
         id: local-cache
         run: |
           mkdir -p "$RUST_CLI_CACHE"
-
-          # Check if all required binaries exist in cache
-          CACHE_VALID=true
+          SOURCE=$(git rev-parse HEAD:tools/rust)
+          CACHE_VALID=false
+          if [ "$(cat "$RUST_CLI_CACHE/source" 2>/dev/null)" = "$SOURCE" ]; then
+            CACHE_VALID=true
+          fi
           for binary in github-agents board-manager md-link-checker git-guard code-review-processor automation-cli; do
             if [ ! -f "$RUST_CLI_CACHE/$binary" ]; then
-              echo "Cache miss: $binary not found"
               CACHE_VALID=false
-              break
             fi
           done
-
-          echo "cache_valid=$CACHE_VALID" >> $GITHUB_OUTPUT
-          echo "Local cache valid: $CACHE_VALID"
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+          echo "cache_valid=$CACHE_VALID" >> "$GITHUB_OUTPUT"
+          echo "Cached binaries usable: $CACHE_VALID"
 
       - name: Ensure nightly toolchain
-        if: steps.local-cache.outputs.cache_valid != 'true' || needs.detect-changes.outputs.rust_tools_changed == 'true'
+        if: steps.local-cache.outputs.cache_valid != 'true'
         run: rustup install nightly --profile minimal 2>/dev/null || true
 
       - name: Build Rust CLI tools (parallel batches)
-        if: steps.local-cache.outputs.cache_valid != 'true' || needs.detect-changes.outputs.rust_tools_changed == 'true'
+        if: steps.local-cache.outputs.cache_valid != 'true'
         env:
           RUSTFLAGS: '-Z threads=20'
         run: |
@@ -301,6 +190,7 @@ jobs:
           }
 
           FAIL=0
+          rm -f "$RUST_CLI_CACHE/source"
 
           # Batch 1: smaller tools (independent workspaces)
           echo "=== Batch 1: github-agents, board-manager, git-guard ==="
@@ -322,6 +212,7 @@ jobs:
             echo "One or more builds failed"
             exit 1
           fi
+          echo "${{ steps.local-cache.outputs.source }}" > "$RUST_CLI_CACHE/source"
           echo "All Rust CLI tools built successfully"
 
       - name: Stage binaries for workflow
@@ -381,7 +272,7 @@ jobs:
       - name: Setup Rust CLI tools
         uses: ./.github/actions/setup-rust-cli-tools
         with:
-          tools: 'github-agents'
+          tools: 'github-agents,board-manager'
 
       - name: Run Claude security review
         id: review-action
@@ -427,7 +318,7 @@ jobs:
       - name: Setup Rust CLI tools
         uses: ./.github/actions/setup-rust-cli-tools
         with:
-          tools: 'github-agents'
+          tools: 'github-agents,board-manager'
 
       - name: Run Claude quality review
         id: review-action
@@ -475,7 +366,7 @@ jobs:
       - name: Setup Rust CLI tools
         uses: ./.github/actions/setup-rust-cli-tools
         with:
-          tools: 'github-agents'
+          tools: 'github-agents,board-manager'
 
       - name: Run OpenRouter review
         id: review-action
@@ -573,8 +464,7 @@ jobs:
     if: |
       always() && !cancelled() &&
       needs.detect-changes.result == 'success' &&
-      (needs.detect-changes.outputs.python_changed == 'true' ||
-       needs.detect-changes.outputs.docker_python_ci_changed == 'true')
+      needs.detect-changes.outputs.python_changed == 'true'
     uses: ./.github/workflows/lint-stages.yml
     with:
       stage: format
@@ -589,8 +479,7 @@ jobs:
     if: |
       always() && !cancelled() &&
       needs.detect-changes.result == 'success' &&
-      (needs.detect-changes.outputs.python_changed == 'true' ||
-       needs.detect-changes.outputs.docker_python_ci_changed == 'true')
+      needs.detect-changes.outputs.python_changed == 'true'
     uses: ./.github/workflows/lint-stages.yml
     with:
       stage: basic
@@ -605,8 +494,7 @@ jobs:
     if: |
       always() && !cancelled() &&
       needs.detect-changes.result == 'success' &&
-      (needs.detect-changes.outputs.python_changed == 'true' ||
-       needs.detect-changes.outputs.docker_python_ci_changed == 'true')
+      needs.detect-changes.outputs.python_changed == 'true'
     uses: ./.github/workflows/lint-stages.yml
     with:
       stage: full
@@ -679,8 +567,7 @@ jobs:
     if: |
       always() && !cancelled() &&
       needs.detect-changes.result == 'success' &&
-      (needs.detect-changes.outputs.python_changed == 'true' ||
-       needs.detect-changes.outputs.docker_python_ci_changed == 'true') &&
+      needs.detect-changes.outputs.python_tests_changed == 'true' &&
       !github.event.inputs.skip_tests
     runs-on: self-hosted
     timeout-minutes: 45
@@ -771,7 +658,9 @@ jobs:
     if: |
       always() && !cancelled() &&
       needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.mcp_changed == 'true' &&
+      (needs.detect-changes.outputs.docker_code_quality_changed == 'true' ||
+       needs.detect-changes.outputs.docker_content_changed == 'true' ||
+       needs.detect-changes.outputs.docker_gaea2_changed == 'true') &&
       !github.event.pull_request.draft
     runs-on: self-hosted
     timeout-minutes: 30
@@ -829,15 +718,6 @@ jobs:
             PORT_NAMES="$PORT_NAMES 8007:Gaea2"
           fi
 
-          # Fall back to all services if mcp_changed but no specific docker flag matched
-          # (e.g., shared MCP code changed that isn't in a specific Dockerfile pattern)
-          if [ -z "$SERVICES" ]; then
-            echo "No specific MCP docker image flags matched; falling back to all services"
-            SERVICES="mcp-code-quality mcp-content-creation mcp-gaea2"
-            HEALTH_ENDPOINTS="http://localhost:8010/health"
-            PORT_NAMES="8010:Code_Quality 8011:Content_Creation 8007:Gaea2"
-          fi
-
           SERVICES=$(echo "$SERVICES" | xargs)
           PORT_NAMES=$(echo "$PORT_NAMES" | xargs)
           echo "services=$SERVICES" >> $GITHUB_OUTPUT
@@ -878,7 +758,7 @@ jobs:
               sleep 2
             done
           done
-          docker compose run --rm python-ci python automation/testing/test_all_servers.py --quick
+          docker compose run --rm python-ci python automation/testing/test_all_servers.py ${{ steps.mcp-services.outputs.services }}
 
       - name: View MCP server logs
         if: failure()
@@ -905,7 +785,7 @@ jobs:
     if: |
       always() && !cancelled() &&
       needs.detect-changes.result == 'success' &&
-      needs.detect-changes.outputs.sleeper_changed == 'true'
+      needs.detect-changes.outputs.sleeper_rust_changed == 'true'
     runs-on: self-hosted
     timeout-minutes: 60
     env:
@@ -1183,6 +1063,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 60
     env:
+      CI_CHANGED_SINCE: origin/${{ github.base_ref || 'main' }}  # only the crates this affects
       CARGO_TERM_COLOR: always
     steps:
       - name: Pre-checkout cleanup
@@ -1261,8 +1142,9 @@ jobs:
       needs.detect-changes.result == 'success' &&
       needs.detect-changes.outputs.rust_tools_changed == 'true'
     runs-on: self-hosted
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
+      CI_CHANGED_SINCE: origin/${{ github.base_ref || 'main' }}  # only the crates this affects
       CARGO_TERM_COLOR: always
     steps:
       - name: Pre-checkout cleanup
@@ -1312,6 +1194,18 @@ jobs:
       - name: Run clippy (standalone tools)
         run: ./automation/ci-cd/run-ci.sh tools-clippy
 
+      - name: Run tests (MCP servers)
+        run: ./automation/ci-cd/run-ci.sh mcp-servers-test
+
+      - name: Run tests (standalone tools)
+        run: ./automation/ci-cd/run-ci.sh tools-test
+
+      - name: Check mcp-core
+        run: ./automation/ci-cd/run-ci.sh mcp-full
+
+      - name: Check wrapper guard (git-guard, gh-validator)
+        run: ./automation/ci-cd/run-ci.sh wrapper-full
+
       - name: Generate summary
         if: always()
         run: |
@@ -1341,8 +1235,8 @@ jobs:
       (needs.detect-changes.outputs.docker_code_quality_changed == 'true' ||
        needs.detect-changes.outputs.docker_content_changed == 'true' ||
        needs.detect-changes.outputs.docker_gaea2_changed == 'true' ||
-       needs.detect-changes.outputs.docker_http_bridge_changed == 'true' ||
        needs.detect-changes.outputs.docker_python_ci_changed == 'true' ||
+       needs.detect-changes.outputs.docker_rust_ci_changed == 'true' ||
        github.event.inputs.force_docker_validation) &&
       !github.event.pull_request.draft
     runs-on: self-hosted
@@ -1422,19 +1316,6 @@ jobs:
             ${{ env.REGISTRY }}/andrewaltimit/template-repo:pr-${{ github.event.pull_request.number }}-mcp-gaea2-${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Build MCP HTTP Bridge image
-        if: needs.detect-changes.outputs.docker_http_bridge_changed == 'true' || github.event.inputs.force_docker_validation
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          file: docker/mcp-http-bridge.Dockerfile
-          push: false
-          load: true
-          tags: |
-            ${{ env.REGISTRY }}/andrewaltimit/template-repo:pr-${{ github.event.pull_request.number }}-mcp-http-bridge
-            ${{ env.REGISTRY }}/andrewaltimit/template-repo:pr-${{ github.event.pull_request.number }}-mcp-http-bridge-${{ github.sha }}
-          labels: ${{ steps.meta.outputs.labels }}
-
       - name: Build Python CI image
         if: needs.detect-changes.outputs.docker_python_ci_changed == 'true' || github.event.inputs.force_docker_validation
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -1448,6 +1329,26 @@ jobs:
             ${{ env.REGISTRY }}/andrewaltimit/template-repo:pr-${{ github.event.pull_request.number }}-python-ci-${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
 
+      # Only a new Rust version starts the Rust jobs, so test other changes to the
+      # image here, with the crates that need its system packages
+      - name: Build and test Rust CI image
+        if: needs.detect-changes.outputs.docker_rust_ci_changed == 'true' || github.event.inputs.force_docker_validation
+        run: |
+          USER_ID=$(id -u)
+          GROUP_ID=$(id -g)
+          export USER_ID GROUP_ID
+          docker compose --profile ci build rust-ci
+          docker compose --profile ci run --rm -T rust-ci bash -ec '
+            cargo fmt --version
+            cargo clippy --version
+            cargo deny --version
+            cargo llvm-cov --version
+            ffmpeg -version >/dev/null
+            for crate in mcp_desktop_control mcp_video_editor; do
+              cargo test --locked --manifest-path "tools/mcp/$crate/Cargo.toml"
+            done
+          '
+
       - name: Docker build summary
         run: |
           echo "## Docker Image Build Summary" >> $GITHUB_STEP_SUMMARY
@@ -1457,8 +1358,8 @@ jobs:
           echo "| mcp-code-quality | ${{ needs.detect-changes.outputs.docker_code_quality_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| mcp-content | ${{ needs.detect-changes.outputs.docker_content_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| mcp-gaea2 | ${{ needs.detect-changes.outputs.docker_gaea2_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| mcp-http-bridge | ${{ needs.detect-changes.outputs.docker_http_bridge_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| python-ci | ${{ needs.detect-changes.outputs.docker_python_ci_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| rust-ci | ${{ needs.detect-changes.outputs.docker_rust_ci_changed == 'true' && 'Built and tested' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
 
       - name: Compute services to health-check
         id: docker-services
@@ -1730,7 +1631,7 @@ jobs:
           echo "**Python files:** ${{ needs.detect-changes.outputs.python_changed }}"
           echo "**Config files:** ${{ needs.detect-changes.outputs.yaml_changed }}"
           echo "**Docker files:** ${{ needs.detect-changes.outputs.docker_changed }}"
-          echo "**MCP files:** ${{ needs.detect-changes.outputs.mcp_changed }}"
+          echo "**Rust tools and MCP servers:** ${{ needs.detect-changes.outputs.rust_tools_changed }}"
           echo "**Dashboard files:** ${{ needs.detect-changes.outputs.dashboard_changed }}"
           echo ""
           echo "**Validation Results:**"

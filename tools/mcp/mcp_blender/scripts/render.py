@@ -20,6 +20,7 @@ from mcp_common import (  # noqa: E402  pylint: disable=wrong-import-position
     open_project,
     resolve_engine,
     run,
+    safe_file_part,
     update_status,
 )
 
@@ -29,8 +30,30 @@ IMAGE_FORMATS = {"PNG": "PNG", "JPEG": "JPEG", "JPG": "JPEG", "EXR": "OPEN_EXR",
 VIDEO_CONTAINERS = {"MP4": "MPEG4", "AVI": "AVI", "MOV": "QUICKTIME", "MKV": "MKV", "WEBM": "WEBM"}
 
 
+def enable_gpu():
+    """Turn on the first available Cycles GPU backend; returns its name or None.
+
+    ``cycles.device = "GPU"`` alone is not enough: under ``--factory-startup``
+    no compute device is enabled and Cycles silently renders on the CPU.
+    """
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for backend in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+        try:
+            prefs.compute_device_type = backend
+        except TypeError:  # not compiled into this build
+            continue
+        prefs.refresh_devices()
+        if any(device.type == backend for device in prefs.devices):
+            for device in prefs.devices:
+                device.use = device.type == backend
+            return backend
+    prefs.compute_device_type = "NONE"
+    return None
+
+
 def configure_render(scene, settings, default_engine, default_samples):
-    """Apply engine, resolution and sample settings shared by every render op."""
+    """Apply the settings shared by every render op; returns extra result fields."""
+    report = {}
     scene.render.engine = resolve_engine(settings.get("engine"), default_engine)
     resolution = settings.get("resolution")
     if resolution:
@@ -44,11 +67,16 @@ def configure_render(scene, settings, default_engine, default_samples):
     if scene.render.engine == "CYCLES":
         scene.cycles.samples = samples
         scene.cycles.use_denoising = bool(settings.get("denoise", True))
-        scene.cycles.device = "GPU" if settings.get("use_gpu") else "CPU"
+        backend = enable_gpu() if settings.get("use_gpu") else None
+        scene.cycles.device = "GPU" if backend else "CPU"
+        report["device"] = backend or "CPU"
+        if settings.get("use_gpu") and not backend:
+            report["warning"] = "use_gpu was requested but Cycles found no usable GPU; rendered on the CPU"
     elif is_eevee(scene.render.engine):
         scene.eevee.taa_render_samples = samples
     if "film_transparent" in settings:
         scene.render.film_transparent = bool(settings["film_transparent"])
+    return report
 
 
 def set_image_format(scene, fmt):
@@ -70,7 +98,7 @@ def render_image(args, job_id):
     open_project(args.get("project"))
     scene = bpy.context.scene
     settings = args.get("settings") or {}
-    configure_render(scene, settings, "CYCLES", 128)
+    report = configure_render(scene, settings, "CYCLES", 128)
     set_image_format(scene, settings.get("format", "PNG"))
     require_camera(scene)
 
@@ -87,7 +115,7 @@ def render_image(args, job_id):
     if not Path(output_path).is_file():
         raise ScriptError(f"Render finished but no image was written to {output_path}")
     update_status(job_id, "COMPLETED", 100, "Render complete", output_path=output_path)
-    return {"success": True, "output_path": output_path, "frame": frame, "engine": scene.render.engine}
+    return {"success": True, "output_path": output_path, "frame": frame, "engine": scene.render.engine, **report}
 
 
 def render_animation(args, job_id):
@@ -95,7 +123,7 @@ def render_animation(args, job_id):
     open_project(args.get("project"))
     scene = bpy.context.scene
     settings = args.get("settings") or {}
-    configure_render(scene, settings, "EEVEE", 64)
+    report = configure_render(scene, settings, "EEVEE", 64)
     require_camera(scene)
 
     start = int(args.get("start_frame", scene.frame_start))
@@ -121,7 +149,7 @@ def render_animation(args, job_id):
         Path(output_base).parent.mkdir(parents=True, exist_ok=True)
         scene.render.image_settings.file_format = "FFMPEG"
         scene.render.ffmpeg.format = container
-        scene.render.ffmpeg.codec = "VP9" if container == "WEBM" else "H264"
+        scene.render.ffmpeg.codec = "WEBM" if container == "WEBM" else "H264"  # "WEBM" is VP9
         scene.render.ffmpeg.constant_rate_factor = "MEDIUM"
         output_path = f"{output_base}.{output_format.lower()}"
         scene.render.use_file_extension = False
@@ -140,8 +168,10 @@ def render_animation(args, job_id):
 
     if output_format != "FRAMES" and not Path(output_path).is_file():
         raise ScriptError(f"Animation render finished but {output_path} was not written")
+    if rendered["count"] < total:
+        raise ScriptError(f"Only {rendered['count']} of {total} frames were written to {output_path}")
     update_status(job_id, "COMPLETED", 100, "Animation render complete", output_path=output_path)
-    return {"success": True, "output_path": output_path, "frames": total, "format": output_format}
+    return {"success": True, "output_path": output_path, "frames": total, "format": output_format, **report}
 
 
 def batch_render(args, job_id):  # noqa: C901
@@ -149,7 +179,7 @@ def batch_render(args, job_id):  # noqa: C901
     open_project(args.get("project"))
     scene = bpy.context.scene
     settings = args.get("settings") or {}
-    configure_render(scene, settings, "CYCLES", 128)
+    report = configure_render(scene, settings, "CYCLES", 128)
     fmt = set_image_format(scene, settings.get("format", "PNG"))
     extension = {"PNG": "png", "JPEG": "jpg", "OPEN_EXR": "exr", "TIFF": "tif"}[fmt]
     scene.render.use_file_extension = False
@@ -189,13 +219,15 @@ def batch_render(args, job_id):  # noqa: C901
                 scene.camera = cam
                 for frame in frames:
                     scene.frame_set(frame)
-                    parts = [cam.name.replace(" ", "_")]
+                    parts = [safe_file_part(cam.name)]
                     if layer is not None:
-                        parts.append(layer.replace(" ", "_"))
+                        parts.append(safe_file_part(layer))
                     parts.append(f"frame_{frame:04d}")
                     output_file = os.path.join(output_dir, "_".join(parts) + f".{extension}")
                     scene.render.filepath = output_file
                     bpy.ops.render.render(write_still=True)
+                    if not Path(output_file).is_file():
+                        raise ScriptError(f"Render finished but no image was written to {output_file}")
                     output_files.append(output_file)
                     done += 1
                     update_status(job_id, "RUNNING", min(99, int(done * 100 / total)), f"Rendered {done}/{total}")
@@ -204,7 +236,7 @@ def batch_render(args, job_id):  # noqa: C901
             view_layer.use = original_use.get(view_layer.name, True)
 
     update_status(job_id, "COMPLETED", 100, f"Batch render complete: {len(output_files)} images", output_path=output_dir)
-    return {"success": True, "output_path": output_dir, "output_files": output_files}
+    return {"success": True, "output_path": output_dir, "output_files": output_files, **report}
 
 
 def main():

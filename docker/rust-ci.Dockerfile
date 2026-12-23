@@ -9,6 +9,7 @@ FROM rust:1.99-slim
 
 # Install system dependencies with BuildKit cache
 # X11 deps needed by mcp-desktop-control (x11rb crate)
+# ffmpeg and a font: mcp-video-editor skips its render tests without them
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
@@ -21,6 +22,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libxcursor-dev \
     libxinerama-dev \
     clang \
+    ffmpeg \
+    fonts-dejavu-core \
     git \
     && rm -rf /var/lib/apt/lists/*
 

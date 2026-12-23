@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::audio::{pcm_to_wav, AudioFormat, AudioHandler, AudioValidator};
+use crate::backends::movement::{parse_parameters, validate_param_name};
 use crate::types::{
     AudioData, CanonicalAnimationData, EmotionType, EventType, GestureType, SequenceEvent,
 };
@@ -18,6 +19,9 @@ use crate::types::{
 pub const MAX_PARALLEL_DEPTH: usize = 3;
 /// Maximum number of children in one parallel event.
 pub const MAX_PARALLEL_CHILDREN: usize = 32;
+
+/// Longest time (seconds) accepted in a sequence event.
+const MAX_EVENT_SECS: f64 = 86_400.0;
 
 /// Deserialize tool arguments into `T`, mapping errors to a readable message.
 /// A `null` argument object is treated as `{}`.
@@ -38,11 +42,13 @@ fn check_unit(name: &str, v: f32) -> Result<f32, String> {
     }
 }
 
-fn check_non_negative(name: &str, v: f64) -> Result<f64, String> {
-    if v.is_finite() && v >= 0.0 {
+fn check_seconds(name: &str, v: f64) -> Result<f64, String> {
+    if (0.0..=MAX_EVENT_SECS).contains(&v) {
         Ok(v)
     } else {
-        Err(format!("{name} must be a non-negative number, got {v}"))
+        Err(format!(
+            "{name} must be between 0 and {MAX_EVENT_SECS} seconds, got {v}"
+        ))
     }
 }
 
@@ -55,7 +61,7 @@ pub struct AnimationSpec {
     pub emotion_intensity: Option<f32>,
     pub gesture: Option<String>,
     pub gesture_intensity: Option<f32>,
-    /// Movement / `avatar_params` map (validated by the backend).
+    /// Movement / `avatar_params` map.
     pub parameters: Option<HashMap<String, Value>>,
     /// Blend shape name -> weight (0..1), sent as `BlendShape_<name>`.
     pub blend_shapes: Option<HashMap<String, f32>>,
@@ -84,10 +90,12 @@ impl AnimationSpec {
                 check_unit("gesture_intensity", self.gesture_intensity.unwrap_or(1.0))?;
         }
         if let Some(p) = &self.parameters {
+            parse_parameters(p).map_err(|e| e.to_string())?;
             anim.parameters = p.clone();
         }
         if let Some(b) = &self.blend_shapes {
             for (name, v) in b {
+                validate_param_name(name).map_err(|e| e.to_string())?;
                 check_unit(&format!("blend_shapes.{name}"), *v)?;
             }
             anim.blend_shapes = b.clone();
@@ -99,6 +107,7 @@ impl AnimationSpec {
 /// One sequence event as accepted by `add_sequence_event` (and nested in
 /// `parallel_events`).
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EventSpec {
     pub event_type: String,
     /// Seconds from sequence start (children of a parallel event inherit the
@@ -142,7 +151,12 @@ pub async fn prepare_audio(
     let mut bytes = handler.load(audio_data).await?;
     let detected = AudioValidator::detect_format(&bytes);
 
-    let format = if requested == Some(AudioFormat::Pcm) && detected == AudioFormat::Unknown {
+    // PCM starting with the sample -1 (ff ff) looks like an MPEG frame, so only
+    // a real signature overrides a declared `pcm`.
+    let is_pcm = requested == Some(AudioFormat::Pcm)
+        && (detected == AudioFormat::Unknown
+            || (detected == AudioFormat::Mp3 && !bytes.starts_with(b"ID3")));
+    let format = if is_pcm {
         let rate = sample_rate.unwrap_or(44_100);
         if !(8_000..=192_000).contains(&rate) {
             return Err(format!("sample_rate must be 8000-192000, got {rate}"));
@@ -176,13 +190,19 @@ pub async fn build_event(
     depth: usize,
 ) -> Result<SequenceEvent, String> {
     let event_type: EventType = spec.event_type.parse()?;
-    let timestamp = check_non_negative(
+    let timestamp = check_seconds(
         "timestamp",
-        spec.timestamp.or(parent_timestamp).unwrap_or(0.0),
+        parent_timestamp.or(spec.timestamp).unwrap_or(0.0),
     )?;
+    if spec.timestamp.is_some_and(|t| t != 0.0 && t != timestamp) {
+        return Err(format!(
+            "parallel_events fire at their parent's timestamp ({timestamp}); omit the child's \
+             timestamp, or add it as a separate event"
+        ));
+    }
     let mut event = SequenceEvent::new(event_type, timestamp);
     if let Some(d) = spec.duration {
-        event.duration = Some(check_non_negative("duration", d)?);
+        event.duration = Some(check_seconds("duration", d)?);
     }
 
     match event_type {
@@ -216,7 +236,7 @@ pub async fn build_event(
                 .filter(|p| !p.is_empty())
                 .ok_or("movement events need non-empty 'movement_params'")?;
             // Validate now (same rules the backend applies).
-            crate::backends::movement::parse_movement(&params).map_err(|e| e.to_string())?;
+            parse_parameters(&params).map_err(|e| e.to_string())?;
             event.movement_params = Some(params);
         },
         EventType::Audio => {
@@ -241,7 +261,7 @@ pub async fn build_event(
                 .wait_duration
                 .or(spec.duration)
                 .ok_or("wait events need 'wait_duration' (seconds)")?;
-            event.wait_duration = Some(check_non_negative("wait_duration", w)?);
+            event.wait_duration = Some(check_seconds("wait_duration", w)?);
         },
         EventType::Parallel => {
             if depth >= MAX_PARALLEL_DEPTH {
@@ -375,12 +395,29 @@ mod tests {
             json!({"event_type": "loop_start", "timestamp": 0}),
             json!({"event_type": "dance", "timestamp": 0}),
             json!({"event_type": "wait", "timestamp": -1, "wait_duration": 1}),
+            // Too long for a Duration; used to kill the player task.
+            json!({"event_type": "wait", "timestamp": 1e300, "wait_duration": 1}),
+            json!({"event_type": "wait", "timestamp": 0, "wait_duration": 1e300}),
+            json!({"event_type": "movement", "timestamp": 0, "movement_params": {"move_foward": 1}}),
+            json!({"event_type": "movement", "timestamp": 0, "movement_params": {"avatar_params": {"a b": 1}}}),
+            json!({"event_type": "animation", "timestamp": 0, "animation_params": {"parameters": {"jump": "x"}}}),
+            // A child cannot have its own offset.
+            json!({"event_type": "parallel", "timestamp": 1, "parallel_events": [
+                {"event_type": "expression", "expression": "sad", "timestamp": 3}]}),
         ] {
             assert!(
                 build_event(&spec(v.clone()), &h, None, 0).await.is_err(),
                 "{v}"
             );
         }
+    }
+
+    #[test]
+    fn unknown_event_fields_are_rejected() {
+        let v = json!({"event_type": "wait", "timestamp": 0, "wait_duraton": 1});
+        assert!(parse_args::<EventSpec>(v)
+            .unwrap_err()
+            .contains("wait_duraton"));
     }
 
     #[tokio::test]
@@ -423,6 +460,13 @@ mod tests {
             .unwrap();
         assert_eq!(clip.format, "wav");
         assert!((clip.duration - 0.5).abs() < 0.01);
+
+        // The first sample is -1, which looks like an MPEG frame sync.
+        let b64 = base64::engine::general_purpose::STANDARD.encode(vec![0xffu8; 22_050]);
+        let clip = prepare_audio(&h, &b64, Some("pcm"), Some(22_050))
+            .await
+            .unwrap();
+        assert_eq!(clip.format, "wav");
 
         // A WAV declared as mp3 is detected as WAV.
         let wav = pcm_to_wav(&vec![0u8; 4000], 44_100, 1);

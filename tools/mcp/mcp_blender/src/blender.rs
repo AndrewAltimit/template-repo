@@ -206,6 +206,9 @@ impl BlenderExecutor {
             .arg(&args_file.0)
             .arg(inv.id.to_string())
             .env("BLENDER_MCP_JOBS_DIR", &jobs_dir)
+            // Lets the script tie its lifetime to ours (kill_on_drop does not
+            // run when this process is killed or calls exit()).
+            .env("BLENDER_MCP_SERVER_PID", std::process::id().to_string())
             // Never let Blender read the MCP stdio stream or write to our stdout.
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

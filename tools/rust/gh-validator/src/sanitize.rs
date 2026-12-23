@@ -4,7 +4,7 @@
 //!
 //! | Check | Inline text | Content files |
 //! |-------|-------------|---------------|
-//! | secrets masked | yes (all arguments) | yes |
+//! | secrets masked | yes (all arguments but `gh api` headers) | yes |
 //! | Unicode emoji rejected | yes (all arguments) | yes |
 //! | escaped emoji (`\uD83D...`) rejected | `gh api` fields | `gh api` files |
 //! | reaction image must use a file | `--body`, api `body=` | - |
@@ -17,7 +17,7 @@
 //! after validation (or naming a file that does not exist yet) cannot
 //! smuggle content past the checks, and the user's file is never modified.
 
-use crate::args::{self, Parsed, Slot, SlotKind};
+use crate::args::{self, Slot, SlotKind};
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::policy;
@@ -68,11 +68,44 @@ pub enum Outcome {
     Skip { notice: String },
 }
 
+/// Mask token formats in the arguments of a command without content, such as
+/// `gh pr edit 5 --add-label ghp_...`. Returns the changed ones by index.
+///
+/// Commands that take credentials, or that hand their arguments to another
+/// program, are left alone, and so is a search for a leaked token.
+pub fn mask_plain_args(args: &[String]) -> Vec<(usize, String)> {
+    let parsed = args::parse(args);
+    let command = parsed.command().unwrap_or("");
+    let takes_credentials = matches!(
+        command,
+        "auth"
+            | "secret"
+            | "config"
+            | "codespace"
+            | "cs"
+            | "extension"
+            | "extensions"
+            | "ext"
+            | "copilot"
+            | "search"
+    ) || (command, parsed.subcommand()) == ("repo", Some("clone"));
+    if takes_credentials || !crate::aliases::is_builtin(command) {
+        return Vec::new();
+    }
+    let (masked, _) = SecretMasker::builtin_patterns().mask_args_except(args, &parsed.headers);
+    masked
+        .into_iter()
+        .enumerate()
+        .filter(|(i, arg)| *arg != args[*i])
+        .collect()
+}
+
 /// Sanitize `args` (already alias-expanded).
 pub fn sanitize(args: &[String], v: &Validators<'_>) -> Result<Outcome> {
     let mut notices = Vec::new();
 
-    let (mut args, masked) = v.masker.mask_args(args);
+    let headers = args::parse(args).headers;
+    let (mut args, masked) = v.masker.mask_args_except(args, &headers);
     if masked {
         notices.push("Secrets were masked in command arguments".to_string());
     }
@@ -110,9 +143,7 @@ pub fn sanitize(args: &[String], v: &Validators<'_>) -> Result<Outcome> {
         }
     }
 
-    if policy::is_gist_create(&parsed) {
-        check_gist_files(&parsed, v.masker)?;
-    }
+    check_uploads(&policy::uploaded_files(&parsed, &args), v.masker)?;
 
     Ok(Outcome::Run {
         args,
@@ -124,7 +155,7 @@ pub fn sanitize(args: &[String], v: &Validators<'_>) -> Result<Outcome> {
 fn is_body(slot: &Slot) -> bool {
     match slot.kind {
         SlotKind::Body => true,
-        SlotKind::ApiField => slot.field.as_deref() == Some("body"),
+        SlotKind::ApiField => slot.field_name() == Some("body"),
         _ => false,
     }
 }
@@ -220,14 +251,19 @@ fn neutralize(
     out
 }
 
-/// Files attached by `gh gist create` must not contain secrets (they are
-/// uploaded verbatim, so they are rejected rather than rewritten).
-fn check_gist_files(parsed: &Parsed, masker: &SecretMasker) -> Result<()> {
-    for (_, path) in parsed.operands() {
+/// Files uploaded verbatim must not contain secrets (they are rejected
+/// rather than rewritten).
+fn check_uploads(files: &[String], masker: &SecretMasker) -> Result<()> {
+    for file in files {
+        // `issue artifact create` accepts `<file>#<name>`.
+        let path = match file.rsplit_once('#') {
+            Some((path, _)) if !Path::new(file).exists() => path,
+            _ => file,
+        };
         let content = read_content_file(path)?;
         if masker.contains_secret(&content) {
             return Err(Error::Blocked {
-                reason: format!("{path} contains a secret; refusing to upload it as a gist"),
+                reason: format!("{path} contains a secret; refusing to upload it"),
                 help: Some("Remove the secret from the file first."),
             });
         }
@@ -374,6 +410,42 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(args[4], "hi `@octocat` token=[MASKED_GH_TOKEN]");
+    }
+
+    #[test]
+    fn tokens_are_masked_without_content_but_not_as_credentials() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let t = token.as_str();
+        let query = format!("repos/o/r/issues/1/comments?body={t}");
+        let header = format!("Authorization: token {t}");
+        let url = format!("https://x:{t}@github.com/o/r");
+        for args in [
+            &["pr", "edit", "5", "--add-label", t][..],
+            &["label", "create", t],
+            &["api", "-X", "POST", &query],
+            &["api", "-H", &header, &query],
+        ] {
+            let changed = mask_plain_args(&a(args));
+            assert_eq!(changed.len(), 1, "{args:?}");
+            assert_eq!(changed[0].0, args.len() - 1);
+            assert!(changed[0].1.ends_with("[MASKED_GITHUB_TOKEN]"));
+        }
+        for args in [
+            &["secret", "set", "X", "--body", t][..],
+            &["auth", "login", "--with-token", t],
+            &["api", "user", "-H", &header],
+            &["repo", "clone", &url],
+            &["search", "code", t],
+            &["some-extension", "--token", t],
+            &["pr", "edit", "5", "--add-label", "bug"],
+        ] {
+            assert!(mask_plain_args(&a(args)).is_empty(), "{args:?}");
+        }
+        // Headers also survive next to content.
+        let args = a(&["api", "x", "-H", &header, "-f", &format!("body={t}")]);
+        let (out, _) = run_args(run(&args, &[]).unwrap());
+        assert_eq!(out[3], header);
+        assert_eq!(out[5], "body=[MASKED_GITHUB_TOKEN]");
     }
 
     #[test]
@@ -591,6 +663,20 @@ mod tests {
         std::fs::write(&f, format!("TOKEN=ghp_{}", "y".repeat(36))).unwrap();
         let err = run(&a(&["gist", "create", &f.to_string_lossy()]), &[]).unwrap_err();
         assert!(matches!(err, Error::Blocked { .. }));
+
+        let path = f.to_string_lossy().to_string();
+        for args in [
+            &["gist", "new", &path][..],
+            &["gist", "edit", "abc", &path],
+            &["gist", "edit", "abc", "--add", &path],
+            &["issue", "artifact", "create", "1", &path],
+            &["issue", "artifact", "create", "1", &format!("{path}#Plan")],
+        ] {
+            assert!(
+                matches!(run(&a(args), &[]), Err(Error::Blocked { .. })),
+                "{args:?}"
+            );
+        }
 
         std::fs::write(&f, "harmless").unwrap();
         assert!(run(&a(&["gist", "create", &f.to_string_lossy()]), &[]).is_ok());

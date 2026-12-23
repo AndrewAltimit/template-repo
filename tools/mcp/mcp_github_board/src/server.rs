@@ -91,6 +91,23 @@ pub fn shape_result(tool: &str, expect: &Expect, result: Value) -> (Value, bool)
             true,
         ),
         Expect::OnBoard(_) => (json!({ "success": true, "result": result }), false),
+        Expect::Cleanup => {
+            let failed = result
+                .get("failed")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            if failed == 0 {
+                return (json!({ "success": true, "result": result }), false);
+            }
+            let error = format!(
+                "{failed} issue(s) could not be read or released (see result.failed); the rest \
+                 of the report is valid"
+            );
+            (
+                json!({ "success": false, "error": error, "result": result }),
+                true,
+            )
+        },
         Expect::Outcome => {
             let ok = result
                 .get("success")
@@ -99,10 +116,13 @@ pub fn shape_result(tool: &str, expect: &Expect, result: Value) -> (Value, bool)
             if ok {
                 return (json!({ "success": true, "result": result }), false);
             }
-            let error = match (tool, result.get("claimed_by").and_then(Value::as_str)) {
+            let field = |name: &str| result.get(name).and_then(Value::as_str);
+            let error = match (tool, field("claimed_by")) {
+                // The session tells an agent apart from another run of itself.
                 ("claim_work", Some(holder)) => format!(
-                    "Issue is already claimed by {holder}; pick other work or wait for the claim \
-                     to be released or to expire"
+                    "Issue is already claimed by {holder} (session {}); pick other work or wait for the claim \
+                     to be released or to expire",
+                    field("claimed_session").unwrap_or("unknown")
                 ),
                 ("claim_work", None) => "Claim was not granted".to_string(),
                 ("renew_claim", _) => {
@@ -401,7 +421,8 @@ mod tests {
     async fn refused_claim_is_an_error_with_holder() {
         let runner = MockRunner::ok(json!({
             "success": false, "issue": 5, "agent": "claude", "session_id": "s",
-            "reason": "already_claimed by crush", "claimed_by": "crush"
+            "reason": "already_claimed by crush", "claimed_by": "crush",
+            "claimed_session": "run-7"
         }));
         let t = tool(runner, "claim_work");
         let r = t
@@ -411,7 +432,12 @@ mod tests {
         assert!(r.is_error);
         let b = body(&r);
         assert_eq!(b["success"], json!(false));
-        assert!(b["error"].as_str().unwrap().contains("crush"));
+        assert!(
+            b["error"]
+                .as_str()
+                .unwrap()
+                .contains("crush (session run-7)")
+        );
         assert_eq!(b["result"]["claimed_by"], json!("crush"));
     }
 
@@ -501,6 +527,20 @@ mod tests {
                 .contains(&json!("claim_work"))
         );
         assert!(runner.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn partially_failed_cleanup_is_an_error_with_report() {
+        for (failed, is_error) in [(json!([]), false), (json!([9]), true)] {
+            let runner = MockRunner::ok(json!({"cleaned_count": 1, "failed": failed}));
+            let r = tool(runner, "release_stale_claims")
+                .execute(json!({"dry_run": false}))
+                .await
+                .unwrap();
+            assert_eq!(r.is_error, is_error);
+            assert_eq!(body(&r)["success"], json!(!is_error));
+            assert_eq!(body(&r)["result"]["cleaned_count"], json!(1));
+        }
     }
 
     #[test]

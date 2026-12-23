@@ -11,7 +11,7 @@ use crate::engine;
 use crate::files;
 use crate::palette;
 use crate::persist;
-use crate::types::Grid;
+use crate::types::{Grid, SpriteProject};
 
 // ---------------------------------------------------------------------------
 // create_project
@@ -53,10 +53,10 @@ sprite_tool! {
                 "name": { "type": "string", "description": "Project name (used as key)" },
                 "width": { "type": "integer", "minimum": 1, "maximum": 4096, "description": "Canvas width in pixels" },
                 "height": { "type": "integer", "minimum": 1, "maximum": 4096, "description": "Canvas height in pixels (width*height <= 4194304)" },
-                "cell_width": { "type": "integer", "description": "Grid cell width", "default": 16 },
-                "cell_height": { "type": "integer", "description": "Grid cell height", "default": 16 },
-                "padding": { "type": "integer", "description": "Grid padding between cells", "default": 0 },
-                "margin": { "type": "integer", "description": "Grid margin around edges", "default": 0 },
+                "cell_width": { "type": "integer", "minimum": 1, "maximum": 4096, "description": "Grid cell width", "default": 16 },
+                "cell_height": { "type": "integer", "minimum": 1, "maximum": 4096, "description": "Grid cell height", "default": 16 },
+                "padding": { "type": "integer", "minimum": 0, "maximum": 4096, "description": "Grid padding between cells", "default": 0 },
+                "margin": { "type": "integer", "minimum": 0, "maximum": 4096, "description": "Grid margin around edges", "default": 0 },
                 "background_color": {
                     "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 },
                     "minItems": 3, "maxItems": 4,
@@ -136,35 +136,60 @@ sprite_tool! {
             "properties": {
                 "name": { "type": "string", "description": "Project name" },
                 "filename": { "type": "string", "description": "Optional plain file name to write in the output directory ('.json' appended if missing)" },
-                "include_data": { "type": "boolean", "default": true, "description": "Include project_data inline in the response (set false for large projects saved to a file)" }
+                "include_data": { "type": "boolean", "default": true, "description": "Include project_data inline in the response (set false for large projects saved to a file). Above 500000 pixels the data is never inlined and 'filename' is required" }
             },
             "required": ["name"]
         }),
         execute: |ctx, a: SaveArgs| {
-            let data = {
-                let store = ctx.store.read().await;
-                persist::to_json(get(&store, &a.name)?).map_err(MCPError::Internal)?
-            };
-            let file = match &a.filename {
-                Some(f) => {
-                    let fname = files::user_filename(f, "json").map_err(invalid)?;
-                    let bytes = serde_json::to_vec_pretty(&data)
-                        .map_err(|e| MCPError::Internal(e.to_string()))?;
-                    let path = files::write_output(&ctx.output_dir, &fname, bytes)
+            let fname = a
+                .filename
+                .as_deref()
+                .map(|f| files::user_filename(f, "json"))
+                .transpose()
+                .map_err(invalid)?;
+            let include = a.include_data.unwrap_or(true) || fname.is_none();
+            let project = get(&*ctx.store.read().await, &a.name)?.snapshot();
+            let too_big = engine::total_pixels(&project) > persist::MAX_INLINE_PIXELS;
+            if too_big && fname.is_none() {
+                return Err(invalid(format!(
+                    "Project has more than {} pixels, too many to return inline; pass 'filename'",
+                    persist::MAX_INLINE_PIXELS
+                )));
+            }
+            let omitted = include && too_big;
+            let (inline, to_file) = (include && !too_big, fname.is_some());
+            // Serializing is CPU heavy: do it off the runtime and without the
+            // store lock, which every edit needs.
+            let (data, bytes) = tokio::task::spawn_blocking(move || {
+                let data = inline.then(|| persist::to_json(&project)).transpose()?;
+                let bytes = to_file
+                    .then(|| persist::to_file_bytes(&project))
+                    .transpose()?;
+                Ok::<_, String>((data, bytes))
+            })
+            .await
+            .map_err(|e| MCPError::Internal(format!("save task failed: {e}")))?
+            .map_err(MCPError::Internal)?;
+            let file = match (fname, bytes) {
+                (Some(fname), Some(bytes)) => Some(
+                    files::write_output(&ctx.output_dir, &fname, bytes)
                         .await
-                        .map_err(MCPError::Internal)?;
-                    Some(path.display().to_string())
-                },
-                None => None,
+                        .map_err(MCPError::Internal)?
+                        .display()
+                        .to_string(),
+                ),
+                _ => None,
             };
-            let include = a.include_data.unwrap_or(true) || file.is_none();
             let mut out = json!({
                 "success": true,
                 "format_version": crate::types::FORMAT_VERSION,
                 "file": file,
             });
-            if include {
+            if let Some(data) = data {
                 out["project_data"] = data;
+            }
+            if omitted {
+                out["project_data_omitted"] = json!("too large to return inline; use the file");
             }
             ok_json(out)
         }
@@ -210,15 +235,13 @@ sprite_tool! {
             }
         }),
         execute: |ctx, a: LoadArgs| {
-            let data = match (a.project_data, &a.file) {
-                (Some(d), _) => d,
-                (None, Some(f)) => read_project_file(&ctx.output_dir, f).await?,
+            let (project, report) = match (a.project_data, &a.file) {
+                (Some(d), _) => persist::from_json(d, a.name.as_deref()).map_err(invalid)?,
+                (None, Some(f)) => load_project_file(&ctx.output_dir, f, a.name.clone()).await?,
                 (None, None) => {
                     return Err(invalid("Provide 'project_data' or 'file'".into()));
                 },
             };
-            let (project, report) =
-                persist::from_json(data, a.name.as_deref()).map_err(invalid)?;
             let name = project.name.clone();
             let layers = project.layers.len();
             let pixels = engine::total_pixels(&project);
@@ -243,7 +266,11 @@ sprite_tool! {
     }
 }
 
-async fn read_project_file(output_dir: &std::path::Path, file: &str) -> Result<Value> {
+async fn load_project_file(
+    output_dir: &std::path::Path,
+    file: &str,
+    rename: Option<String>,
+) -> Result<(SpriteProject, persist::LoadReport)> {
     let p = PathBuf::from(file);
     let path = if p.is_absolute() {
         p
@@ -267,8 +294,11 @@ async fn read_project_file(output_dir: &std::path::Path, file: &str) -> Result<V
     let bytes = tokio::fs::read(&path)
         .await
         .map_err(|e| invalid(format!("Cannot read '{}': {e}", path.display())))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| invalid(format!("'{}' is not valid JSON: {e}", path.display())))
+    // Parsing and validation are CPU heavy: keep them off the runtime.
+    tokio::task::spawn_blocking(move || persist::from_file_bytes(&bytes, rename.as_deref()))
+        .await
+        .map_err(|e| MCPError::Internal(format!("load task failed: {e}")))?
+        .map_err(|e| invalid(format!("'{}': {e}", path.display())))
 }
 
 // ---------------------------------------------------------------------------
@@ -425,18 +455,19 @@ sprite_tool! {
         }),
         execute: |ctx, a: ResizeArgs| {
             let (ox, oy) = (a.offset_x.unwrap_or(0), a.offset_y.unwrap_or(0));
-            let dropped = edit_project(ctx, &a.name, "resize_canvas", |p| {
-                engine::resize_canvas(p, a.width, a.height, ox, oy)
+            // Both under one lock, so a concurrent call cannot change the
+            // project in between.
+            let (dropped, invalid_sprites) = edit_project(ctx, &a.name, "resize_canvas", |p| {
+                let dropped = engine::resize_canvas(p, a.width, a.height, ox, oy)?;
+                let outside: Vec<String> = p
+                    .sprites
+                    .iter()
+                    .filter(|s| engine::validate_sprite(p, s).is_err())
+                    .map(|s| s.name.clone())
+                    .collect();
+                Ok((dropped, outside))
             })
             .await?;
-            let store = ctx.store.read().await;
-            let p = get(&store, &a.name)?;
-            let invalid_sprites: Vec<&str> = p
-                .sprites
-                .iter()
-                .filter(|s| engine::validate_sprite(p, s).is_err())
-                .map(|s| s.name.as_str())
-                .collect();
             ok_json(json!({
                 "success": true,
                 "canvas": { "width": a.width, "height": a.height },

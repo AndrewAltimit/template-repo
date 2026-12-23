@@ -16,5 +16,5 @@ Quick facts:
 - Workflows are validated before a file is written; invalid workflows are rejected with
   the list of errors instead of producing a broken `.terrain` file.
 
-See [INDEX.md](INDEX.md) for the remaining background documents and
+See [INDEX.md](INDEX.md) for the other documents and
 [GAEA2_QUICK_REFERENCE.md](GAEA2_QUICK_REFERENCE.md) for a one-page cheat sheet.

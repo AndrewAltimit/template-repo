@@ -100,6 +100,7 @@ pub struct RefinementResult {
     pub insights_skipped: usize,
     pub agents_reviewed: Vec<String>,
     pub actions_taken: Vec<serde_json::Value>,
+    /// Why the issue, or some of the requested agents, could not be handled
     pub error: Option<String>,
 }
 
@@ -335,6 +336,7 @@ impl RefinementMonitor {
             },
         };
         let last_refinements = extract_existing_refinements(&existing_comments);
+        let mut errors = Vec::new();
 
         for agent_name in agent_names {
             if result.insights_added >= self.config.max_comments_per_issue {
@@ -357,20 +359,38 @@ impl RefinementMonitor {
                 Ok(a) => a,
                 Err(e) => {
                     warn!("Skipping agent {}: {}", agent_name, e);
+                    errors.push(e.to_string());
                     continue;
                 },
             };
 
-            result.agents_reviewed.push(agent_name.clone());
-            match self
+            let outcome = match self
                 .get_agent_insight(agent.as_ref(), agent_name, issue, &existing_comments)
                 .await
             {
-                Some(insight) if self.post_insight(&insight).await => result.insights_added += 1,
-                _ => result.insights_skipped += 1,
+                Ok(Some(insight)) => self.post_insight(&insight).await.map(|()| true),
+                Ok(None) => Ok(false),
+                Err(e) => Err(e),
+            };
+            match outcome {
+                Ok(posted) => {
+                    result.agents_reviewed.push(agent_name.clone());
+                    if posted {
+                        result.insights_added += 1;
+                    } else {
+                        result.insights_skipped += 1;
+                    }
+                },
+                Err(e) => {
+                    error!("Agent {} failed on #{}: {}", agent_name, issue.number, e);
+                    errors.push(format!("{agent_name}: {e}"));
+                },
             }
         }
 
+        if !errors.is_empty() {
+            result.error = Some(errors.join("; "));
+        }
         result
     }
 
@@ -412,14 +432,14 @@ impl RefinementMonitor {
             })
     }
 
-    /// Get an insight from an agent for an issue.
+    /// Get an insight from an agent for an issue (`None`: nothing to add).
     async fn get_agent_insight(
         &self,
         agent: &dyn Agent,
         agent_name: &str,
         issue: &RefinementIssue,
         existing_comments: &[Comment],
-    ) -> Option<RefinementInsight> {
+    ) -> Result<Option<RefinementInsight>, Error> {
         let comment_text = existing_comments
             .iter()
             .rev()
@@ -453,22 +473,22 @@ impl RefinementMonitor {
             },
         );
 
-        let context = AgentContext::for_review(issue.number, &issue.title);
-        match agent.generate_code(&prompt, &context).await {
-            Ok(response) if response.contains("NO_NEW_INSIGHT") => None,
-            Ok(response) => {
-                parse_insight_response(&response, agent_name, issue.number, &self.config)
-            },
-            Err(e) => {
-                error!("Agent {} failed: {}", agent_name, e);
-                None
-            },
+        let response = agent
+            .generate_code(&prompt, &AgentContext::for_unapproved_text())
+            .await?;
+        if response.contains("NO_NEW_INSIGHT") {
+            return Ok(None);
         }
+        Ok(parse_insight_response(
+            &response,
+            agent_name,
+            issue.number,
+            &self.config,
+        ))
     }
 
-    /// Post an insight as a comment. Returns whether it was (or, in dry-run
-    /// mode, would have been) posted.
-    async fn post_insight(&self, insight: &RefinementInsight) -> bool {
+    /// Post an insight as a comment (dry-run mode only logs it).
+    async fn post_insight(&self, insight: &RefinementInsight) -> Result<(), Error> {
         if self.config.dry_run {
             info!(
                 "[DRY RUN] Would post insight from {} to #{}: {}...",
@@ -476,32 +496,21 @@ impl RefinementMonitor {
                 insight.issue_number,
                 truncate_str(&insight.content, 50)
             );
-            return true;
+            return Ok(());
         }
 
-        match post_comment(
+        post_comment(
             "issue",
             insight.issue_number,
             &self.base.config.repository,
             &insight.to_comment_body(),
         )
-        .await
-        {
-            Ok(()) => {
-                info!(
-                    "Posted insight from {} to issue #{}",
-                    insight.agent_name, insight.issue_number
-                );
-                true
-            },
-            Err(e) => {
-                error!(
-                    "Failed to post comment to issue #{}: {}",
-                    insight.issue_number, e
-                );
-                false
-            },
-        }
+        .await?;
+        info!(
+            "Posted insight from {} to issue #{}",
+            insight.agent_name, insight.issue_number
+        );
+        Ok(())
     }
 }
 

@@ -16,9 +16,8 @@ pub const REDACTED: &str = "[REDACTED]";
 /// Truncate `text` to at most `max_chars` Unicode scalar values.
 ///
 /// Never splits a UTF-8 code point (slicing a `&str` at an arbitrary byte
-/// offset panics, and the release profile uses `panic = "abort"`). When the
-/// text is shortened, [`TRUNCATION_MARKER`] is appended and the returned flag
-/// is `true`.
+/// offset panics). When the text is shortened, [`TRUNCATION_MARKER`] is
+/// appended and the returned flag is `true`.
 pub fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
     match text.char_indices().nth(max_chars) {
         None => (text.to_string(), false),
@@ -31,12 +30,10 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
 /// Redacts every literal occurrence of `secret` (when it is long enough to be
 /// a real credential) plus anything that looks like an OpenRouter key
 /// (`sk-or-...`), which upstream error bodies sometimes echo back.
+///
+/// Redact before truncating: a key cut in half no longer matches.
 pub fn redact_secrets(text: &str, secret: &str) -> String {
-    let literal_redacted = if secret.len() >= 8 {
-        text.replace(secret, REDACTED)
-    } else {
-        text.to_string()
-    };
+    let literal_redacted = redact_literal(text, secret);
 
     const PREFIX: &str = "sk-or-";
     let mut result = String::with_capacity(literal_redacted.len());
@@ -52,6 +49,45 @@ pub fn redact_secrets(text: &str, secret: &str) -> String {
     }
     result.push_str(rest);
     result
+}
+
+/// Redact only the literal `secret` (ignored when shorter than 8 bytes).
+///
+/// Whitespace inside an occurrence is tolerated, because CLIs that wrap their
+/// error output to the terminal width can split a key at a hyphen.
+pub fn redact_literal(text: &str, secret: &str) -> String {
+    if secret.len() < 8 {
+        return text.to_string();
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(len) = wrapped_prefix_len(rest, secret) {
+            result.push_str(REDACTED);
+            rest = &rest[len..];
+        } else {
+            result.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    result
+}
+
+/// Byte length of `secret` at the start of `text`, skipping whitespace between
+/// its characters; `None` when `text` does not start with it.
+fn wrapped_prefix_len(text: &str, secret: &str) -> Option<usize> {
+    let mut wanted = secret.chars().peekable();
+    for (i, c) in text.char_indices() {
+        match wanted.peek() {
+            None => return Some(i),
+            Some(w) if *w == c => {
+                wanted.next();
+            },
+            Some(_) if i > 0 && c.is_whitespace() => {},
+            Some(_) => return None,
+        }
+    }
+    wanted.peek().is_none().then_some(text.len())
 }
 
 /// Parse a boolean flag leniently: `true/1/yes/on` and `false/0/no/off`
@@ -171,6 +207,26 @@ mod tests {
 
         // Short "secrets" are not blanket-replaced.
         assert_eq!(redact_secrets("a b c", "b"), "a b c");
+    }
+
+    #[test]
+    fn redacts_keys_split_by_line_wrapping() {
+        let secret = "sk-or-v1-abcdef0123456789";
+        let text = "unauthorized: sk-or-\n  v1-abcdef0123456789. Next";
+        assert_eq!(
+            redact_secrets(text, secret),
+            "unauthorized: [REDACTED]. Next"
+        );
+        // Works at the very end, for non-OpenRouter keys and next to UTF-8.
+        assert_eq!(
+            redact_literal("é gw-12 345678", "gw-12345678"),
+            "é [REDACTED]"
+        );
+        // The literal form leaves look-alikes in code answers alone.
+        assert_eq!(
+            redact_literal("export K=sk-or-...", secret),
+            "export K=sk-or-..."
+        );
     }
 
     #[test]

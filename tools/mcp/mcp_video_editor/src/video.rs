@@ -5,14 +5,17 @@
 //! # Rendering pipeline
 //!
 //! 1. Every decision is encoded to a uniform intermediate segment (target
-//!    resolution with letterboxing, target fps, yuv420p, 48 kHz stereo audio;
-//!    sources without audio get silence). Effects and PiP are applied here.
-//! 2. Segments are joined. Without transitions this is a lossless concat
-//!    (`-c copy`); with transitions an `xfade`/`acrossfade` chain re-encodes
-//!    the joined result.
+//!    resolution with letterboxing, target fps, yuv420p, 48 kHz stereo PCM;
+//!    missing audio becomes silence). Effects and PiP are applied here. Every
+//!    segment is a whole number of frames with exactly as much audio, so joins
+//!    neither drift nor leave gaps.
+//! 2. Segments are joined. Without transitions the video is copied; with
+//!    transitions an `xfade`/`acrossfade` chain re-encodes it. Audio is encoded
+//!    once, here.
 //!
 //! Intermediates live in a [`tempfile::TempDir`] under the server temp dir and
-//! are removed when rendering finishes, fails or is cancelled.
+//! are removed when rendering finishes, fails or is cancelled. Outputs are
+//! written to a [`StagedOutput`] and moved into place only on success.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -24,8 +27,8 @@ use tracing::info;
 
 use crate::edl::{SUPPORTED_EFFECTS, xfade_transition};
 use crate::ffmpeg::{
-    Container, MediaInfo, concat_list_line, escape_filter_value, ffmpeg, fmt_time, media_arg,
-    probe, video_encoder_args,
+    Container, MediaInfo, concat_list_line, count_video_packets, escape_filter_value, ffmpeg,
+    fmt_time, fmt_time_us, media_arg, probe, video_encoder_args,
 };
 use crate::jobs::JobContext;
 use crate::process::run_checked;
@@ -37,6 +40,55 @@ pub const MAX_XFADE_SEGMENTS: usize = 64;
 
 /// Shortest transition that is actually rendered, in seconds.
 const MIN_TRANSITION_SECS: f64 = 0.04;
+
+/// Sample rate of rendered audio.
+const RENDER_SAMPLE_RATE: u64 = 48_000;
+
+/// An output may be this much shorter than planned before it is reported.
+pub const SHORT_OUTPUT_SECS: f64 = 0.5;
+
+// ============================================================================
+// Staged outputs
+// ============================================================================
+
+/// An output file written in a temporary directory next to its destination.
+///
+/// Dropping it (error, timeout, cancellation) removes the partial file and
+/// leaves whatever was at the destination untouched.
+pub struct StagedOutput {
+    dir: tempfile::TempDir,
+    dest: PathBuf,
+}
+
+impl StagedOutput {
+    /// Stage a file whose final location is `dest`.
+    pub fn new(dest: &Path) -> Result<Self> {
+        let parent = dest
+            .parent()
+            .with_context(|| format!("{} has no parent directory", dest.display()))?;
+        let dir = tempfile::Builder::new()
+            .prefix(".partial-")
+            .tempdir_in(parent)
+            .with_context(|| format!("Cannot write to {}", parent.display()))?;
+        Ok(Self {
+            dir,
+            dest: dest.to_path_buf(),
+        })
+    }
+
+    /// Where to write the file.
+    pub fn path(&self) -> PathBuf {
+        self.dir
+            .path()
+            .join(self.dest.file_name().unwrap_or_default())
+    }
+
+    /// Move the finished file to its destination, replacing an existing file.
+    pub fn commit(self) -> Result<()> {
+        std::fs::rename(self.path(), &self.dest)
+            .with_context(|| format!("Failed to write {}", self.dest.display()))
+    }
+}
 
 // ============================================================================
 // Scene detection
@@ -55,7 +107,7 @@ pub async fn detect_scene_changes(video: &Path, threshold: f64) -> Result<Vec<f6
     let filter = format!("scale=320:-2,select='gt(scene,{threshold:.3})',metadata=print:file=-");
     let output = run_checked(
         ffmpeg().arg("-i").arg(media_arg(video)).args([
-            "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", &filter, "-f", "null", "-",
+            "-map", "0:V:0", "-an", "-sn", "-dn", "-vf", &filter, "-f", "null", "-",
         ]),
         "ffmpeg scene detection",
     )
@@ -94,33 +146,49 @@ pub fn parse_scene_output(text: &str) -> Vec<f64> {
 /// By default the clip is re-encoded (frame-accurate cut points). With
 /// `stream_copy` the streams are copied, which is fast and lossless but cuts
 /// land on the nearest preceding keyframe.
+///
+/// Returns the measured duration of the clip. ffmpeg exits successfully when
+/// the source runs out of data (truncated or damaged files), so an empty clip
+/// is an error here and a short one is for the caller to report.
 pub async fn extract_clip(
     video: &Path,
     start: f64,
     end: f64,
     output: &Path,
     stream_copy: bool,
-) -> Result<()> {
+) -> Result<f64> {
     if !start.is_finite() || !end.is_finite() || end <= start {
         bail!("Invalid clip range {start}..{end}");
     }
     let container = Container::from_path(output).unwrap_or(Container::Mp4);
+    let staged = StagedOutput::new(output)?;
     let mut cmd = ffmpeg();
     cmd.arg("-y")
         .args(["-ss", &fmt_time(start)])
         .arg("-i")
         .arg(media_arg(video))
         .args(["-t", &fmt_time(end - start)])
-        .args(["-map", "0:v:0?", "-map", "0:a:0?"]);
+        .args(["-map", "0:V:0?", "-map", "0:a:0?"]);
     if stream_copy {
         cmd.args(["-c", "copy", "-avoid_negative_ts", "make_zero"]);
     } else {
         cmd.args(quality_encoder_args(container))
             .args(container.audio_args());
     }
-    cmd.args(container.mux_args()).arg(media_arg(output));
+    cmd.args(container.mux_args())
+        .arg(media_arg(&staged.path()));
     run_checked(&mut cmd, "ffmpeg clip extraction").await?;
-    Ok(())
+    let duration = probe(&staged.path())
+        .await
+        .map(|i| i.duration)
+        .unwrap_or(0.0);
+    if duration <= 0.0 {
+        bail!(
+            "no media could be read from {start:.2}s to {end:.2}s (damaged or truncated source?)"
+        );
+    }
+    staged.commit()?;
+    Ok(duration)
 }
 
 /// Constant-quality encoder arguments for single-pass operations (clips,
@@ -163,6 +231,15 @@ pub struct RenderSpec {
     pub default_transition: f64,
     /// Punch-in factor for the `zoom_in` effect.
     pub zoom_factor: f64,
+    /// PiP width fraction when a decision does not specify one.
+    pub default_pip_size: f64,
+}
+
+impl RenderSpec {
+    /// Encoder arguments (codec, preset, bitrate) for this render.
+    pub fn encoder_args(&self) -> Vec<String> {
+        video_encoder_args(&self.codec, &self.bitrate, self.fast)
+    }
 }
 
 /// Result of a render.
@@ -229,11 +306,13 @@ pub struct PlannedTransition {
 ///
 /// A transition may use at most 45% of either neighbouring segment so
 /// consecutive transitions never overlap; anything shorter than
-/// [`MIN_TRANSITION_SECS`] becomes a hard cut.
+/// [`MIN_TRANSITION_SECS`] becomes a hard cut. Durations are rounded down to a
+/// multiple of `1 / resolution` seconds (the frame rate, when rendering).
 pub fn plan_transitions(
     edl: &[EditDecision],
     lengths: &[f64],
     default_duration: f64,
+    resolution: u32,
 ) -> Vec<Option<PlannedTransition>> {
     let mut out = vec![None; edl.len()];
     for k in 1..edl.len().min(lengths.len()) {
@@ -245,21 +324,46 @@ pub fn plan_transitions(
         };
         let wanted = edl[k].transition_duration.unwrap_or(default_duration);
         let d = wanted.min(lengths[k - 1] * 0.45).min(lengths[k] * 0.45);
-        if d >= MIN_TRANSITION_SECS {
-            out[k] = Some(PlannedTransition {
-                xfade,
-                duration: (d * 1000.0).floor() / 1000.0,
-            });
+        let resolution = resolution.max(1) as f64;
+        let duration = (d * resolution + 1e-6).floor() / resolution;
+        if d >= MIN_TRANSITION_SECS && duration > 0.0 {
+            out[k] = Some(PlannedTransition { xfade, duration });
         }
     }
     out
 }
 
+/// Playing time of an EDL: the shots minus the overlap of their transitions.
+pub fn estimate_duration(edl: &[EditDecision], default_transition: f64) -> f64 {
+    let lengths: Vec<f64> = edl.iter().map(|d| d.duration).collect();
+    let total: f64 = lengths.iter().sum();
+    if edl.len() > MAX_XFADE_SEGMENTS {
+        return total;
+    }
+    let overlap: f64 = plan_transitions(edl, &lengths, default_transition, 1000)
+        .iter()
+        .flatten()
+        .map(|t| t.duration)
+        .sum();
+    total - overlap
+}
+
 /// Build the `-filter_complex` graph joining `lengths.len()` segment inputs
 /// with the planned transitions. Output pads are `[vout]` and `[aout]`.
-pub fn build_join_graph(lengths: &[f64], transitions: &[Option<PlannedTransition>]) -> String {
+///
+/// `xfade` requires both inputs to have the same time base and a constant frame
+/// rate, which `concat` does not preserve, so every video link goes through
+/// `fps`.
+pub fn build_join_graph(
+    lengths: &[f64],
+    transitions: &[Option<PlannedTransition>],
+    fps: u32,
+) -> String {
     let mut graph = String::new();
-    let mut cur_v = "0:v".to_string();
+    for k in 0..lengths.len() {
+        let _ = write!(graph, "[{k}:v]fps={fps}[s{k}];");
+    }
+    let mut cur_v = "s0".to_string();
     let mut cur_a = "0:a".to_string();
     let mut length = lengths.first().copied().unwrap_or(0.0);
     for k in 1..lengths.len() {
@@ -273,19 +377,20 @@ pub fn build_join_graph(lengths: &[f64], transitions: &[Option<PlannedTransition
                 let offset = (length - t.duration).max(0.0);
                 let _ = write!(
                     graph,
-                    "[{cur_v}][{k}:v]xfade=transition={}:duration={}:offset={}[{vo}];\
+                    "[{cur_v}][s{k}]xfade=transition={}:duration={}:offset={},fps={fps}[{vo}];\
                      [{cur_a}][{k}:a]acrossfade=d={}[{ao}];",
                     t.xfade,
-                    fmt_time(t.duration),
-                    fmt_time(offset),
-                    fmt_time(t.duration)
+                    fmt_time_us(t.duration),
+                    fmt_time_us(offset),
+                    fmt_time_us(t.duration)
                 );
                 length += lengths[k] - t.duration;
             },
             None => {
                 let _ = write!(
                     graph,
-                    "[{cur_v}][{cur_a}][{k}:v][{k}:a]concat=n=2:v=1:a=1[{vo}][{ao}];"
+                    "[{cur_v}][{cur_a}][s{k}][{k}:a]concat=n=2:v=1:a=1[j{k}][{ao}];\
+                     [j{k}]fps={fps}[{vo}];"
                 );
                 length += lengths[k];
             },
@@ -296,9 +401,19 @@ pub fn build_join_graph(lengths: &[f64], transitions: &[Option<PlannedTransition
     graph.trim_end_matches(';').to_string()
 }
 
+/// Converts non-square pixels to square ones; a no-op for square pixels.
+const SQUARE_PIXELS: &str = "scale=iw*sar:ih,setsar=1";
+
 /// Build the per-segment video filter graph (scale/letterbox, zoom, PiP).
-/// Output pad is `[v]`.
-pub fn build_segment_graph(spec: &RenderSpec, zoom: bool, pip: Option<(usize, f64)>) -> String {
+/// Output pad is `[v]`, cut to exactly `frames` frames. If the source runs out
+/// early its last frame is held for up to `hold` frames (-1: as long as needed).
+pub fn build_segment_graph(
+    spec: &RenderSpec,
+    zoom: bool,
+    pip: Option<(usize, f64)>,
+    frames: u64,
+    hold: i64,
+) -> String {
     let (w, h) = (spec.width, spec.height);
     let zoom_filter = if zoom && spec.zoom_factor > 1.0 {
         format!(
@@ -309,16 +424,21 @@ pub fn build_segment_graph(spec: &RenderSpec, zoom: bool, pip: Option<(usize, f6
         String::new()
     };
     let fit = format!(
-        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        "{SQUARE_PIXELS},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     );
-    let tail = format!("fps={},format=yuv420p", spec.fps);
+    let tail = format!(
+        "fps={}:start_time=0,tpad=stop={hold}:stop_mode=clone,trim=end_frame={frames},format=yuv420p",
+        spec.fps
+    );
     match pip {
-        None => format!("[0:v]{zoom_filter}{fit},{tail}[v]"),
+        None => format!("[0:V:0]{zoom_filter}{fit},{tail}[v]"),
         Some((input, size)) => {
             let pw = (((w as f64) * size / 2.0).round() as u32).max(8) * 2;
             let margin = ((w as f64 * 0.02 / 2.0).round() as u32) * 2;
+            let ph = h.saturating_sub(2 * margin).max(2);
             format!(
-                "[0:v]{zoom_filter}{fit}[base];[{input}:v]scale={pw}:-2,setsar=1[pip];\
+                "[0:V:0]{zoom_filter}{fit}[base];[{input}:V:0]{SQUARE_PIXELS},\
+                 scale={pw}:{ph}:force_original_aspect_ratio=decrease:force_divisible_by=2[pip];\
                  [base][pip]overlay=W-w-{margin}:H-h-{margin}:eof_action=pass,{tail}[v]"
             )
         },
@@ -358,6 +478,7 @@ pub async fn render_edl(
     // 1. Encode segments.
     let total = edl.len();
     let mut seg_paths: Vec<PathBuf> = Vec::with_capacity(total);
+    let mut lengths: Vec<f64> = Vec::with_capacity(total);
     for (i, d) in edl.iter().enumerate() {
         if let Some(ctx) = ctx {
             let pct = 5 + (i as u32 * 80) / total as u32;
@@ -374,23 +495,40 @@ pub async fn render_edl(
             ));
         }
         let seg = work.path().join(format!("seg_{i:04}.mkv"));
-        encode_segment(d, duration, info, &infos, spec, &seg)
+        let frames = ((duration * spec.fps as f64).round() as u64).max(1);
+        let failed = || format!("Failed to encode decision {i} ({})", d.source);
+        let half_second = (spec.fps as i64).div_euclid(2) + 1;
+        encode_segment(d, duration, frames, half_second, &infos, spec, &seg)
             .await
-            .with_context(|| format!("Failed to encode decision {i} ({})", d.source))?;
+            .with_context(failed)?;
+        let got = count_video_packets(&seg).await.with_context(failed)?;
+        if got == 0 {
+            bail!(
+                "Decision {i}: {} has no video at {:.2}s",
+                d.source,
+                d.timestamp
+            );
+        }
+        if got < frames {
+            let from = d.timestamp + (got as i64 - half_second).max(0) as f64 / spec.fps as f64;
+            warnings.push(format!(
+                "Decision {i}: no video in {} after about {from:.1}s (shorter than its audio, or \
+                 damaged); the last frame is held",
+                d.source
+            ));
+            encode_segment(d, duration, frames, -1, &infos, spec, &seg)
+                .await
+                .with_context(failed)?;
+        }
         seg_paths.push(seg);
-    }
-
-    // Actual segment lengths (frame rounding makes them differ slightly).
-    let mut lengths = Vec::with_capacity(total);
-    for p in &seg_paths {
-        lengths.push(probe(p).await?.duration);
+        lengths.push(frames as f64 / spec.fps as f64);
     }
 
     // 2. Join.
     if let Some(ctx) = ctx {
         ctx.progress(88, "joining segments").await;
     }
-    let mut transitions = plan_transitions(edl, &lengths, spec.default_transition);
+    let mut transitions = plan_transitions(edl, &lengths, spec.default_transition, spec.fps);
     let wanted = transitions.iter().flatten().count();
     if wanted > 0 && total > MAX_XFADE_SEGMENTS {
         warnings.push(format!(
@@ -401,23 +539,29 @@ pub async fn render_edl(
     }
     let rendered_transitions = transitions.iter().flatten().count();
 
-    if total == 1 || rendered_transitions == 0 {
+    let staged = StagedOutput::new(output)?;
+    if rendered_transitions == 0 {
         let list = work.path().join("concat.txt");
-        let content: String = seg_paths.iter().map(|p| concat_list_line(p)).collect();
+        let content: String = seg_paths
+            .iter()
+            .zip(&lengths)
+            .map(|(p, l)| format!("{}duration {}\n", concat_list_line(p), fmt_time_us(*l)))
+            .collect();
         std::fs::write(&list, content)?;
         run_checked(
             ffmpeg()
                 .arg("-y")
                 .args(["-f", "concat", "-safe", "0", "-i"])
                 .arg(media_arg(&list))
-                .args(["-map", "0:v", "-map", "0:a", "-c", "copy"])
+                .args(["-map", "0:v", "-map", "0:a", "-c:v", "copy"])
+                .args(spec.container.audio_args())
                 .args(spec.container.mux_args())
-                .arg(media_arg(output)),
+                .arg(media_arg(&staged.path())),
             "ffmpeg concat",
         )
         .await?;
     } else {
-        let graph = build_join_graph(&lengths, &transitions);
+        let graph = build_join_graph(&lengths, &transitions, spec.fps);
         let mut cmd = ffmpeg();
         cmd.arg("-y");
         for p in &seg_paths {
@@ -431,15 +575,24 @@ pub async fn render_edl(
             "-map",
             "[aout]",
         ])
-        .args(video_encoder_args(&spec.codec, &spec.bitrate, spec.fast))
+        .args(spec.encoder_args())
         .args(["-r", &spec.fps.to_string()])
         .args(spec.container.audio_args())
         .args(spec.container.mux_args())
-        .arg(media_arg(output));
+        .arg(media_arg(&staged.path()));
         run_checked(&mut cmd, "ffmpeg transition render").await?;
     }
 
-    let out_info = probe(output).await?;
+    let out_info = probe(&staged.path()).await?;
+    let overlap: f64 = transitions.iter().flatten().map(|t| t.duration).sum();
+    let planned = lengths.iter().sum::<f64>() - overlap;
+    if out_info.duration + SHORT_OUTPUT_SECS < planned {
+        bail!(
+            "render is incomplete: {:.2}s written, {planned:.2}s expected",
+            out_info.duration
+        );
+    }
+    staged.commit()?;
     Ok(RenderResult {
         success: true,
         output_path: output.to_string_lossy().to_string(),
@@ -471,10 +624,12 @@ fn clamp_to_source(d: &EditDecision, source_duration: f64) -> Result<f64> {
     Ok(d.duration.min(available))
 }
 
+/// Encode one decision as `frames` frames of video and exactly as much audio.
 async fn encode_segment(
     d: &EditDecision,
     duration: f64,
-    info: &MediaInfo,
+    frames: u64,
+    hold: i64,
     infos: &HashMap<String, MediaInfo>,
     spec: &RenderSpec,
     out: &Path,
@@ -491,11 +646,11 @@ async fn encode_segment(
                 .arg("-i")
                 .arg(media_arg(Path::new(p)));
             next_input += 1;
-            Some((1, d.pip_size.unwrap_or(0.25)))
+            Some((1, d.pip_size.unwrap_or(spec.default_pip_size)))
         },
         _ => None,
     };
-    let audio_map = if info.has_audio {
+    let audio_input = if infos.get(&d.source).is_some_and(|i| i.has_audio) {
         "0:a:0".to_string()
     } else {
         cmd.args([
@@ -509,12 +664,16 @@ async fn encode_segment(
         format!("{next_input}:a:0")
     };
     let zoom = d.effects.iter().any(|e| e == "zoom_in");
-    let graph = build_segment_graph(spec, zoom, pip);
-    cmd.args(["-filter_complex", &graph, "-map", "[v]", "-map", &audio_map])
-        .args(["-t", &fmt_time(duration)])
-        .args(video_encoder_args(&spec.codec, &spec.bitrate, spec.fast))
-        .args(spec.container.audio_args())
-        .args(["-ar", "48000", "-ac", "2"])
+    let video_graph = build_segment_graph(spec, zoom, pip, frames, hold);
+    // Late, missing or short audio is padded with silence.
+    let graph = format!(
+        "{video_graph};[{audio_input}]aresample={RENDER_SAMPLE_RATE}:async=1:first_pts=0,\
+         aformat=channel_layouts=stereo,apad,atrim=end_sample={}[a]",
+        frames * RENDER_SAMPLE_RATE / spec.fps as u64
+    );
+    cmd.args(["-filter_complex", &graph, "-map", "[v]", "-map", "[a]"])
+        .args(spec.encoder_args())
+        .args(["-c:a", "pcm_s16le"])
         .arg(media_arg(out));
     run_checked(&mut cmd, "ffmpeg segment encode").await?;
     Ok(())
@@ -524,11 +683,13 @@ async fn encode_segment(
 // Subtitles
 // ============================================================================
 
-/// Burn subtitles from `srt` into `video` using libass, with `force_style`.
+/// Burn subtitles from `srt` into `video` using libass, with `force_style`,
+/// encoding the video with `encoder` (codec and rate-control arguments).
 pub async fn burn_subtitles(
     video: &Path,
     srt: &Path,
     force_style: &str,
+    encoder: &[String],
     output: &Path,
 ) -> Result<()> {
     let container = Container::from_path(output).unwrap_or(Container::Mp4);
@@ -542,8 +703,8 @@ pub async fn burn_subtitles(
             .arg("-y")
             .arg("-i")
             .arg(media_arg(video))
-            .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &filter])
-            .args(quality_encoder_args(container))
+            .args(["-map", "0:V:0", "-map", "0:a:0?", "-vf", &filter])
+            .args(encoder)
             .args(container.audio_args())
             .args(container.mux_args())
             .arg(media_arg(output)),
@@ -613,6 +774,7 @@ mod tests {
             fast: true,
             default_transition: 0.5,
             zoom_factor: 1.3,
+            default_pip_size: 0.25,
         }
     }
 
@@ -654,7 +816,7 @@ mod tests {
             decision(Some("cross_dissolve")),
             decision(Some("cut")),
         ];
-        let plan = plan_transitions(&edl, &[5.0, 1.0, 5.0], 0.5);
+        let plan = plan_transitions(&edl, &[5.0, 1.0, 5.0], 0.5, 1000);
         assert_eq!(plan[0], None);
         assert_eq!(
             plan[1],
@@ -664,8 +826,42 @@ mod tests {
             })
         );
         assert_eq!(plan[2], None);
-        let plan = plan_transitions(&edl, &[5.0, 0.05, 5.0], 0.5);
+        let plan = plan_transitions(&edl, &[5.0, 0.05, 5.0], 0.5, 1000);
         assert_eq!(plan[1], None, "too short to cross-fade");
+        // Whole frames at 30 fps: 0.45 s is 13.5 frames, 0.3 s exactly 9.
+        let plan = plan_transitions(&edl, &[5.0, 1.0, 5.0], 0.5, 30);
+        assert_eq!(plan[1].as_ref().unwrap().duration, 13.0 / 30.0);
+        let plan = plan_transitions(&edl, &[5.0, 5.0, 5.0], 0.3, 30);
+        assert_eq!(plan[1].as_ref().unwrap().duration, 9.0 / 30.0);
+    }
+
+    #[test]
+    fn estimated_duration_subtracts_transition_overlap() {
+        let edl = vec![
+            decision(None),
+            decision(Some("cross_dissolve")),
+            decision(None),
+        ];
+        assert!((estimate_duration(&edl, 0.5) - 14.5).abs() < 1e-9);
+        // Beyond the segment limit the renderer uses hard cuts.
+        let many = vec![decision(Some("fade")); MAX_XFADE_SEGMENTS + 1];
+        assert!((estimate_duration(&many, 0.5) - 5.0 * many.len() as f64).abs() < 1e-9);
+    }
+
+    #[test]
+    fn staged_output_keeps_existing_file_until_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("out.mp4");
+        std::fs::write(&dest, "old").unwrap();
+        let staged = StagedOutput::new(&dest).unwrap();
+        std::fs::write(staged.path(), "partial").unwrap();
+        drop(staged);
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old");
+        let staged = StagedOutput::new(&dest).unwrap();
+        std::fs::write(staged.path(), "new").unwrap();
+        staged.commit().unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -679,10 +875,13 @@ mod tests {
             }),
             None,
         ];
-        let g = build_join_graph(&lengths, &transitions);
-        assert!(g.contains("[0:v][1:v]xfade=transition=fade:duration=0.500:offset=4.500[v1]"));
-        assert!(g.contains("[0:a][1:a]acrossfade=d=0.500[a1]"));
-        assert!(g.contains("[v1][a1][2:v][2:a]concat=n=2:v=1:a=1[vout][aout]"));
+        let g = build_join_graph(&lengths, &transitions, 30);
+        assert!(g.contains("[2:v]fps=30[s2];"));
+        assert!(g.contains(
+            "[s0][s1]xfade=transition=fade:duration=0.500000:offset=4.500000,fps=30[v1]"
+        ));
+        assert!(g.contains("[0:a][1:a]acrossfade=d=0.500000[a1]"));
+        assert!(g.contains("[v1][a1][s2][2:a]concat=n=2:v=1:a=1[j2][aout];[j2]fps=30[vout]"));
         assert!(!g.ends_with(';'));
     }
 
@@ -693,21 +892,25 @@ mod tests {
             xfade: "fade",
             duration: 1.0,
         });
-        let g = build_join_graph(&lengths, &[None, t.clone(), t]);
-        assert!(g.contains("offset=4.000[v1]"));
-        assert!(g.contains("offset=8.000[vout]"));
+        let g = build_join_graph(&lengths, &[None, t.clone(), t], 30);
+        assert!(g.contains("offset=4.000000,fps=30[v1]"));
+        assert!(g.contains("offset=8.000000,fps=30[vout]"));
     }
 
     #[test]
     fn segment_graph_variants() {
         let s = spec();
-        let plain = build_segment_graph(&s, false, None);
-        assert!(plain.starts_with("[0:v]scale=1280:720:force_original_aspect_ratio=decrease"));
-        assert!(plain.ends_with("fps=30,format=yuv420p[v]"));
-        let zoom = build_segment_graph(&s, true, None);
+        let plain = build_segment_graph(&s, false, None, 45, 16);
+        assert!(plain.starts_with(
+            "[0:V:0]scale=iw*sar:ih,setsar=1,scale=1280:720:force_original_aspect_ratio=decrease"
+        ));
+        assert!(plain.ends_with(
+            "fps=30:start_time=0,tpad=stop=16:stop_mode=clone,trim=end_frame=45,format=yuv420p[v]"
+        ));
+        let zoom = build_segment_graph(&s, true, None, 45, 16);
         assert!(zoom.contains("crop=trunc(iw/1.300/2)*2"));
-        let pip = build_segment_graph(&s, false, Some((1, 0.25)));
-        assert!(pip.contains("[1:v]scale=320:-2"));
+        let pip = build_segment_graph(&s, false, Some((1, 0.25)), 45, 16);
+        assert!(pip.contains("scale=320:668:force_original_aspect_ratio=decrease"));
         assert!(pip.contains("overlay=W-w-26:H-h-26"));
     }
 

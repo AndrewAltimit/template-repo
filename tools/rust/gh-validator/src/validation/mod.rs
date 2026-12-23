@@ -1,6 +1,7 @@
 //! Validation primitives: secret masking, comment checks, URL validation.
 
 pub mod comments;
+mod markdown;
 pub mod secrets;
 pub mod urls;
 

@@ -2,7 +2,7 @@
 # Wrapper Guard Uninstall Script
 #
 # Reverses the setup-wrapper-guard.sh changes:
-# 1. Removes dpkg-divert to restore original binaries to /usr/bin/
+# 1. Removes dpkg-divert to restore original binaries to /usr/bin/ and /usr/lib/git-core/
 # 2. Removes /usr/lib/wrapper-guard/ directory
 # 3. Optionally removes the wrapper-guard group
 #
@@ -54,12 +54,13 @@ echo "============================================================"
 echo ""
 
 # --- Step 1: Restore diverted binaries ---
-for binary in git gh; do
-    DIVERTED_PATH="$GUARD_DIR/${binary}.real"
-    REAL_PATH="/usr/bin/$binary"
+for entry in /usr/bin/git:git.real /usr/bin/gh:gh.real /usr/lib/git-core/git:git-core-git.real; do
+    REAL_PATH="${entry%%:*}"
+    DIVERTED_PATH="$GUARD_DIR/${entry##*:}"
+    binary="$(basename "$REAL_PATH")"
 
     # Check if diversion exists
-    if dpkg-divert --list "$REAL_PATH" 2>/dev/null | grep -q "diversion"; then
+    if [[ -n "$(dpkg-divert --list "$REAL_PATH" 2>/dev/null)" ]]; then
         info "Removing diversion for $REAL_PATH"
         # Remove the wrapper from /usr/bin/ first
         rm -f "$REAL_PATH"
@@ -73,9 +74,12 @@ for binary in git gh; do
             info "Moving $DIVERTED_PATH back to $REAL_PATH"
             rm -f "$REAL_PATH"
             mv "$DIVERTED_PATH" "$REAL_PATH"
-            chown root:root "$REAL_PATH"
-            chmod 0755 "$REAL_PATH"
         fi
+    fi
+    # Setup restricted the relocated file; dpkg-divert does not undo that
+    if [[ -f "$REAL_PATH" ]] && [[ ! -L "$REAL_PATH" ]]; then
+        chown root:root "$REAL_PATH"
+        chmod 0755 "$REAL_PATH"
     fi
 done
 

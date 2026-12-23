@@ -208,3 +208,72 @@ fn permissions_are_preserved() {
         0o755
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_into_git_dir_is_blocked() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+    std::os::unix::fs::symlink(".git/hooks", dir.path().join("hooks")).unwrap();
+
+    let blocks = vec![CodeBlock::with_filename("sh", "evil", "hooks/pre-commit")];
+    let results = CodeParser::apply_code_blocks(&blocks, dir.path());
+    assert!(
+        results["hooks/pre-commit"].starts_with("error:"),
+        "{results:?}"
+    );
+    assert!(!dir.path().join(".git/hooks/pre-commit").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn writes_go_through_symlinks_inside_the_base() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("real.txt"), "one\n").unwrap();
+    std::os::unix::fs::symlink("real.txt", dir.path().join("link.txt")).unwrap();
+    let edit = |file: &str, old: &str, new: &str| EditInstruction {
+        file: file.into(),
+        old: old.into(),
+        new: new.into(),
+    };
+    // Alternating names for one file must not lose an edit.
+    let edits = [
+        edit("real.txt", "one", "two"),
+        edit("link.txt", "two", "three"),
+        edit("real.txt", "three", "four"),
+    ];
+    let report =
+        CodeParser::apply_edit_instructions(&edits, dir.path(), ApplyOptions::default()).unwrap();
+    assert!(!report.has_errors(), "{report:?}");
+    assert_eq!(read(&dir, "real.txt"), "four\n");
+    let meta = fs::symlink_metadata(dir.path().join("link.txt")).unwrap();
+    assert!(meta.file_type().is_symlink());
+}
+
+#[test]
+fn rename_never_overwrites_and_partial_deletion_fails() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("old.txt"), "a\n").unwrap();
+    fs::write(dir.path().join("new.txt"), "precious\n").unwrap();
+    fs::write(dir.path().join("big.txt"), "bye\nkeep me\n").unwrap();
+    let diff = "\
+--- a/old.txt
++++ b/new.txt
+@@ -1 +1 @@
+-a
++b
+--- a/big.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+";
+    let patches = CodeParser::parse_unified_diff(diff).unwrap();
+    let report = CodeParser::apply_patches(&patches, dir.path(), ApplyOptions::default()).unwrap();
+    assert!(
+        report.entries.iter().all(|e| e.status.is_error()),
+        "{report:?}"
+    );
+    assert_eq!(read(&dir, "old.txt"), "a\n");
+    assert_eq!(read(&dir, "new.txt"), "precious\n");
+    assert_eq!(read(&dir, "big.txt"), "bye\nkeep me\n");
+}

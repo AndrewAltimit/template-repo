@@ -4,7 +4,7 @@
 //! ranges: things the `#[mcp_tool]` macro's derived schema cannot express)
 //! with a typed `serde` argument struct. [`parse_args`] deserializes the raw
 //! arguments into that struct, so a missing required field, a wrong type, or
-//! an unknown enum value becomes a clean `InvalidParameters` error instead of
+//! an unknown enum value, or a misspelled argument name becomes a clean `InvalidParameters` error instead of
 //! being silently replaced by a default.
 
 use async_trait::async_trait;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 use crate::engine::{CodeQualityEngine, LinkCheckArgs, RunTestsArgs};
-use crate::types::{Language, Linter, PythonFormatter, Severity};
+use crate::types::{CheckResult, Language, Linter, PythonFormatter, Severity};
 
 /// Deserialize tool arguments into `T`.
 ///
@@ -35,6 +35,16 @@ pub fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T> {
         },
     };
     serde_json::from_value(args).map_err(|e| MCPError::InvalidParameters(e.to_string()))
+}
+
+/// Serialize a result. `success: false` (the check could not be performed) is
+/// also flagged as an MCP error; a check that ran and found problems is not.
+fn respond(result: &CheckResult) -> Result<ToolResult> {
+    if result.success {
+        ToolResult::json(result)
+    } else {
+        ToolResult::json_error(result)
+    }
 }
 
 /// Registers every tool against one shared engine.
@@ -81,6 +91,7 @@ fn default_true() -> bool {
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FormatArgs {
     path: String,
     #[serde(default)]
@@ -89,6 +100,18 @@ struct FormatArgs {
     formatter: PythonFormatter,
     #[serde(default)]
     diff: bool,
+}
+
+/// `format_check` without `diff`: autoformat always writes, so a caller asking
+/// it for a diff must get an error, not modified files.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoformatArgs {
+    path: String,
+    #[serde(default)]
+    language: Language,
+    #[serde(default)]
+    formatter: PythonFormatter,
 }
 
 fn format_schema(with_diff: bool) -> Value {
@@ -111,7 +134,12 @@ fn format_schema(with_diff: bool) -> Value {
             "description": "Include a diff of the required changes in 'output' (ruff, black, gofmt, rustfmt)"
         });
     }
-    json!({"type": "object", "properties": props, "required": ["path"]})
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": ["path"],
+        "additionalProperties": false
+    })
 }
 
 struct FormatCheckTool(Arc<CodeQualityEngine>);
@@ -136,7 +164,7 @@ impl Tool for FormatCheckTool {
             .0
             .format_check(&a.path, a.language, a.formatter, a.diff)
             .await;
-        ToolResult::json(&r)
+        respond(&r)
     }
 }
 
@@ -157,9 +185,9 @@ impl Tool for AutoformatTool {
     }
 
     async fn execute(&self, args: Value) -> Result<ToolResult> {
-        let a: FormatArgs = parse_args(args)?;
+        let a: AutoformatArgs = parse_args(args)?;
         let r = self.0.autoformat(&a.path, a.language, a.formatter).await;
-        ToolResult::json(&r)
+        respond(&r)
     }
 }
 
@@ -168,6 +196,7 @@ impl Tool for AutoformatTool {
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LintArgs {
     path: String,
     config: Option<String>,
@@ -201,14 +230,15 @@ impl Tool for LintTool {
                 },
                 "linter": enum_schema(Linter::names(), "ruff", "Linter to use")
             },
-            "required": ["path"]
+            "required": ["path"],
+            "additionalProperties": false
         })
     }
 
     async fn execute(&self, args: Value) -> Result<ToolResult> {
         let a: LintArgs = parse_args(args)?;
         let r = self.0.lint(&a.path, a.config.as_deref(), a.linter).await;
-        ToolResult::json(&r)
+        respond(&r)
     }
 }
 
@@ -217,6 +247,7 @@ impl Tool for LintTool {
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RunTestsToolArgs {
     #[serde(default = "default_tests_path")]
     path: String,
@@ -275,7 +306,8 @@ impl Tool for RunTestsTool {
                     "type": "string",
                     "description": "Marker expression passed to -m (e.g. 'not slow')"
                 }
-            }
+            },
+            "additionalProperties": false
         })
     }
 
@@ -293,7 +325,7 @@ impl Tool for RunTestsTool {
                 fail_fast: a.fail_fast,
             })
             .await;
-        ToolResult::json(&r)
+        respond(&r)
     }
 }
 
@@ -302,6 +334,7 @@ impl Tool for RunTestsTool {
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TypeCheckArgs {
     path: String,
     #[serde(default)]
@@ -339,7 +372,8 @@ impl Tool for TypeCheckTool {
                     "description": "A pyproject.toml (its directory becomes --project) or a ty.toml (--config-file)"
                 }
             },
-            "required": ["path"]
+            "required": ["path"],
+            "additionalProperties": false
         })
     }
 
@@ -349,7 +383,7 @@ impl Tool for TypeCheckTool {
             .0
             .type_check(&a.path, a.config.as_deref(), a.strict)
             .await;
-        ToolResult::json(&r)
+        respond(&r)
     }
 }
 
@@ -358,6 +392,7 @@ impl Tool for TypeCheckTool {
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SecurityScanArgs {
     path: String,
     #[serde(default)]
@@ -389,7 +424,8 @@ impl Tool for SecurityScanTool {
                 "severity": enum_schema(Severity::names(), "low", "Minimum severity level to report"),
                 "confidence": enum_schema(Severity::names(), "low", "Minimum confidence level to report")
             },
-            "required": ["path"]
+            "required": ["path"],
+            "additionalProperties": false
         })
     }
 
@@ -399,7 +435,7 @@ impl Tool for SecurityScanTool {
             .0
             .security_scan(&a.path, a.severity, a.confidence)
             .await;
-        ToolResult::json(&r)
+        respond(&r)
     }
 }
 
@@ -408,6 +444,7 @@ impl Tool for SecurityScanTool {
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AuditDependenciesArgs {
     #[serde(default = "default_requirements")]
     requirements_file: String,
@@ -438,14 +475,15 @@ impl Tool for AuditDependenciesTool {
                     "default": "requirements.txt",
                     "description": "Path to a requirements file (inside the allowed paths; relative paths resolve against the server's working directory)"
                 }
-            }
+            },
+            "additionalProperties": false
         })
     }
 
     async fn execute(&self, args: Value) -> Result<ToolResult> {
         let a: AuditDependenciesArgs = parse_args(args)?;
         let r = self.0.audit_dependencies(&a.requirements_file).await;
-        ToolResult::json(&r)
+        respond(&r)
     }
 }
 
@@ -454,6 +492,7 @@ impl Tool for AuditDependenciesTool {
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CheckLinksArgs {
     path: String,
     #[serde(default = "default_true")]
@@ -531,7 +570,8 @@ impl Tool for CheckMarkdownLinksTool {
                     "description": "Skip anchor/heading validation (same-page and cross-file #fragment links)"
                 }
             },
-            "required": ["path"]
+            "required": ["path"],
+            "additionalProperties": false
         })
     }
 
@@ -549,7 +589,7 @@ impl Tool for CheckMarkdownLinksTool {
                 skip_anchors: a.skip_anchors,
             })
             .await;
-        ToolResult::json(&r)
+        respond(&r)
     }
 }
 
@@ -579,6 +619,7 @@ impl Tool for GetStatusTool {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GetAuditLogArgs {
     #[serde(default = "default_audit_limit")]
     limit: usize,
@@ -616,13 +657,19 @@ impl Tool for GetAuditLogTool {
                     "type": "string",
                     "description": "Only return entries for this tool name"
                 }
-            }
+            },
+            "additionalProperties": false
         })
     }
 
     async fn execute(&self, args: Value) -> Result<ToolResult> {
         let a: GetAuditLogArgs = parse_args(args)?;
-        ToolResult::json(&self.0.get_audit_log(a.limit, a.operation).await)
+        let log = self.0.get_audit_log(a.limit, a.operation).await;
+        if log["success"] == true {
+            ToolResult::json(&log)
+        } else {
+            ToolResult::json_error(&log)
+        }
     }
 }
 
@@ -697,6 +744,9 @@ mod tests {
             let s = t.schema();
             assert_eq!(s["type"], "object", "{}", t.name());
             assert!(s["properties"].is_object(), "{}", t.name());
+            if t.name() != "get_status" {
+                assert_eq!(s["additionalProperties"], false, "{}", t.name());
+            }
             let req: Vec<&str> = s
                 .get("required")
                 .and_then(Value::as_array)
@@ -778,12 +828,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unknown_arguments_are_rejected() {
+        for (name, args) in [
+            ("lint", json!({"path": "/x", "linters": "flake8"})),
+            ("autoformat", json!({"path": "/x", "diff": true})),
+            ("run_tests", json!({"markers": "slow", "cov": true})),
+            ("get_audit_log", json!({"count": 5})),
+        ] {
+            let err = tool(name).execute(args).await.unwrap_err();
+            assert!(err.to_string().contains("unknown field"), "{name}: {err}");
+        }
+    }
+
+    #[tokio::test]
     async fn tools_return_json_results() {
         let outside = PathBuf::from("/definitely/not/allowed/xyz");
         let r = tool("lint")
             .execute(json!({"path": outside.display().to_string()}))
             .await
             .unwrap();
+        assert!(r.is_error, "a check that could not run is an MCP error");
         let v = text(&r);
         assert_eq!(v["success"], false);
         assert_eq!(v["error_type"], "path_validation");

@@ -4,7 +4,6 @@
 Based on Blender's bl_operators/object_quick_effects.py for smoke, fur, explode, liquid.
 """
 
-import json
 import os
 import sys
 
@@ -15,10 +14,25 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mcp_common import (  # noqa: E402  pylint: disable=wrong-import-position
     ScriptError,
-    open_project,
+    add_smoke_material,
+    project_operation,
     run,
-    save_project,
+    set_fluid_cache,
 )
+
+
+def _mesh_objects(names, usable=lambda obj: True):
+    """Split ``names`` into usable mesh objects and the names that were skipped."""
+    found, skipped = [], []
+    for name in dict.fromkeys(names):
+        obj = bpy.data.objects.get(name)
+        if obj is not None and obj.type == "MESH" and usable(obj):
+            found.append(obj)
+        else:
+            skipped.append(name)
+    if not found:
+        raise ScriptError(f"None of {list(names)} is a usable mesh object")
+    return found, skipped
 
 
 def obj_bb_minmax(obj, min_co, max_co):
@@ -33,7 +47,7 @@ def obj_bb_minmax(obj, min_co, max_co):
         max_co[2] = max(bb_vec[2], max_co[2])
 
 
-def quick_smoke(args, _job_id):
+def quick_smoke(args):
     """Add smoke/fire simulation to selected objects.
 
     Creates a fluid domain around selected mesh objects configured as smoke emitters.
@@ -45,111 +59,67 @@ def quick_smoke(args, _job_id):
         show_flows: Keep emitter objects visible during render (default: False)
         domain_resolution: Fluid resolution divisor (default: 32)
     """
-    try:
-        if "project" in args:
-            bpy.ops.wm.open_mainfile(filepath=args["project"])
+    object_names = args.get("object_names", [])
+    style = args.get("style", "SMOKE")
+    show_flows = args.get("show_flows", False)
+    resolution = args.get("domain_resolution", 32)
 
-        object_names = args.get("object_names", [])
-        style = args.get("style", "SMOKE")
-        show_flows = args.get("show_flows", False)
-        resolution = args.get("domain_resolution", 32)
+    if not bpy.app.build_options.fluid:
+        raise ScriptError("Blender built without Fluid modifier support")
 
-        if not bpy.app.build_options.fluid:
-            print("Error: Blender built without Fluid modifier support")
-            return False
+    mesh_objects, skipped = _mesh_objects(object_names)
 
-        # Get mesh objects
-        mesh_objects = []
-        for name in object_names:
-            obj = bpy.data.objects.get(name)
-            if obj and obj.type == "MESH":
-                mesh_objects.append(obj)
+    min_co = Vector((100000.0, 100000.0, 100000.0))
+    max_co = -min_co
 
-        if not mesh_objects:
-            print("Error: No valid mesh objects found")
-            return False
-
-        min_co = Vector((100000.0, 100000.0, 100000.0))
-        max_co = -min_co
-
-        # Make each object a smoke flow
-        for obj in mesh_objects:
-            bpy.context.view_layer.objects.active = obj
-            bpy.ops.object.modifier_add(type="FLUID")
-            obj.modifiers[-1].fluid_type = "FLOW"
-            obj.modifiers[-1].flow_settings.flow_type = style
-            obj.modifiers[-1].flow_settings.flow_behavior = "INFLOW"
-            obj.modifiers[-1].flow_settings.surface_distance = 1.0
-
-            if not show_flows:
-                obj.display_type = "WIRE"
-
-            obj_bb_minmax(obj, min_co, max_co)
-
-        # Create smoke domain
-        bpy.ops.mesh.primitive_cube_add()
-        domain = bpy.context.active_object
-        domain.name = "Smoke Domain"
-
-        # Position and scale domain
-        domain.location = 0.5 * (max_co + min_co) + Vector((0.0, 0.0, 1.0))
-        domain.scale = 0.5 * (max_co - min_co) + Vector((1.0, 1.0, 2.0))
-
-        # Setup domain
+    # Make each object a smoke flow
+    for obj in mesh_objects:
+        bpy.context.view_layer.objects.active = obj
         bpy.ops.object.modifier_add(type="FLUID")
-        domain.modifiers[-1].fluid_type = "DOMAIN"
-        domain.modifiers[-1].domain_settings.cfl_condition = 4.0
-        domain.modifiers[-1].domain_settings.resolution_max = resolution
+        obj.modifiers[-1].fluid_type = "FLOW"
+        obj.modifiers[-1].flow_settings.flow_type = style
+        obj.modifiers[-1].flow_settings.flow_behavior = "INFLOW"
+        obj.modifiers[-1].flow_settings.surface_distance = 1.0
 
-        if style in {"FIRE", "BOTH"}:
-            domain.modifiers[-1].domain_settings.use_noise = True
+        if not show_flows:
+            obj.display_type = "WIRE"
 
-        if bpy.app.build_options.openvdb:
-            domain.modifiers[-1].domain_settings.cache_data_format = "OPENVDB"
+        obj_bb_minmax(obj, min_co, max_co)
 
-        # Setup volume material
-        bpy.ops.object.material_slot_add()
-        mat = bpy.data.materials.new("Smoke Domain Material")
-        mat.use_nodes = True
-        domain.material_slots[0].material = mat
+    # Create smoke domain
+    bpy.ops.mesh.primitive_cube_add()
+    domain = bpy.context.active_object
+    domain.name = "Smoke Domain"
 
-        tree = mat.node_tree
-        nodes = tree.nodes
-        links = tree.links
-        nodes.clear()
+    # Position and scale domain
+    domain.location = 0.5 * (max_co + min_co) + Vector((0.0, 0.0, 1.0))
+    domain.scale = 0.5 * (max_co - min_co) + Vector((1.0, 1.0, 2.0))
 
-        node_out = nodes.new(type="ShaderNodeOutputMaterial")
-        node_out.location = (400, 0)
+    # Setup domain
+    bpy.ops.object.modifier_add(type="FLUID")
+    domain.modifiers[-1].fluid_type = "DOMAIN"
+    domain.modifiers[-1].domain_settings.cfl_condition = 4.0
+    domain.modifiers[-1].domain_settings.resolution_max = resolution
 
-        node_principled = nodes.new(type="ShaderNodeVolumePrincipled")
-        node_principled.location = (0, 0)
-        links.new(node_principled.outputs["Volume"], node_out.inputs["Volume"])
+    if style in {"FIRE", "BOTH"}:
+        domain.modifiers[-1].domain_settings.use_noise = True
 
-        node_principled.inputs["Density"].default_value = 5.0
-        if style in {"FIRE", "BOTH"}:
-            node_principled.inputs["Blackbody Intensity"].default_value = 1.0
+    if bpy.app.build_options.openvdb:
+        domain.modifiers[-1].domain_settings.cache_data_format = "OPENVDB"
 
-        if "project" in args:
-            bpy.ops.wm.save_mainfile()
+    set_fluid_cache(domain, domain.modifiers[-1].domain_settings)
+    add_smoke_material(domain, style in {"FIRE", "BOTH"})
 
-        print(
-            json.dumps(
-                {
-                    "success": True,
-                    "domain": domain.name,
-                    "emitters": [obj.name for obj in mesh_objects],
-                    "style": style,
-                }
-            )
-        )
-        return True
-
-    except Exception as e:
-        print(f"Error in quick_smoke: {e}")
-        return False
+    return {
+        "success": True,
+        "domain": domain.name,
+        "emitters": [obj.name for obj in mesh_objects],
+        "style": style,
+        "skipped": skipped,
+    }
 
 
-def quick_liquid(args, _job_id):
+def quick_liquid(args):
     """Add liquid simulation to selected objects.
 
     Creates a fluid domain with selected objects as liquid sources.
@@ -160,121 +130,98 @@ def quick_liquid(args, _job_id):
         show_flows: Keep source objects visible during render (default: False)
         domain_resolution: Fluid resolution divisor (default: 64)
     """
-    try:
-        if "project" in args:
-            bpy.ops.wm.open_mainfile(filepath=args["project"])
+    object_names = args.get("object_names", [])
+    show_flows = args.get("show_flows", False)
+    resolution = args.get("domain_resolution", 64)
 
-        object_names = args.get("object_names", [])
-        show_flows = args.get("show_flows", False)
-        resolution = args.get("domain_resolution", 64)
+    if not bpy.app.build_options.fluid:
+        raise ScriptError("Blender built without Fluid modifier support")
 
-        if not bpy.app.build_options.fluid:
-            print("Error: Blender built without Fluid modifier support")
-            return False
+    mesh_objects, skipped = _mesh_objects(object_names)
 
-        mesh_objects = []
-        for name in object_names:
-            obj = bpy.data.objects.get(name)
-            if obj and obj.type == "MESH":
-                mesh_objects.append(obj)
+    min_co = Vector((100000.0, 100000.0, 100000.0))
+    max_co = -min_co
 
-        if not mesh_objects:
-            print("Error: No valid mesh objects found")
-            return False
-
-        min_co = Vector((100000.0, 100000.0, 100000.0))
-        max_co = -min_co
-
-        # Make each object a liquid flow
-        for obj in mesh_objects:
-            bpy.context.view_layer.objects.active = obj
-            bpy.ops.object.modifier_add(type="FLUID")
-            obj.modifiers[-1].fluid_type = "FLOW"
-            obj.modifiers[-1].flow_settings.flow_type = "LIQUID"
-            obj.modifiers[-1].flow_settings.flow_behavior = "GEOMETRY"
-            obj.modifiers[-1].flow_settings.surface_distance = 0.0
-
-            if not show_flows:
-                obj.display_type = "WIRE"
-
-            obj_bb_minmax(obj, min_co, max_co)
-
-        # Create liquid domain
-        bpy.ops.mesh.primitive_cube_add(align="WORLD")
-        domain = bpy.context.active_object
-        domain.name = "Liquid Domain"
-
-        domain.location = 0.5 * (max_co + min_co) + Vector((0.0, 0.0, -1.0))
-        domain.scale = 0.5 * (max_co - min_co) + Vector((1.0, 1.0, 2.0))
-
-        # Setup liquid domain
+    # Make each object a liquid flow
+    for obj in mesh_objects:
+        bpy.context.view_layer.objects.active = obj
         bpy.ops.object.modifier_add(type="FLUID")
-        domain.modifiers[-1].fluid_type = "DOMAIN"
-        domain.modifiers[-1].domain_settings.resolution_max = resolution
+        obj.modifiers[-1].fluid_type = "FLOW"
+        obj.modifiers[-1].flow_settings.flow_type = "LIQUID"
+        obj.modifiers[-1].flow_settings.flow_behavior = "GEOMETRY"
+        obj.modifiers[-1].flow_settings.surface_distance = 0.0
 
-        # Set collision borders
-        ds = domain.modifiers[-1].domain_settings
-        ds.use_collision_border_front = True
-        ds.use_collision_border_back = True
-        ds.use_collision_border_right = True
-        ds.use_collision_border_left = True
-        ds.use_collision_border_top = True
-        ds.use_collision_border_bottom = True
+        if not show_flows:
+            obj.display_type = "WIRE"
 
-        if bpy.app.build_options.openvdb:
-            ds.cache_data_format = "OPENVDB"
-        ds.cache_mesh_format = "BOBJECT"
-        ds.domain_type = "LIQUID"
-        ds.color_ramp_field = "PHI"
-        ds.use_slice = True
-        ds.display_thickness = 0.02
+        obj_bb_minmax(obj, min_co, max_co)
 
-        bpy.ops.object.shade_smooth()
+    # Create liquid domain
+    bpy.ops.mesh.primitive_cube_add(align="WORLD")
+    domain = bpy.context.active_object
+    domain.name = "Liquid Domain"
 
-        # Glass material for liquid
-        bpy.ops.object.material_slot_add()
-        mat = bpy.data.materials.new("Liquid Domain Material")
-        mat.use_nodes = True
-        domain.material_slots[0].material = mat
+    domain.location = 0.5 * (max_co + min_co) + Vector((0.0, 0.0, -1.0))
+    domain.scale = 0.5 * (max_co - min_co) + Vector((1.0, 1.0, 2.0))
 
-        tree = mat.node_tree
-        nodes = tree.nodes
-        links = tree.links
-        nodes.clear()
+    # Setup liquid domain
+    bpy.ops.object.modifier_add(type="FLUID")
+    domain.modifiers[-1].fluid_type = "DOMAIN"
+    domain.modifiers[-1].domain_settings.resolution_max = resolution
 
-        node_out = nodes.new(type="ShaderNodeOutputMaterial")
-        node_out.location = (400, 0)
+    # Set collision borders
+    ds = domain.modifiers[-1].domain_settings
+    ds.use_collision_border_front = True
+    ds.use_collision_border_back = True
+    ds.use_collision_border_right = True
+    ds.use_collision_border_left = True
+    ds.use_collision_border_top = True
+    ds.use_collision_border_bottom = True
 
-        node_glass = nodes.new(type="ShaderNodeBsdfGlass")
-        node_glass.location = (0, 0)
-        links.new(node_glass.outputs["BSDF"], node_out.inputs["Surface"])
-        node_glass.inputs["IOR"].default_value = 1.33
+    if bpy.app.build_options.openvdb:
+        ds.cache_data_format = "OPENVDB"
+    ds.cache_mesh_format = "BOBJECT"
+    ds.domain_type = "LIQUID"
+    ds.color_ramp_field = "PHI"
+    ds.use_slice = True
+    ds.display_thickness = 0.02
+    set_fluid_cache(domain, ds)
 
-        node_absorption = nodes.new(type="ShaderNodeVolumeAbsorption")
-        node_absorption.location = (0, -200)
-        links.new(node_absorption.outputs["Volume"], node_out.inputs["Volume"])
-        node_absorption.inputs["Color"].default_value = (0.8, 0.9, 1.0, 1.0)
+    bpy.ops.object.shade_smooth()
 
-        if "project" in args:
-            bpy.ops.wm.save_mainfile()
+    # Glass material for liquid
+    bpy.ops.object.material_slot_add()
+    mat = bpy.data.materials.new("Liquid Domain Material")
+    mat.use_nodes = True
+    domain.material_slots[0].material = mat
 
-        print(
-            json.dumps(
-                {
-                    "success": True,
-                    "domain": domain.name,
-                    "sources": [obj.name for obj in mesh_objects],
-                }
-            )
-        )
-        return True
+    tree = mat.node_tree
+    nodes = tree.nodes
+    links = tree.links
+    nodes.clear()
 
-    except Exception as e:
-        print(f"Error in quick_liquid: {e}")
-        return False
+    node_out = nodes.new(type="ShaderNodeOutputMaterial")
+    node_out.location = (400, 0)
+
+    node_glass = nodes.new(type="ShaderNodeBsdfGlass")
+    node_glass.location = (0, 0)
+    links.new(node_glass.outputs["BSDF"], node_out.inputs["Surface"])
+    node_glass.inputs["IOR"].default_value = 1.33
+
+    node_absorption = nodes.new(type="ShaderNodeVolumeAbsorption")
+    node_absorption.location = (0, -200)
+    links.new(node_absorption.outputs["Volume"], node_out.inputs["Volume"])
+    node_absorption.inputs["Color"].default_value = (0.8, 0.9, 1.0, 1.0)
+
+    return {
+        "success": True,
+        "domain": domain.name,
+        "sources": [obj.name for obj in mesh_objects],
+        "skipped": skipped,
+    }
 
 
-def quick_explode(args, _job_id):
+def quick_explode(args):
     """Add explosion effect to selected objects.
 
     Creates particle system with explode modifier for destruction effects.
@@ -282,115 +229,88 @@ def quick_explode(args, _job_id):
     Parameters:
         project: Blender project file path
         object_names: List of mesh object names to explode
-        style: EXPLODE or BLEND (default: EXPLODE)
         piece_count: Number of explosion pieces (default: 100)
         frame_start: Start frame (default: 1)
         frame_duration: Explosion duration in frames (default: 50)
         velocity: Outward velocity (default: 1.0)
         fade: Fade pieces over time (default: True)
     """
-    try:
-        if "project" in args:
-            bpy.ops.wm.open_mainfile(filepath=args["project"])
+    object_names = args.get("object_names", [])
+    piece_count = args.get("piece_count", 100)
+    frame_start = args.get("frame_start", 1)
+    frame_duration = args.get("frame_duration", 50)
+    velocity = args.get("velocity", 1.0)
+    fade = args.get("fade", True)
 
-        object_names = args.get("object_names", [])
-        style = args.get("style", "EXPLODE")
-        piece_count = args.get("piece_count", 100)
-        frame_start = args.get("frame_start", 1)
-        frame_duration = args.get("frame_duration", 50)
-        velocity = args.get("velocity", 1.0)
-        fade = args.get("fade", True)
+    mesh_objects, skipped = _mesh_objects(object_names, lambda obj: not obj.particle_systems)
 
-        mesh_objects = []
-        for name in object_names:
-            obj = bpy.data.objects.get(name)
-            if obj and obj.type == "MESH":
-                if not obj.particle_systems:
-                    mesh_objects.append(obj)
+    frame_end = frame_start + frame_duration
 
-        if not mesh_objects:
-            print("Error: No valid mesh objects without particle systems")
-            return False
+    for obj in mesh_objects:
+        bpy.context.view_layer.objects.active = obj
+        bpy.ops.object.particle_system_add()
 
-        frame_end = frame_start + frame_duration
+        settings = obj.particle_systems[-1].settings
+        settings.count = piece_count
+        settings.frame_end = frame_end - frame_duration
+        settings.frame_start = frame_start
+        settings.lifetime = frame_duration
+        settings.normal_factor = velocity
+        settings.render_type = "NONE"
 
-        for obj in mesh_objects:
-            bpy.context.view_layer.objects.active = obj
-            bpy.ops.object.particle_system_add()
+        explode = obj.modifiers.new(name="Explode", type="EXPLODE")
+        explode.use_edge_cut = True
 
-            settings = obj.particle_systems[-1].settings
-            settings.count = piece_count
-            settings.frame_end = frame_end - frame_duration
-            settings.frame_start = frame_start
-            settings.lifetime = frame_duration
-            settings.normal_factor = velocity
-            settings.render_type = "NONE"
+        if fade:
+            explode.show_dead = False
+            uv = obj.data.uv_layers.new(name="Explode fade")
+            explode.particle_uv = uv.name
 
-            explode = obj.modifiers.new(name="Explode", type="EXPLODE")
-            explode.use_edge_cut = True
+            # Create fade material
+            mat = bpy.data.materials.new("Explode Fade")
+            mat.use_nodes = True
+            mat.surface_render_method = "DITHERED"
+            nodes = mat.node_tree.nodes
+            nodes.clear()
 
-            if fade:
-                explode.show_dead = False
-                uv = obj.data.uv_layers.new(name="Explode fade")
-                explode.particle_uv = uv.name
+            node_out = nodes.new("ShaderNodeOutputMaterial")
+            node_surface = nodes.new("ShaderNodeBsdfPrincipled")
+            node_mix = nodes.new("ShaderNodeMixShader")
+            node_trans = nodes.new("ShaderNodeBsdfTransparent")
+            node_ramp = nodes.new("ShaderNodeValToRGB")
+            node_sep = nodes.new("ShaderNodeSeparateXYZ")
+            node_uv = nodes.new("ShaderNodeUVMap")
+            node_uv.uv_map = uv.name
 
-                # Create fade material
-                mat = bpy.data.materials.new("Explode Fade")
-                mat.use_nodes = True
-                mat.surface_render_method = "DITHERED"
-                nodes = mat.node_tree.nodes
-                nodes.clear()
+            links = mat.node_tree.links
+            links.new(node_surface.outputs[0], node_mix.inputs[1])
+            links.new(node_mix.outputs["Shader"], node_out.inputs["Surface"])
+            links.new(node_trans.outputs["BSDF"], node_mix.inputs[2])
+            links.new(node_ramp.outputs["Alpha"], node_mix.inputs["Fac"])
+            links.new(node_sep.outputs["X"], node_ramp.inputs["Fac"])
+            links.new(node_uv.outputs["UV"], node_sep.inputs["Vector"])
 
-                node_out = nodes.new("ShaderNodeOutputMaterial")
-                node_surface = nodes.new("ShaderNodeBsdfPrincipled")
-                node_mix = nodes.new("ShaderNodeMixShader")
-                node_trans = nodes.new("ShaderNodeBsdfTransparent")
-                node_ramp = nodes.new("ShaderNodeValToRGB")
-                node_sep = nodes.new("ShaderNodeSeparateXYZ")
-                node_uv = nodes.new("ShaderNodeUVMap")
-                node_uv.uv_map = uv.name
+            node_ramp.color_ramp.elements[0].color[3] = 0.0
+            node_ramp.color_ramp.elements[1].color[3] = 1.0
 
-                links = mat.node_tree.links
-                links.new(node_surface.outputs[0], node_mix.inputs[1])
-                links.new(node_mix.outputs["Shader"], node_out.inputs["Surface"])
-                links.new(node_trans.outputs["BSDF"], node_mix.inputs[2])
-                links.new(node_ramp.outputs["Alpha"], node_mix.inputs["Fac"])
-                links.new(node_sep.outputs["X"], node_ramp.inputs["Fac"])
-                links.new(node_uv.outputs["UV"], node_sep.inputs["Vector"])
+            if obj.data.materials:
+                obj.data.materials[0] = mat
+            else:
+                obj.data.materials.append(mat)
 
-                node_ramp.color_ramp.elements[0].color[3] = 0.0
-                node_ramp.color_ramp.elements[1].color[3] = 1.0
+        settings.factor_random = velocity
+        settings.angular_velocity_factor = velocity / 10.0
 
-                if obj.data.materials:
-                    obj.data.materials[0] = mat
-                else:
-                    obj.data.materials.append(mat)
-
-            if style == "EXPLODE":
-                settings.factor_random = velocity
-                settings.angular_velocity_factor = velocity / 10.0
-
-        if "project" in args:
-            bpy.ops.wm.save_mainfile()
-
-        print(
-            json.dumps(
-                {
-                    "success": True,
-                    "exploded": [obj.name for obj in mesh_objects],
-                    "pieces": piece_count,
-                    "duration": frame_duration,
-                }
-            )
-        )
-        return True
-
-    except Exception as e:
-        print(f"Error in quick_explode: {e}")
-        return False
+    return {
+        "success": True,
+        "exploded": [obj.name for obj in mesh_objects],
+        "pieces": piece_count,
+        "duration": frame_duration,
+        "skipped": skipped,
+    }
 
 
-def quick_fur(args, _job_id):
+def quick_fur(args):
     """Grow procedural fur (hair curves driven by geometry nodes) on meshes.
 
     Parameters:
@@ -402,7 +322,6 @@ def quick_fur(args, _job_id):
         use_noise: Clumpy noise displacement toward the tips (default True)
         use_frizz: Random per-point frizz toward the tips (default True)
     """
-    open_project(args.get("project"))
     object_names = args.get("object_names") or []
     density = str(args.get("density", "MEDIUM")).upper()
     counts = {"LOW": 1000, "MEDIUM": 10000, "HIGH": 100000}
@@ -413,10 +332,7 @@ def quick_fur(args, _job_id):
     use_noise = bool(args.get("use_noise", True))
     use_frizz = bool(args.get("use_frizz", True))
 
-    mesh_objects = [bpy.data.objects[n] for n in object_names if n in bpy.data.objects]
-    mesh_objects = [o for o in mesh_objects if o.type == "MESH"]
-    if not mesh_objects:
-        raise ScriptError(f"None of {object_names} is an existing mesh object")
+    mesh_objects, skipped = _mesh_objects(object_names)
 
     fur_mat = bpy.data.materials.get("Fur Material") or bpy.data.materials.new("Fur Material")
     created = []
@@ -440,10 +356,10 @@ def quick_fur(args, _job_id):
         modifier.node_group = group
         created.append(curves_obj.name)
 
-    save_project()
     return {
         "success": True,
         "curves_created": created,
+        "skipped": skipped,
         "density": density,
         "strands_per_object": counts[density],
         "length": length,
@@ -560,10 +476,10 @@ def main():
     """Dispatch the requested operation (see mcp_common.run)."""
     run(
         {
-            "quick_smoke": quick_smoke,
-            "quick_liquid": quick_liquid,
-            "quick_explode": quick_explode,
-            "quick_fur": quick_fur,
+            "quick_smoke": project_operation(quick_smoke),
+            "quick_liquid": project_operation(quick_liquid),
+            "quick_explode": project_operation(quick_explode),
+            "quick_fur": project_operation(quick_fur),
         }
     )
 

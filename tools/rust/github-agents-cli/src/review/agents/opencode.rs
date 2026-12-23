@@ -35,9 +35,14 @@ impl OpenCodeAgent {
         }
     }
 
-    /// Create with custom model
+    /// Create with custom model (the `openrouter/` prefix may be left out)
     pub fn with_model(model: String) -> Self {
         let mut agent = Self::new();
+        let model = if model.starts_with("openrouter/") {
+            model
+        } else {
+            format!("openrouter/{model}")
+        };
         tracing::info!("Using OpenCode model: {}", model);
         agent.model = model;
         agent
@@ -86,6 +91,8 @@ mod tests {
     fn test_default_model_uses_openrouter() {
         assert!(DEFAULT_MODEL.starts_with("openrouter/"));
         let agent = OpenCodeAgent::with_model("x/y".to_string());
-        assert_eq!(agent.model(), "x/y");
+        assert_eq!(agent.model(), "openrouter/x/y");
+        let agent = OpenCodeAgent::with_model("openrouter/x/y".to_string());
+        assert_eq!(agent.model(), "openrouter/x/y");
     }
 }

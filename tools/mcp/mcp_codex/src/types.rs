@@ -74,7 +74,8 @@ pub struct CodexConfig {
 impl Default for CodexConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Legacy, not allowed in this lab: never on unless asked for.
+            enabled: false,
             auto_consult: true,
             auth_path: dirs::home_dir()
                 .map(|h| {
@@ -243,5 +244,15 @@ impl ConsultResult {
             mode: ConsultMode::Quick,
             message: Some(message.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_integration_is_off_by_default() {
+        assert!(!CodexConfig::default().enabled);
     }
 }

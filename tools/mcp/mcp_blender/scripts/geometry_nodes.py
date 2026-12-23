@@ -11,134 +11,124 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mcp_common import (  # noqa: E402  pylint: disable=wrong-import-position
     ScriptError,
+    project_operation,
+    require_object,
+    rgba,
     run,
 )
 
 
-def create_geometry_nodes(args, _job_id):
-    """Create procedural geometry with nodes."""
-    try:
-        # Load project
-        if "project" in args:
-            bpy.ops.wm.open_mainfile(filepath=args["project"])
+def create_geometry_nodes(args):
+    """Add a geometry-nodes modifier with one of the SETUPS to an object."""
+    object_name = args.get("object_name")
+    node_setup = args.get("node_setup")
+    parameters = args.get("parameters") or {}
+    setup_func = SETUPS.get(node_setup)
+    if setup_func is None:
+        raise ScriptError(f"Unknown node_setup '{node_setup}'. Available: {', '.join(sorted(SETUPS))}")
 
-        object_name = args.get("object_name")
-        node_setup = args.get("node_setup")
-        parameters = args.get("parameters", {})
-
-        # Find or create object
-        obj = bpy.data.objects.get(object_name)
-        if not obj:
-            # Create a default mesh object based on setup type
-            if node_setup in ("scatter", "noise_displace", "wave_deform"):
-                bpy.ops.mesh.primitive_plane_add(size=10, location=(0, 0, 0))
-            elif node_setup in ("twist", "bend"):
-                bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=1, depth=4, location=(0, 0, 0))
-            elif node_setup == "extrude":
-                bpy.ops.mesh.primitive_plane_add(size=2, location=(0, 0, 0))
-            else:
-                bpy.ops.mesh.primitive_cube_add(size=2, location=(0, 0, 0))
-            obj = bpy.context.active_object
-            obj.name = object_name
-
-        # Add geometry nodes modifier
-        modifier = obj.modifiers.new(name="GeometryNodes", type="NODES")
-
-        # Create node group
-        node_group = bpy.data.node_groups.new(name=f"{object_name}_geo", type="GeometryNodeTree")
-        modifier.node_group = node_group
-
-        # Get nodes and links
-        nodes = node_group.nodes
-        links = node_group.links
-
-        # Clear default nodes
-        nodes.clear()
-
-        # Add input and output nodes - these are created automatically in newer Blender
-        # but we need to set up the interface
-        input_node = nodes.new("NodeGroupInput")
-        input_node.location = (-400, 0)
-
-        output_node = nodes.new("NodeGroupOutput")
-        output_node.location = (1000, 0)
-
-        # Setup interface sockets (Blender 4.0+ API)
-        try:
-            # Create geometry input/output sockets
-            node_group.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
-            node_group.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-        except AttributeError:
-            # Fallback for older Blender versions
-            pass
-
-        # Create node setup based on type
-        setup_funcs = {
-            "scatter": create_scatter_setup,
-            "array": create_array_setup,
-            "grid": create_grid_setup,
-            "curve": create_curve_setup,
-            "volume": create_volume_setup,
-            "custom": create_custom_setup,
-            "spiral": create_spiral_setup,
-            "wave_deform": create_wave_deform_setup,
-            "twist": create_twist_setup,
-            "noise_displace": create_noise_displace_setup,
-            "extrude": create_extrude_setup,
-            "voronoi_scatter": create_voronoi_scatter_setup,
-            "mesh_to_points": create_mesh_to_points_setup,
-            "crystal_scatter": create_crystal_scatter_setup,
-            "crystal_cluster": create_crystal_cluster_setup,
-            # Data-driven mutation/growth workflow nodes
-            "proximity_mask": create_proximity_mask_setup,
-            "blur_attribute": create_blur_attribute_setup,
-            "map_range_displacement": create_map_range_displacement_setup,
-            "edge_crease_detection": create_edge_crease_detection_setup,
-            "organic_mutation": create_organic_mutation_setup,
-        }
-
-        setup_func = setup_funcs.get(node_setup)
-        if setup_func:
-            setup_func(nodes, links, input_node, output_node, parameters)
+    obj = bpy.data.objects.get(object_name)
+    created = obj is None
+    if created:
+        if node_setup in ("scatter", "noise_displace", "wave_deform"):
+            bpy.ops.mesh.primitive_plane_add(size=10, location=(0, 0, 0))
+        elif node_setup == "twist":
+            bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=1, depth=4, location=(0, 0, 0))
+        elif node_setup == "extrude":
+            bpy.ops.mesh.primitive_plane_add(size=2, location=(0, 0, 0))
         else:
-            raise ScriptError(f"Unknown node_setup '{node_setup}'. Available: {', '.join(sorted(setup_funcs))}")
+            bpy.ops.mesh.primitive_cube_add(size=2, location=(0, 0, 0))
+        obj = bpy.context.active_object
+        obj.name = object_name
+    elif obj.type != "MESH":
+        raise ScriptError(f"Geometry-node setups need a mesh; '{object_name}' is a {obj.type}")
+    if node_setup == "scatter" and "count" in parameters and "density" not in parameters:
+        parameters["density"] = parameters["count"] / (sum(poly.area for poly in obj.data.polygons) or 1.0)
 
-        # Apply crystal material if requested (for crystal setups)
-        apply_crystal_mat = parameters.get("apply_crystal_material", False)
-        if apply_crystal_mat and node_setup in ("crystal_scatter", "crystal_cluster"):
-            create_crystal_material(obj, parameters)
+    modifier = obj.modifiers.new(name="GeometryNodes", type="NODES")
+    node_group = bpy.data.node_groups.new(name=f"{object_name}_geo", type="GeometryNodeTree")
+    modifier.node_group = node_group
+    node_group.interface.new_socket(name="Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    node_group.interface.new_socket(name="Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
 
-        # Apply attribute-driven material if requested (for mutation setups)
-        apply_attr_mat = parameters.get("apply_attribute_material", False)
-        if apply_attr_mat and node_setup in (
-            "proximity_mask",
-            "blur_attribute",
-            "map_range_displacement",
-            "edge_crease_detection",
-            "organic_mutation",
-        ):
-            create_attribute_material(obj, parameters)
+    nodes = node_group.nodes
+    nodes.clear()
+    input_node = nodes.new("NodeGroupInput")
+    input_node.location = (-400, 0)
+    output_node = nodes.new("NodeGroupOutput")
+    output_node.location = (1000, 0)
+    setup_func(nodes, node_group.links, input_node, output_node, parameters)
 
-        # Save project
-        if "project" in args:
-            bpy.ops.wm.save_mainfile()
+    if node_setup in ("crystal_scatter", "crystal_cluster") and parameters.get("apply_crystal_material", False):
+        _set_output_material(node_group, output_node, create_crystal_material(obj, parameters))
+    if node_setup in OUTPUT_ATTRIBUTES and parameters.get("apply_attribute_material", False):
+        # Shade by the attribute this setup writes, not one it only reads.
+        key, default = OUTPUT_ATTRIBUTES[node_setup]
+        create_attribute_material(obj, parameters, parameters.get(key, default))
 
-        return {"success": True, "object": obj.name, "modifier": modifier.name, "node_group": node_group.name}
+    return {
+        "success": True,
+        "object": obj.name,
+        "object_created": created,
+        "modifier": modifier.name,
+        "node_group": node_group.name,
+    }
 
-    except ScriptError:
-        raise
-    except Exception as e:
-        print(f"Error creating geometry nodes: {e}")
-        import traceback
 
-        traceback.print_exc()
-        return False
+def _set_output_material(node_group, output_node, material):
+    """Assign ``material`` to generated geometry, which ignores the object's slots."""
+    source = output_node.inputs[0].links[0].from_socket
+    set_material = node_group.nodes.new("GeometryNodeSetMaterial")
+    set_material.location = (output_node.location.x, -150)
+    set_material.inputs["Material"].default_value = material
+    node_group.links.new(source, set_material.inputs["Geometry"])
+    node_group.links.new(set_material.outputs["Geometry"], output_node.inputs[0])
+
+
+def _target_proximity(nodes, links, target_name, x):
+    """Proximity to another object; returns the Geometry Proximity node."""
+    object_info = nodes.new("GeometryNodeObjectInfo")
+    object_info.location = (x - 200, -300)
+    object_info.transform_space = "RELATIVE"
+    proximity = nodes.new("GeometryNodeProximity")
+    proximity.location = (x, -200)
+    proximity.target_element = "FACES"
+    geometry = object_info.outputs["Geometry"]
+
+    if target_name:
+        target = require_object(target_name)
+        object_info.inputs["Object"].default_value = target
+        if target.type == "CURVE" and not (target.data.bevel_depth or target.data.extrude or target.data.bevel_object):
+            # A bare curve has no faces: measure to the curve itself.
+            to_mesh = nodes.new("GeometryNodeCurveToMesh")
+            to_mesh.location = (x - 100, -400)
+            links.new(geometry, to_mesh.inputs["Curve"])
+            geometry = to_mesh.outputs["Mesh"]
+            proximity.target_element = "EDGES"
+        elif target.type not in ("MESH", "CURVE", "FONT", "SURFACE"):
+            raise ScriptError(f"target_object must be a mesh or curve; '{target_name}' is a {target.type}")
+    links.new(geometry, proximity.inputs["Target"])
+    return proximity
+
+
+def _rotate_local(nodes, links, rotation, euler, location):
+    """Apply an Euler offset in the local space of ``rotation``; returns the socket."""
+    to_rotation = nodes.new("FunctionNodeEulerToRotation")
+    to_rotation.location = location
+    links.new(euler, to_rotation.inputs["Euler"])
+    rotate = nodes.new("FunctionNodeRotateRotation")
+    rotate.location = (location[0] + 150, location[1])
+    rotate.rotation_space = "LOCAL"
+    links.new(rotation, rotate.inputs["Rotation"])
+    links.new(to_rotation.outputs["Rotation"], rotate.inputs["Rotate By"])
+    return rotate.outputs["Rotation"]
 
 
 def create_scatter_setup(nodes, links, input_node, output_node, parameters):
     """Create scatter/distribution node setup with enhanced options."""
 
-    count = parameters.get("count", 100)
+    # "count" was already turned into a density for the surface at hand.
+    density = parameters.get("density", 100)
     seed = parameters.get("seed", 0)
     scale_variance = parameters.get("scale_variance", 0.1)
     scale_base = parameters.get("scale_base", 1.0)
@@ -149,8 +139,12 @@ def create_scatter_setup(nodes, links, input_node, output_node, parameters):
     # Distribute points on faces
     distribute = nodes.new("GeometryNodeDistributePointsOnFaces")
     distribute.location = (0, 0)
-    distribute.distribute_method = parameters.get("method", "RANDOM")
-    distribute.inputs["Density"].default_value = count
+    distribute.distribute_method = str(parameters.get("method", "RANDOM")).upper()
+    if distribute.distribute_method == "POISSON":
+        distribute.inputs["Density Max"].default_value = density
+        distribute.inputs["Distance Min"].default_value = parameters.get("min_distance", 0.1)
+    else:
+        distribute.inputs["Density"].default_value = density
     distribute.inputs["Seed"].default_value = seed
 
     # Instance on points
@@ -172,34 +166,26 @@ def create_scatter_setup(nodes, links, input_node, output_node, parameters):
     links.new(distribute.outputs["Points"], instance.inputs["Points"])
     links.new(random_scale.outputs["Value"], instance.inputs["Scale"])
 
+    rotation = distribute.outputs["Rotation"] if align_to_normal else None
     if use_random_rotation:
-        # Random rotation
+        # Spin around each instance's own Z axis.
         random_rot = nodes.new("FunctionNodeRandomValue")
-        random_rot.location = (200, -300)
+        random_rot.location = (0, -300)
         random_rot.data_type = "FLOAT_VECTOR"
         random_rot.inputs["Min"].default_value = (0, 0, 0)
-        random_rot.inputs["Max"].default_value = (0, 0, 2 * pi)  # Only Z rotation
+        random_rot.inputs["Max"].default_value = (0, 0, 2 * pi)
         random_rot.inputs["Seed"].default_value = seed + 2
-        links.new(random_rot.outputs["Value"], instance.inputs["Rotation"])
-
-    if align_to_normal:
-        # Align rotation to normal
-        align = nodes.new("FunctionNodeAlignEulerToVector")
-        align.location = (200, -450)
-        align.axis = "Z"
-        normal = nodes.new("GeometryNodeInputNormal")
-        normal.location = (0, -450)
-        links.new(normal.outputs["Normal"], align.inputs["Vector"])
-        links.new(distribute.outputs["Normal"], align.inputs["Vector"])
+        spin = random_rot.outputs["Value"]
+        rotation = _rotate_local(nodes, links, rotation, spin, (200, -300)) if align_to_normal else spin
+    if rotation is not None:
+        links.new(rotation, instance.inputs["Rotation"])
 
     # Handle instance object
     if instance_object:
         obj_info = nodes.new("GeometryNodeObjectInfo")
         obj_info.location = (200, 200)
         obj_info.transform_space = "RELATIVE"
-        # Set the object reference
-        if instance_object in bpy.data.objects:
-            obj_info.inputs["Object"].default_value = bpy.data.objects[instance_object]
+        obj_info.inputs["Object"].default_value = require_object(instance_object)
         links.new(obj_info.outputs["Geometry"], instance.inputs["Instance"])
     else:
         # Use a simple cube as default instance
@@ -450,7 +436,7 @@ def create_wave_deform_setup(nodes, links, input_node, output_node, parameters):
 def create_twist_setup(nodes, links, input_node, output_node, parameters):
     """Create twist deformation node setup."""
 
-    angle = parameters.get("angle", pi)  # Total twist angle
+    angle = parameters.get("angle", pi)  # Radians per unit of length along the axis
     axis = parameters.get("axis", "Z")  # Twist axis
 
     # Subdivide for smoother deformation
@@ -573,12 +559,14 @@ def create_extrude_setup(nodes, links, input_node, output_node, parameters):
     """Create extrusion node setup."""
 
     offset = parameters.get("offset", 1.0)
-    individual = parameters.get("individual", False)
+    # Blender's own default; matters for connected faces that are not coplanar.
+    individual = parameters.get("individual", True)
 
     # Extrude mesh
     extrude = nodes.new("GeometryNodeExtrudeMesh")
     extrude.location = (200, 0)
-    extrude.mode = "FACES" if not individual else "INDIVIDUAL"
+    extrude.mode = "FACES"
+    extrude.inputs["Individual"].default_value = bool(individual)
     extrude.inputs["Offset Scale"].default_value = offset
 
     # Optionally scale the top
@@ -729,18 +717,18 @@ def create_mesh_to_points_setup(nodes, links, input_node, output_node, parameter
 
 
 def create_crystal_material(obj, parameters):
-    """Create and apply a glass/translucent crystal material to an object.
+    """Create a glass/translucent crystal material (assigned by a Set Material node).
 
     Parameters:
-        obj: The Blender object to apply the material to
+        obj: The object the crystals belong to (names the material)
         parameters: Dict with optional color settings
-            - base_color: tuple (r, g, b, a) default (0.8, 0.85, 1.0, 1.0)
-            - transmission: float, default 0.9
-            - roughness: float, default 0.1
-            - ior: float, default 1.45
+            - crystal_color: RGB(A), default (0.8, 0.85, 1.0, 1.0)
+            - crystal_transmission: float, default 0.9
+            - crystal_roughness: float, default 0.1
+            - crystal_ior: float, default 1.45
     """
     # Get color parameters
-    base_color = parameters.get("crystal_color", (0.8, 0.85, 1.0, 1.0))
+    base_color = rgba(parameters.get("crystal_color"), (0.8, 0.85, 1.0))
     transmission = parameters.get("crystal_transmission", 0.9)
     roughness = parameters.get("crystal_roughness", 0.1)
     ior = parameters.get("crystal_ior", 1.45)
@@ -785,12 +773,6 @@ def create_crystal_material(obj, parameters):
     # Connect BSDF to output
     links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
 
-    # Assign material to object
-    if obj.data.materials:
-        obj.data.materials[0] = mat
-    else:
-        obj.data.materials.append(mat)
-
     return mat
 
 
@@ -811,7 +793,7 @@ def create_crystal_scatter_setup(nodes, links, input_node, output_node, paramete
         tilt_variance (float): Max tilt from normal in radians (default: 0.3)
         scale_variance (float): Scale randomization amount (default: 0.2)
         use_poisson (bool): Use Poisson disk for even spacing (default: True)
-        apply_crystal_material (bool): Apply glass material (default: True)
+        apply_crystal_material (bool): Apply glass material (default: False)
     """
     # Extract parameters with defaults
     density = parameters.get("density", 10.0)
@@ -831,7 +813,7 @@ def create_crystal_scatter_setup(nodes, links, input_node, output_node, paramete
     crystal_cone.inputs["Vertices"].default_value = facets
     crystal_cone.inputs["Radius Top"].default_value = 0.0  # Pointed tip
     crystal_cone.inputs["Radius Bottom"].default_value = crystal_radius
-    crystal_cone.inputs["Depth"].default_value = (height_min + height_max) / 2
+    crystal_cone.inputs["Depth"].default_value = 1.0  # scaled to the requested height per instance
 
     # Set shade smooth for crystal surfaces
     set_smooth = nodes.new("GeometryNodeSetShadeSmooth")
@@ -889,12 +871,6 @@ def create_crystal_scatter_setup(nodes, links, input_node, output_node, paramete
     links.new(random_xy_scale.outputs["Value"], combine_scale.inputs["Y"])
     links.new(random_height.outputs["Value"], combine_scale.inputs["Z"])
 
-    # ----- Align to Surface Normal -----
-    align = nodes.new("FunctionNodeAlignEulerToVector")
-    align.location = (200, -400)
-    align.axis = "Z"
-    links.new(distribute.outputs["Normal"], align.inputs["Vector"])
-
     # ----- Random Tilt Variation -----
     random_tilt = nodes.new("FunctionNodeRandomValue")
     random_tilt.location = (200, -550)
@@ -903,12 +879,7 @@ def create_crystal_scatter_setup(nodes, links, input_node, output_node, paramete
     random_tilt.inputs["Max"].default_value = (tilt_variance, tilt_variance, 2 * pi)
     random_tilt.inputs["Seed"].default_value = seed + 2
 
-    # Combine aligned rotation with random tilt
-    rotate_euler = nodes.new("FunctionNodeRotateEuler")
-    rotate_euler.location = (400, -450)
-    rotate_euler.space = "LOCAL"
-    links.new(align.outputs["Rotation"], rotate_euler.inputs["Rotation"])
-    links.new(random_tilt.outputs["Value"], rotate_euler.inputs["Rotate By"])
+    rotation = _rotate_local(nodes, links, distribute.outputs["Rotation"], random_tilt.outputs["Value"], (400, -450))
 
     # ----- Instance Crystals on Points -----
     instance = nodes.new("GeometryNodeInstanceOnPoints")
@@ -916,7 +887,7 @@ def create_crystal_scatter_setup(nodes, links, input_node, output_node, paramete
     links.new(distribute.outputs["Points"], instance.inputs["Points"])
     links.new(set_smooth.outputs["Geometry"], instance.inputs["Instance"])
     links.new(combine_scale.outputs["Vector"], instance.inputs["Scale"])
-    links.new(rotate_euler.outputs["Rotation"], instance.inputs["Rotation"])
+    links.new(rotation, instance.inputs["Rotation"])
 
     # ----- Realize Instances -----
     realize = nodes.new("GeometryNodeRealizeInstances")
@@ -965,7 +936,7 @@ def create_crystal_cluster_setup(nodes, links, input_node, output_node, paramete
     crystal_cone.inputs["Vertices"].default_value = facets
     crystal_cone.inputs["Radius Top"].default_value = 0.0
     crystal_cone.inputs["Radius Bottom"].default_value = crystal_rad
-    crystal_cone.inputs["Depth"].default_value = (height_min + height_max) / 2
+    crystal_cone.inputs["Depth"].default_value = 1.0  # scaled to the requested height per instance
 
     set_smooth = nodes.new("GeometryNodeSetShadeSmooth")
     set_smooth.location = (200, 400)
@@ -1011,44 +982,63 @@ def create_crystal_cluster_setup(nodes, links, input_node, output_node, paramete
     random_count = nodes.new("FunctionNodeRandomValue")
     random_count.location = (400, -150)
     random_count.data_type = "INT"
-    random_count.inputs["Min"].default_value = crystals_min
-    random_count.inputs["Max"].default_value = crystals_max + 1
+    random_count.inputs["Min"].default_value = min(crystals_min, crystals_max)
+    random_count.inputs["Max"].default_value = crystals_max
     random_count.inputs["Seed"].default_value = seed + 10
+    capture_count = nodes.new("GeometryNodeCaptureAttribute")
+    capture_count.location = (550, 0)
+    capture_count.capture_items.new("INT", "Count")
+    links.new(distribute.outputs["Points"], capture_count.inputs["Geometry"])
+    links.new(random_count.outputs["Value"], capture_count.inputs["Count"])
 
-    # ----- Create Offset Points Around Each Cluster Center -----
-    # Use a small grid/circle of points around each distributed point
-    mesh_circle = nodes.new("GeometryNodeCurvePrimitiveCircle")
-    mesh_circle.location = (400, 200)
-    mesh_circle.mode = "RADIUS"  # RADIUS mode has Radius input, POINTS mode doesn't
-    mesh_circle.inputs["Resolution"].default_value = crystals_max
-    mesh_circle.inputs["Radius"].default_value = cluster_radius
-
-    # Convert circle to points
+    # ----- Ring of Points Around Each Cluster Center -----
+    circle = nodes.new("GeometryNodeCurvePrimitiveCircle")
+    circle.location = (400, 200)
+    circle.mode = "RADIUS"
+    circle.inputs["Radius"].default_value = cluster_radius
     curve_to_points = nodes.new("GeometryNodeCurveToPoints")
     curve_to_points.location = (600, 200)
     curve_to_points.mode = "COUNT"
     curve_to_points.inputs["Count"].default_value = crystals_max
-    links.new(mesh_circle.outputs["Curve"], curve_to_points.inputs["Curve"])
+    links.new(circle.outputs["Curve"], curve_to_points.inputs["Curve"])
+    index = nodes.new("GeometryNodeInputIndex")
+    index.location = (600, 350)
+    capture_index = nodes.new("GeometryNodeCaptureAttribute")
+    capture_index.location = (750, 200)
+    capture_index.capture_items.new("INT", "Index")
+    links.new(curve_to_points.outputs["Points"], capture_index.inputs["Geometry"])
+    links.new(index.outputs["Index"], capture_index.inputs["Index"])
 
-    # ----- Instance Circle Points at Cluster Centers -----
+    # ----- Lay the Rings on the Surface, Randomly Spun -----
     instance_clusters = nodes.new("GeometryNodeInstanceOnPoints")
-    instance_clusters.location = (600, 0)
-    links.new(distribute.outputs["Points"], instance_clusters.inputs["Points"])
-    links.new(curve_to_points.outputs["Points"], instance_clusters.inputs["Instance"])
+    instance_clusters.location = (700, 0)
+    links.new(capture_count.outputs["Geometry"], instance_clusters.inputs["Points"])
+    links.new(capture_index.outputs["Geometry"], instance_clusters.inputs["Instance"])
+    random_spin = nodes.new("FunctionNodeRandomValue")
+    random_spin.location = (400, -300)
+    random_spin.data_type = "FLOAT_VECTOR"
+    random_spin.inputs["Min"].default_value = (0, 0, 0)
+    random_spin.inputs["Max"].default_value = (0, 0, 2 * pi)
+    random_spin.inputs["Seed"].default_value = seed + 5
+    cluster_rotation = _rotate_local(nodes, links, distribute.outputs["Rotation"], random_spin.outputs["Value"], (500, -300))
+    links.new(cluster_rotation, instance_clusters.inputs["Rotation"])
 
-    # Random rotation for cluster orientation
-    random_cluster_rot = nodes.new("FunctionNodeRandomValue")
-    random_cluster_rot.location = (400, -300)
-    random_cluster_rot.data_type = "FLOAT_VECTOR"
-    random_cluster_rot.inputs["Min"].default_value = (0, 0, 0)
-    random_cluster_rot.inputs["Max"].default_value = (0, 0, 2 * pi)
-    random_cluster_rot.inputs["Seed"].default_value = seed + 5
-    links.new(random_cluster_rot.outputs["Value"], instance_clusters.inputs["Rotation"])
-
-    # Realize cluster points
     realize_clusters = nodes.new("GeometryNodeRealizeInstances")
     realize_clusters.location = (800, 0)
     links.new(instance_clusters.outputs["Instances"], realize_clusters.inputs["Geometry"])
+
+    # Keep only the first "Count" ring points of every cluster.
+    surplus = nodes.new("FunctionNodeCompare")
+    surplus.location = (800, 150)
+    surplus.data_type = "INT"
+    surplus.operation = "GREATER_EQUAL"
+    links.new(capture_index.outputs["Index"], surplus.inputs["A"])
+    links.new(capture_count.outputs["Count"], surplus.inputs["B"])
+    trim = nodes.new("GeometryNodeDeleteGeometry")
+    trim.location = (900, 0)
+    trim.domain = "POINT"
+    links.new(realize_clusters.outputs["Geometry"], trim.inputs["Geometry"])
+    links.new(surplus.outputs["Result"], trim.inputs["Selection"])
 
     # ----- Random Height for Each Crystal -----
     random_height = nodes.new("FunctionNodeRandomValue")
@@ -1065,22 +1055,6 @@ def create_crystal_cluster_setup(nodes, links, input_node, output_node, paramete
     combine_scale.inputs["Y"].default_value = 1.0
     links.new(random_height.outputs["Value"], combine_scale.inputs["Z"])
 
-    # ----- Align to Original Surface Normal (approximate) -----
-    # Get normal from original mesh via proximity
-    geometry_proximity = nodes.new("GeometryNodeProximity")
-    geometry_proximity.location = (800, -350)
-    geometry_proximity.target_element = "FACES"
-    links.new(input_node.outputs[0], geometry_proximity.inputs["Target"])
-
-    # Use the original mesh normals for alignment
-    align = nodes.new("FunctionNodeAlignEulerToVector")
-    align.location = (950, -350)
-    align.axis = "Z"
-
-    # Get normal at closest point
-    sample_normal = nodes.new("GeometryNodeInputNormal")
-    sample_normal.location = (800, -500)
-
     # Random tilt
     random_tilt = nodes.new("FunctionNodeRandomValue")
     random_tilt.location = (800, -600)
@@ -1089,18 +1063,16 @@ def create_crystal_cluster_setup(nodes, links, input_node, output_node, paramete
     random_tilt.inputs["Max"].default_value = (tilt_variance, tilt_variance, 2 * pi)
     random_tilt.inputs["Seed"].default_value = seed + 2
 
-    rotate_euler = nodes.new("FunctionNodeRotateEuler")
-    rotate_euler.location = (1100, -400)
-    rotate_euler.space = "LOCAL"
-    links.new(random_tilt.outputs["Value"], rotate_euler.inputs["Rotate By"])
+    # The surface rotation was captured with the cluster points and survives Realize.
+    rotation = _rotate_local(nodes, links, distribute.outputs["Rotation"], random_tilt.outputs["Value"], (950, -400))
 
     # ----- Instance Crystals on Cluster Points -----
     instance_crystals = nodes.new("GeometryNodeInstanceOnPoints")
     instance_crystals.location = (1000, 0)
-    links.new(realize_clusters.outputs["Geometry"], instance_crystals.inputs["Points"])
+    links.new(trim.outputs["Geometry"], instance_crystals.inputs["Points"])
     links.new(set_smooth.outputs["Geometry"], instance_crystals.inputs["Instance"])
     links.new(combine_scale.outputs["Vector"], instance_crystals.inputs["Scale"])
-    links.new(rotate_euler.outputs["Rotation"], instance_crystals.inputs["Rotation"])
+    links.new(rotation, instance_crystals.inputs["Rotation"])
 
     # ----- Final Realize -----
     realize_final = nodes.new("GeometryNodeRealizeInstances")
@@ -1120,7 +1092,8 @@ def create_proximity_mask_setup(nodes, links, input_node, output_node, parameter
     """Create proximity-based mask for spatial awareness.
 
     Uses Geometry Proximity to measure distance from vertices to a target,
-    creating an influence mask for localized effects like growth or mutation.
+    creating a mask for localized effects like growth or mutation. The mask is
+    0 at the target and 1 from max_distance outward; invert swaps the two.
 
     Parameters:
         target_object: Name of object to measure distance to (required)
@@ -1135,24 +1108,9 @@ def create_proximity_mask_setup(nodes, links, input_node, output_node, parameter
     invert = parameters.get("invert", False)
     attribute_name = parameters.get("store_attribute", "proximity_mask")
 
-    # Object info to get target geometry
-    object_info = nodes.new("GeometryNodeObjectInfo")
-    object_info.location = (-200, -200)
-    object_info.transform_space = "RELATIVE"
-
-    # Set target object if specified
-    if target_object:
-        target = bpy.data.objects.get(target_object)
-        if target:
-            object_info.inputs["Object"].default_value = target
-
-    # Geometry Proximity - measures distance to target geometry
-    proximity = nodes.new("GeometryNodeProximity")
-    proximity.location = (0, -100)
-    proximity.target_element = "FACES"  # Can be POINTS, EDGES, or FACES
-
-    # Connect target geometry
-    links.new(object_info.outputs["Geometry"], proximity.inputs["Target"])
+    if not target_object:
+        raise ScriptError("proximity_mask needs parameters.target_object")
+    proximity = _target_proximity(nodes, links, target_object, 0)
 
     # Map Range to convert distance to 0-1 mask
     map_range = nodes.new("ShaderNodeMapRange")
@@ -1411,19 +1369,8 @@ def create_organic_mutation_setup(nodes, links, input_node, output_node, paramet
     x_offset += 200
 
     # ===== STAGE 2: Proximity Mask =====
-    # Get target geometry
-    object_info = nodes.new("GeometryNodeObjectInfo")
-    object_info.location = (x_offset - 200, -300)
-    object_info.transform_space = "RELATIVE"
-    if target_object:
-        target = bpy.data.objects.get(target_object)
-        if target:
-            object_info.inputs["Object"].default_value = target
-
-    proximity = nodes.new("GeometryNodeProximity")
-    proximity.location = (x_offset, -200)
-    proximity.target_element = "FACES"
-    links.new(object_info.outputs["Geometry"], proximity.inputs["Target"])
+    # Without a target the distance is 0 everywhere, so the whole mesh mutates.
+    proximity = _target_proximity(nodes, links, target_object, x_offset)
 
     # Map distance to influence (closer = higher)
     map_dist = nodes.new("ShaderNodeMapRange")
@@ -1560,6 +1507,11 @@ def create_organic_mutation_setup(nodes, links, input_node, output_node, paramet
         pos_attr.location = (x_offset + 200, -150)
         links.new(pos_attr.outputs["Position"], blur_pos.inputs["Value"])
         links.new(edge_map.outputs["Result"], blur_pos.inputs["Weight"])
+        smooth_position = nodes.new("GeometryNodeSetPosition")
+        smooth_position.location = (x_offset + 500, 0)
+        links.new(current_geo, smooth_position.inputs["Geometry"])
+        links.new(blur_pos.outputs["Value"], smooth_position.inputs["Position"])
+        current_geo = smooth_position.outputs["Geometry"]
         x_offset += 600
 
     # ===== STAGE 6: Store Final Attribute for Shader =====
@@ -1575,14 +1527,13 @@ def create_organic_mutation_setup(nodes, links, input_node, output_node, paramet
     links.new(store_final.outputs["Geometry"], output_node.inputs[0])
 
 
-def create_attribute_material(obj, parameters):
+def create_attribute_material(obj, parameters, attribute_name):
     """Create a material that reads geometry node attributes.
 
     Creates a shader setup that reads named attributes from geometry nodes
     and uses them to drive color, subsurface scattering, and bump mapping.
 
     Parameters:
-        attribute_name: Main attribute to read (default: "mutation_intensity")
         base_color: Base skin color (default: [0.8, 0.6, 0.5])
         mutation_color: Mutated tissue color (default: [0.5, 0.2, 0.3])
         use_subsurface: Enable subsurface scattering (default: True)
@@ -1590,9 +1541,8 @@ def create_attribute_material(obj, parameters):
         use_bump: Add bump mapping from attribute (default: True)
         bump_strength: Bump intensity (default: 0.1)
     """
-    attribute_name = parameters.get("attribute_name", "mutation_intensity")
-    base_color = parameters.get("base_color", [0.8, 0.6, 0.5])
-    mutation_color = parameters.get("mutation_color", [0.5, 0.2, 0.3])
+    base_color = rgba(parameters.get("base_color"), [0.8, 0.6, 0.5])
+    mutation_color = rgba(parameters.get("mutation_color"), [0.5, 0.2, 0.3])
     use_subsurface = parameters.get("use_subsurface", True)
     subsurface_radius = parameters.get("subsurface_radius", [0.1, 0.05, 0.02])
     use_bump = parameters.get("use_bump", True)
@@ -1624,9 +1574,9 @@ def create_attribute_material(obj, parameters):
     color_ramp = nodes.new("ShaderNodeValToRGB")
     color_ramp.location = (100, 100)
     color_ramp.color_ramp.elements[0].position = 0.0
-    color_ramp.color_ramp.elements[0].color = (*base_color, 1.0)
+    color_ramp.color_ramp.elements[0].color = base_color
     color_ramp.color_ramp.elements[1].position = 1.0
-    color_ramp.color_ramp.elements[1].color = (*mutation_color, 1.0)
+    color_ramp.color_ramp.elements[1].color = mutation_color
     links.new(attr_node.outputs["Fac"], color_ramp.inputs["Fac"])
     links.new(color_ramp.outputs["Color"], bsdf.inputs["Base Color"])
 
@@ -1641,10 +1591,8 @@ def create_attribute_material(obj, parameters):
         sss_ramp.color_ramp.elements[1].color = (0.5, 0.5, 0.5, 1.0)
         links.new(attr_node.outputs["Fac"], sss_ramp.inputs["Fac"])
 
-        # Set SSS parameters
-        bsdf.inputs["Subsurface Weight"].default_value = 0.3
+        links.new(sss_ramp.outputs["Color"], bsdf.inputs["Subsurface Weight"])
         bsdf.inputs["Subsurface Radius"].default_value = subsurface_radius
-        # SSS color matches mutation color
         bsdf.inputs["Subsurface Scale"].default_value = 0.1
 
     # Bump mapping from attribute
@@ -1731,131 +1679,42 @@ def create_custom_setup(nodes, links, input_node, output_node, parameters):
     links.new(set_position.outputs["Geometry"], output_node.inputs[0])
 
 
-def create_procedural_texture(args, _job_id):
-    """Create procedural texture with nodes."""
-    try:
-        # Load project
-        if "project" in args:
-            bpy.ops.wm.open_mainfile(filepath=args["project"])
+SETUPS = {
+    "scatter": create_scatter_setup,
+    "array": create_array_setup,
+    "grid": create_grid_setup,
+    "curve": create_curve_setup,
+    "spiral": create_spiral_setup,
+    "volume": create_volume_setup,
+    "wave_deform": create_wave_deform_setup,
+    "twist": create_twist_setup,
+    "noise_displace": create_noise_displace_setup,
+    "extrude": create_extrude_setup,
+    "voronoi_scatter": create_voronoi_scatter_setup,
+    "mesh_to_points": create_mesh_to_points_setup,
+    "crystal_scatter": create_crystal_scatter_setup,
+    "crystal_cluster": create_crystal_cluster_setup,
+    "custom": create_custom_setup,
+    "proximity_mask": create_proximity_mask_setup,
+    "blur_attribute": create_blur_attribute_setup,
+    "map_range_displacement": create_map_range_displacement_setup,
+    "edge_crease_detection": create_edge_crease_detection_setup,
+    "organic_mutation": create_organic_mutation_setup,
+}
 
-        texture_name = args.get("name", "ProceduralTexture")
-        texture_type = args.get("type", "noise")
-        parameters = args.get("parameters", {})
-
-        # Create material
-        mat = bpy.data.materials.new(name=texture_name)
-        mat.use_nodes = True
-
-        nodes = mat.node_tree.nodes
-        links = mat.node_tree.links
-
-        # Clear default nodes
-        nodes.clear()
-
-        # Add output node
-        output = nodes.new("ShaderNodeOutputMaterial")
-        output.location = (800, 0)
-
-        # Add principled BSDF
-        bsdf = nodes.new("ShaderNodeBsdfPrincipled")
-        bsdf.location = (600, 0)
-
-        # Create texture based on type
-        texture_creators = {
-            "noise": create_noise_texture,
-            "voronoi": create_voronoi_texture,
-            "wave": create_wave_texture,
-            "brick": create_brick_texture,
-            "gradient": create_gradient_texture,
-        }
-
-        creator = texture_creators.get(texture_type)
-        if creator:
-            texture = creator(nodes, parameters)
-        else:
-            # Default to checker
-            texture = nodes.new("ShaderNodeTexChecker")
-            texture.location = (0, 0)
-            texture.inputs["Scale"].default_value = parameters.get("scale", 5.0)
-
-        # Add texture coordinate
-        tex_coord = nodes.new("ShaderNodeTexCoord")
-        tex_coord.location = (-200, 0)
-
-        # Connect nodes
-        if "Vector" in texture.inputs:
-            links.new(tex_coord.outputs["UV"], texture.inputs["Vector"])
-
-        if "Color" in texture.outputs:
-            links.new(texture.outputs["Color"], bsdf.inputs["Base Color"])
-        elif "Fac" in texture.outputs:
-            links.new(texture.outputs["Fac"], bsdf.inputs["Roughness"])
-
-        links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
-
-        # Save project
-        if "project" in args:
-            bpy.ops.wm.save_mainfile()
-
-        return True
-
-    except Exception as e:
-        print(f"Error creating procedural texture: {e}")
-        return False
-
-
-def create_noise_texture(nodes, parameters):
-    """Create noise texture node."""
-    texture = nodes.new("ShaderNodeTexNoise")
-    texture.location = (0, 0)
-    texture.inputs["Scale"].default_value = parameters.get("scale", 5.0)
-    texture.inputs["Detail"].default_value = parameters.get("detail", 2.0)
-    texture.inputs["Roughness"].default_value = parameters.get("roughness", 0.5)
-    return texture
-
-
-def create_voronoi_texture(nodes, parameters):
-    """Create voronoi texture node."""
-    texture = nodes.new("ShaderNodeTexVoronoi")
-    texture.location = (0, 0)
-    texture.feature = parameters.get("feature", "F1")
-    texture.inputs["Scale"].default_value = parameters.get("scale", 5.0)
-    return texture
-
-
-def create_wave_texture(nodes, parameters):
-    """Create wave texture node."""
-    texture = nodes.new("ShaderNodeTexWave")
-    texture.location = (0, 0)
-    texture.wave_type = parameters.get("wave_type", "BANDS")
-    texture.inputs["Scale"].default_value = parameters.get("scale", 5.0)
-    return texture
-
-
-def create_brick_texture(nodes, parameters):
-    """Create brick texture node."""
-    texture = nodes.new("ShaderNodeTexBrick")
-    texture.location = (0, 0)
-    texture.inputs["Scale"].default_value = parameters.get("scale", 5.0)
-    return texture
-
-
-def create_gradient_texture(nodes, parameters):
-    """Create gradient texture node."""
-    texture = nodes.new("ShaderNodeTexGradient")
-    texture.location = (0, 0)
-    texture.gradient_type = parameters.get("gradient_type", "LINEAR")
-    return texture
+# Setups that write an attribute: (parameter naming it, default name).
+OUTPUT_ATTRIBUTES = {
+    "proximity_mask": ("store_attribute", "proximity_mask"),
+    "blur_attribute": ("output_attribute", "blurred_mask"),
+    "map_range_displacement": ("store_attribute", "displacement_amount"),
+    "edge_crease_detection": ("store_attribute", "edge_sharpness"),
+    "organic_mutation": ("mutation_attribute", "mutation_intensity"),
+}
 
 
 def main():
     """Dispatch the requested operation (see mcp_common.run)."""
-    run(
-        {
-            "create_geometry_nodes": create_geometry_nodes,
-            "create_procedural_texture": create_procedural_texture,
-        }
-    )
+    run({"create_geometry_nodes": project_operation(create_geometry_nodes)})
 
 
 if __name__ == "__main__":

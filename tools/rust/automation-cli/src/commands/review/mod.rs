@@ -2,6 +2,7 @@ mod common;
 mod failure;
 mod precommit;
 mod respond;
+mod summary;
 mod trust;
 
 use anyhow::Result;

@@ -30,8 +30,11 @@ list of canonical wrapper paths, set **only on the child's environment**
 (`RealBinary::command()`), never via `std::env::set_var`. Each wrapper
 appends itself, so two wrapper copies can never exec each other in a loop,
 and a wrapper started from inside the real binary (e.g. a git hook running
-`git status`) still resolves normally. The variable is per binary (`_GIT`,
-`_GH`) because `gh` runs `git` internally.
+`git status`) still resolves normally. It is removed for the hardened binary,
+where the chain ends. The variable is per binary (`_GIT`,
+`_GH`) because `gh` runs `git` internally. If the wrapper's own path cannot
+be recorded (unknown, or it contains the `PATH` separator), the PATH scan is
+refused with `BinaryNotFound` rather than risking a loop.
 
 ```
 ~/.local/bin/git (wrapper)        chain: []
@@ -66,7 +69,8 @@ blocks the wrapper).
 - Directory `0700`, file `0600` (Unix); whole-line `O_APPEND` writes; size
   rotation to `audit.log.1` at 10 MB.
 - `redact_arg` strips URL userinfo (`https://***@host`) and
-  `Authorization:` header values before anything is written.
+  `Authorization:` header values from arguments and block reasons before
+  anything is written.
 - `Auditor::new(wrapper, real_path, hash)` with `.allowed()`, `.blocked()`,
   `.error()` is the convenience API the wrappers use.
 

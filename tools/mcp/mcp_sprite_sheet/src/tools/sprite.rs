@@ -81,10 +81,10 @@ sprite_tool! {
                 "hitbox": {
                     "type": "object",
                     "properties": {
-                        "x": { "type": "integer" },
-                        "y": { "type": "integer" },
-                        "width": { "type": "integer" },
-                        "height": { "type": "integer" }
+                        "x": { "type": "integer", "minimum": 0 },
+                        "y": { "type": "integer", "minimum": 0 },
+                        "width": { "type": "integer", "minimum": 0 },
+                        "height": { "type": "integer", "minimum": 0 }
                     },
                     "required": ["x", "y", "width", "height"],
                     "description": "Hitbox relative to the sprite's top-left pixel"
@@ -221,6 +221,7 @@ sprite_tool! {
                 "frames": {
                     "type": "array",
                     "minItems": 1,
+                    "maxItems": engine::MAX_ANIMATION_FRAMES,
                     "items": {
                         "type": "object",
                         "properties": {

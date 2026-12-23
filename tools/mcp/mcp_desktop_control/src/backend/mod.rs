@@ -17,6 +17,7 @@ pub mod mock;
 mod win32;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use image::RgbaImage;
 use thiserror::Error;
@@ -62,6 +63,27 @@ pub enum DesktopError {
     /// Any other platform failure.
     #[error("Operation failed: {0}")]
     OperationFailed(String),
+}
+
+/// Set when the request that started an operation was cancelled or timed out.
+/// Blocking work cannot be aborted, so long-running input polls this.
+#[derive(Debug, Clone, Default)]
+pub struct CancelFlag(Arc<AtomicBool>);
+
+impl CancelFlag {
+    /// Ask the operation to stop.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Error out if the operation was cancelled.
+    pub fn check(&self) -> DesktopResult<()> {
+        if self.0.load(Ordering::Relaxed) {
+            Err(DesktopError::OperationFailed("cancelled".to_string()))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Result type for desktop operations.
@@ -128,8 +150,14 @@ pub trait DesktopBackend: Send + Sync {
     /// Press (`down = true`) or release a single key. Character keys that
     /// need Shift on the active layout get Shift added automatically.
     fn key(&self, key: Key, down: bool) -> DesktopResult<()>;
-    /// Type literal text, one character every `interval_ms`.
-    fn type_text(&self, text: &str, interval_ms: u64) -> DesktopResult<TypeReport>;
+    /// Type literal text, one character every `interval_ms`, stopping early
+    /// when `cancel` is set.
+    fn type_text(
+        &self,
+        text: &str,
+        interval_ms: u64,
+        cancel: &CancelFlag,
+    ) -> DesktopResult<TypeReport>;
 }
 
 /// Create the backend for the current platform.

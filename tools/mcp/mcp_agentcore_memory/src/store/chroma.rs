@@ -79,18 +79,20 @@ struct QueryResponse {
 /// Outcome of a collection-scoped request.
 enum Outcome {
     Ok(Value),
-    Missing,
+    /// The collection does not exist; carries what the server said.
+    Missing(StoreError),
 }
 
 impl ChromaStore {
     /// Create a store from the configuration. Fails only if the URL is invalid.
     pub fn new(config: &Config) -> Result<Self, String> {
         let base = Url::parse(&config.chroma_url)
-            .map_err(|e| format!("invalid ChromaDB URL '{}': {e}", config.chroma_url))?;
+            // The value itself may hold credentials, so it is not repeated.
+            .map_err(|e| format!("invalid ChromaDB URL (check the CHROMADB_* variables): {e}"))?;
         if base.cannot_be_a_base() {
-            return Err(format!("invalid ChromaDB URL '{}'", config.chroma_url));
+            return Err("invalid ChromaDB URL: it cannot have a path".into());
         }
-        info!("ChromaDB endpoint: {}", config.chroma_url);
+        info!("ChromaDB endpoint: {}", without_credentials(&base));
         Ok(Self {
             client: mcp_core::http::build_client_or_default(config.request_timeout),
             base,
@@ -136,6 +138,7 @@ impl ChromaStore {
                 let resp = self.client.get(v2).send().await.map_err(unavailable)?;
                 if resp.status().is_success() {
                     debug!("ChromaDB speaks API v2");
+                    self.check_database().await?;
                     return Ok(ApiVersion::V2);
                 }
                 let v1 = self.url(&["api", "v1", "heartbeat"]);
@@ -148,6 +151,40 @@ impl ChromaStore {
             })
             .await
             .copied()
+    }
+
+    /// Fail if the configured tenant or database does not exist. ChromaDB
+    /// answers reads in such a database as if it were merely empty, which
+    /// would hide a configuration mistake.
+    async fn check_database(&self) -> Result<(), StoreError> {
+        let url = self.url(&[
+            "api",
+            "v2",
+            "tenants",
+            &self.tenant,
+            "databases",
+            &self.database,
+        ]);
+        let resp = self.client.get(url).send().await.map_err(unavailable)?;
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        match api_error(resp).await {
+            // A bare 404 only means that this server lacks the endpoint.
+            StoreError::Api { status, message } if message.contains(&self.database) => {
+                Err(StoreError::Api {
+                    status,
+                    message: format!(
+                        "database '{}' of tenant '{}' is not available: {message}",
+                        self.database, self.tenant
+                    ),
+                })
+            },
+            e => {
+                debug!("could not check the ChromaDB database: {e}");
+                Ok(())
+            },
+        }
     }
 
     /// Send a request and decode the JSON body, mapping HTTP errors.
@@ -173,7 +210,7 @@ impl ChromaStore {
         }
         let err = api_error(resp).await;
         if is_missing_collection(&err) {
-            return Ok(Outcome::Missing);
+            return Ok(Outcome::Missing(err));
         }
         Err(err)
     }
@@ -188,6 +225,7 @@ impl ChromaStore {
             return Ok(Some(id.clone()));
         }
         let api = self.api().await?;
+        let lookup = || self.send(Method::GET, self.collections_url(api, &[name]), None);
         let collection = match create {
             Some(meta) => {
                 let mut body = json!({"name": name, "get_or_create": true});
@@ -195,21 +233,22 @@ impl ChromaStore {
                     body["metadata"] = Value::Object(meta.clone());
                 }
                 let url = self.collections_url(api, &[]);
-                match self.send(Method::POST, url, Some(&body)).await? {
+                let created = match self.send(Method::POST, url, Some(&body)).await {
+                    // ChromaDB 0.5 answers this when two writers create the
+                    // collection at once, in spite of `get_or_create`.
+                    Err(StoreError::Api { status: 409, .. }) => lookup().await,
+                    other => other,
+                };
+                match created? {
                     Outcome::Ok(v) => Some(v),
-                    Outcome::Missing => {
-                        return Err(StoreError::Protocol(format!(
-                            "ChromaDB reported collection '{name}' missing while creating it"
-                        )));
-                    },
+                    // Creating cannot miss the collection, so something else
+                    // is absent: the tenant or the database.
+                    Outcome::Missing(e) => return Err(e),
                 }
             },
-            None => match self
-                .send(Method::GET, self.collections_url(api, &[name]), None)
-                .await?
-            {
+            None => match lookup().await? {
                 Outcome::Ok(v) => Some(v),
-                Outcome::Missing => None,
+                Outcome::Missing(_) => None,
             },
         };
         let Some(value) = collection else {
@@ -242,7 +281,7 @@ impl ChromaStore {
             let url = self.collections_url(api, &[&id, op]);
             match self.send(method.clone(), url, body).await? {
                 Outcome::Ok(v) => return Ok(Some(v)),
-                Outcome::Missing => {
+                Outcome::Missing(_) => {
                     debug!("collection '{name}' id {id} is stale (attempt {attempt})");
                     self.ids.write().await.remove(name);
                 },
@@ -256,6 +295,14 @@ impl ChromaStore {
             Ok(None)
         }
     }
+}
+
+/// The URL for display, without user name and password.
+fn without_credentials(url: &Url) -> String {
+    let mut shown = url.clone();
+    let _ = shown.set_username("");
+    let _ = shown.set_password(None);
+    shown.as_str().trim_end_matches('/').to_string()
 }
 
 fn unavailable(e: reqwest::Error) -> StoreError {
@@ -345,13 +392,9 @@ fn hits_from_query(v: Value) -> Result<Vec<Hit>, StoreError> {
 #[async_trait]
 impl VectorStore for ChromaStore {
     fn describe(&self) -> Value {
-        // Never echo credentials embedded in the URL.
-        let mut shown = self.base.clone();
-        let _ = shown.set_username("");
-        let _ = shown.set_password(None);
         json!({
             "provider": "chromadb",
-            "url": shown.as_str().trim_end_matches('/'),
+            "url": without_credentials(&self.base),
             "api_version": self.api.get().map(|v| match v {
                 ApiVersion::V1 => "v1",
                 ApiVersion::V2 => "v2",
@@ -367,8 +410,12 @@ impl VectorStore for ChromaStore {
             ApiVersion::V1 => "v1",
             ApiVersion::V2 => "v2",
         };
-        self.send(Method::GET, self.url(&["api", prefix, "heartbeat"]), None)
-            .await?;
+        if let Outcome::Missing(e) = self
+            .send(Method::GET, self.url(&["api", prefix, "heartbeat"]), None)
+            .await?
+        {
+            return Err(e);
+        }
         let version = match self
             .send(Method::GET, self.url(&["api", prefix, "version"]), None)
             .await
@@ -385,7 +432,7 @@ impl VectorStore for ChromaStore {
             .send(Method::GET, self.collections_url(api, &[name]), None)
             .await?
         {
-            Outcome::Missing => Ok(None),
+            Outcome::Missing(_) => Ok(None),
             Outcome::Ok(v) => {
                 let c: CollectionResponse = serde_json::from_value(v)
                     .map_err(|e| StoreError::Protocol(format!("collection response: {e}")))?;
@@ -407,7 +454,7 @@ impl VectorStore for ChromaStore {
             let page = match self.send(Method::GET, url, None).await? {
                 Outcome::Ok(v) => serde_json::from_value::<Vec<CollectionResponse>>(v)
                     .map_err(|e| StoreError::Protocol(format!("collection list: {e}")))?,
-                Outcome::Missing => Vec::new(),
+                Outcome::Missing(e) => return Err(e),
             };
             let n = page.len();
             let mut ids = self.ids.write().await;
@@ -575,10 +622,11 @@ mod tests {
     #[test]
     fn rejects_invalid_url() {
         let config = Config {
-            chroma_url: "not a url".into(),
+            chroma_url: "http://user:hunter2@bad host".into(),
             ..Config::default()
         };
-        assert!(ChromaStore::new(&config).is_err());
+        let err = ChromaStore::new(&config).err().unwrap();
+        assert!(!err.contains("hunter2"), "{err}");
     }
 
     #[test]
@@ -661,6 +709,99 @@ mod tests {
             truncate("\u{00e9}\u{00e9}\u{00e9}", 2),
             "\u{00e9}\u{00e9}..."
         );
+    }
+
+    /// Serve canned responses: `(path suffix, status, body)`, else a bare 404.
+    async fn stub(routes: &'static [(&'static str, u16, &'static str)]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or_default();
+                let (status, body) = routes
+                    .iter()
+                    .find(|(suffix, _, _)| path.ends_with(suffix))
+                    .map_or((404, "{\"detail\":\"Not Found\"}"), |r| (r.1, r.2));
+                let _ = sock
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn missing_database_is_an_error_not_an_empty_store() {
+        // Bodies as sent by ChromaDB 1.5.9.
+        let s = store(
+            &stub(&[
+                ("/api/v2/heartbeat", 200, "{}"),
+                (
+                    "/databases/default_database",
+                    404,
+                    r#"{"error":"NotFoundError","message":"Database [default_database] not found. Are you sure it exists?"}"#,
+                ),
+                (
+                    "/collections/x",
+                    404,
+                    r#"{"error":"NotFoundError","message":"Collection [x] does not exist"}"#,
+                ),
+            ])
+            .await,
+        );
+        for err in [
+            s.heartbeat().await.unwrap_err(),
+            s.count("x").await.unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("default_database"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn losing_a_creation_race_uses_the_existing_collection() {
+        let s = store(
+            &stub(&[
+                ("/api/v2/heartbeat", 200, "{}"),
+                (
+                    "/collections",
+                    409,
+                    r#"{"error":"UniqueConstraintError","message":"Collection 1 already exists"}"#,
+                ),
+                ("/collections/x", 200, r#"{"id":"id-1","name":"x"}"#),
+                ("/collections/id-1/upsert", 200, "true"),
+            ])
+            .await,
+        );
+        let batch = UpsertBatch {
+            ids: vec!["a".into()],
+            embeddings: vec![vec![1.0]],
+            documents: vec!["a".into()],
+            metadatas: vec![Metadata::new()],
+        };
+        s.upsert("x", &Metadata::new(), batch).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn servers_without_the_database_endpoint_still_work() {
+        let s = store(
+            &stub(&[
+                ("/api/v2/heartbeat", 200, "{}"),
+                ("/api/v2/version", 200, "\"0.5.0\""),
+            ])
+            .await,
+        );
+        assert_eq!(s.heartbeat().await.unwrap().as_deref(), Some("0.5.0"));
+        assert_eq!(s.count("x").await.unwrap(), 0);
     }
 
     #[tokio::test]

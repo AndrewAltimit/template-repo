@@ -6,6 +6,7 @@
 # 2. Real binaries at /usr/lib/wrapper-guard/ have correct permissions
 # 3. The wrapper-guard group exists
 # 4. dpkg diversions are in place
+# 5. /usr/lib/git-core/git is not an unguarded second git
 #
 # Usage: sudo bash verify-wrapper-guard.sh
 # Exit code: 0 = all checks pass, 1 = one or more checks failed
@@ -103,7 +104,7 @@ for binary in git gh; do
 
         # Check it responds to --wrapper-integrity
         INTEGRITY_OUTPUT=$("$WRAPPER_PATH" --wrapper-integrity 2>/dev/null || echo "")
-        if echo "$INTEGRITY_OUTPUT" | grep -q "source_hash="; then
+        if [[ "$INTEGRITY_OUTPUT" == *"source_hash="* ]]; then
             HASH=$(echo "$INTEGRITY_OUTPUT" | grep "source_hash=" | cut -d= -f2)
             pass "Wrapper $binary reports source_hash=$HASH"
 
@@ -130,13 +131,29 @@ done
 # --- Check 5: dpkg diversions ---
 echo "Checking dpkg diversions..."
 for binary in git gh; do
-    if dpkg-divert --list "/usr/bin/$binary" 2>/dev/null | grep -q "diversion"; then
+    if [[ -n "$(dpkg-divert --list "/usr/bin/$binary" 2>/dev/null)" ]]; then
         DIVERT_TARGET=$(dpkg-divert --list "/usr/bin/$binary" 2>/dev/null | grep -o "to [^ ]*" | head -1 | sed 's/to //')
         pass "dpkg-divert active for /usr/bin/$binary -> $DIVERT_TARGET"
     else
         fail "No dpkg-divert for /usr/bin/$binary (package updates may overwrite wrapper)"
     fi
 done
+
+# --- Check 5b: the second git in git-core ---
+echo "Checking git-core..."
+GIT_CORE="/usr/lib/git-core/git"
+if [[ "$(readlink "$GIT_CORE" 2>/dev/null)" == "$GUARD_DIR/git.real" ]]; then
+    pass "$GIT_CORE links to $GUARD_DIR/git.real"
+    if [[ "$(dpkg-divert --truename "$GIT_CORE" 2>/dev/null)" == "$GUARD_DIR/git-core-git.real" ]]; then
+        pass "dpkg-divert active for $GIT_CORE"
+    else
+        fail "No dpkg-divert for $GIT_CORE (a git update would restore the unguarded copy)"
+    fi
+elif [[ -e "$GIT_CORE" ]]; then
+    fail "$GIT_CORE is an unguarded second git (bypasses the wrapper)"
+else
+    warn_check "$GIT_CORE not found"
+fi
 
 # --- Check 6: Wrapper binary SHA-256 matches recorded ---
 echo "Checking binary checksums..."

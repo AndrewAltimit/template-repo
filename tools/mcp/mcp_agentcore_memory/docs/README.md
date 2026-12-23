@@ -76,6 +76,13 @@ keep the original `created_at`.
   total timeout (`CHROMADB_TIMEOUT_SECS`, default 30 s).
 - Reads on a collection that does not exist return empty results and do not
   create it.
+- On the v2 API the configured tenant and database are checked before first use.
+  ChromaDB treats collections in a database that does not exist as merely
+  missing, so a typo would otherwise look like an empty memory.
+- Losing a race to create a collection (409 from ChromaDB 0.5) falls back to the
+  collection the other writer created.
+- A search that overlaps a write is not cached, and a write invalidates the
+  cache even if it fails or is cancelled.
 - Cached collection ids that go stale (collection deleted or recreated) are
   dropped and the operation is retried once.
 - Upstream error bodies are truncated to 500 characters.
@@ -89,5 +96,5 @@ semantics (create on write, empty reads for missing collections, fixed
 dimension, cosine distance). Combined with the deterministic `HashEmbedder`,
 `src/tests.rs` exercises every tool end to end without network access.
 `live_chromadb_roundtrip` (ignored by default) runs the same flows against a
-real ChromaDB and has been verified against 0.4.24 (v1 API), 0.5.23 and 1.0.x
+real ChromaDB and has been verified against 0.4.24 (v1 API), 0.5.23 and 1.5.9
 (v2 API).

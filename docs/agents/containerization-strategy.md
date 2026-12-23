@@ -126,7 +126,8 @@ services:
 claude --help
 
 # Containerized agents
-docker compose run --rm openrouter-agents crush run -q "Write a function"
+docker compose run --rm openrouter-agents crush run -q --model openrouter/particle-ai/particle-1 \
+  --small-model openrouter/particle-ai/particle-1 "Write a function"
 ```
 
 ### Production (Recommended)

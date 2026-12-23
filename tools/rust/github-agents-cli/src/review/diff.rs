@@ -7,6 +7,7 @@ use std::process::Command;
 
 use crate::error::{Error, Result};
 use crate::security::commit::is_valid_sha;
+use crate::utils::run_gh_command;
 use crate::utils::text::truncate_at_line_boundary;
 
 /// Maximum diff size in bytes kept in memory before prompt-level truncation.
@@ -39,15 +40,33 @@ fn validate_branch(branch: &str) -> Result<&str> {
     }
 }
 
+/// Settings that make `git diff` output parseable whatever the user's git
+/// config says: `a/` and `b/` prefixes, UTF-8 paths, no color.
+const STABLE_DIFF_CONFIG: &[&str] = &[
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "diff.noprefix=false",
+    "-c",
+    "diff.mnemonicPrefix=false",
+    "-c",
+    "color.ui=false",
+];
+
 /// Run `git args...`, returning stdout or a `GitCommandFailed` error.
 fn git(args: &[&str]) -> Result<String> {
-    let output = Command::new("git").args(args).output().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Error::GitNotFound
-        } else {
-            Error::Io(e)
-        }
-    })?;
+    let mut cmd = Command::new("git");
+    let output = cmd
+        .args(STABLE_DIFF_CONFIG)
+        .args(args)
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::GitNotFound
+            } else {
+                Error::Io(e)
+            }
+        })?;
     if !output.status.success() {
         return Err(Error::GitCommandFailed {
             exit_code: output.status.code().unwrap_or(-1),
@@ -60,38 +79,22 @@ fn git(args: &[&str]) -> Result<String> {
 
 impl PRMetadata {
     /// Fetch PR metadata via gh CLI
-    pub fn from_gh_cli(pr_number: u64) -> Result<Self> {
+    pub async fn from_gh_cli(pr_number: u64) -> Result<Self> {
+        let number = pr_number.to_string();
         let mut args = vec![
-            "pr".to_string(),
-            "view".to_string(),
-            pr_number.to_string(),
-            "--json".to_string(),
-            "number,title,body,author,baseRefName,headRefName".to_string(),
+            "pr",
+            "view",
+            &number,
+            "--json",
+            "number,title,body,author,baseRefName,headRefName",
         ];
-        if let Ok(repo) = std::env::var("GITHUB_REPOSITORY")
-            && !repo.is_empty()
-        {
-            args.push("--repo".to_string());
-            args.push(repo);
+        let repo = std::env::var("GITHUB_REPOSITORY").unwrap_or_default();
+        if !repo.is_empty() {
+            args.extend(["--repo", &repo]);
         }
 
-        let output = Command::new("gh").args(&args).output().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::GhNotFound
-            } else {
-                Error::Io(e)
-            }
-        })?;
-
-        if !output.status.success() {
-            return Err(Error::GhCommandFailed {
-                exit_code: output.status.code().unwrap_or(-1),
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            });
-        }
-
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let output = run_gh_command(&args, true).await?.unwrap_or_default();
+        let json: serde_json::Value = serde_json::from_str(output.trim())?;
         Ok(Self::from_json(&json, pr_number))
     }
 
@@ -173,12 +176,18 @@ pub fn get_pr_diff(base_branch: &str) -> Result<String> {
     Ok(diff)
 }
 
-/// Get list of changed files (empty on failure)
+/// Split the output of `git diff --name-only -z`.
+fn split_nul(out: &str) -> Vec<String> {
+    out.split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Get list of changed files
 pub fn get_changed_files(base_branch: &str) -> Result<Vec<String>> {
     let range = format!("origin/{}...HEAD", validate_branch(base_branch)?);
-    Ok(git(&["diff", "--name-only", &range])
-        .map(|out| out.lines().map(str::to_string).collect())
-        .unwrap_or_default())
+    Ok(split_nul(&git(&["diff", "--name-only", "-z", &range])?))
 }
 
 /// Get files changed since a specific commit.
@@ -193,10 +202,7 @@ pub fn get_files_changed_since_commit(since_commit: &str) -> Result<Vec<String>>
         )));
     }
     let range = format!("{}...HEAD", since_commit);
-    // May fail for shallow clones or unknown commits: treat as "no info"
-    Ok(git(&["diff", "--name-only", &range])
-        .map(|out| out.lines().map(str::to_string).collect())
-        .unwrap_or_default())
+    Ok(split_nul(&git(&["diff", "--name-only", "-z", &range])?))
 }
 
 /// Mark new files in a diff for incremental review
@@ -211,11 +217,19 @@ pub fn mark_new_changes_in_diff(full_diff: &str, new_files: &HashSet<String>) ->
         result.push_str(line);
         result.push('\n');
 
-        // Diff header: "diff --git a/path b/path"
-        if line.starts_with("diff --git a/")
-            && let Some(b_pos) = line.rfind(" b/")
-            && new_files.contains(&line[b_pos + 3..])
-        {
+        // Diff header: "diff --git a/path b/path". Paths with quotes, tabs
+        // or newlines come C-quoted ("diff --git \"a/..."); mark those
+        // always, so that an odd file name never hides a change.
+        let is_new = if let Some(paths) = line.strip_prefix("diff --git a/") {
+            new_files.iter().any(|f| {
+                paths
+                    .strip_suffix(f.as_str())
+                    .is_some_and(|rest| rest.ends_with(" b/"))
+            })
+        } else {
+            line.starts_with("diff --git \"")
+        };
+        if is_new {
             result.push_str("[NEW SINCE LAST REVIEW]\n");
         }
     }
@@ -247,6 +261,21 @@ index 123..456 100644
 
         let marked = mark_new_changes_in_diff(diff, &new_files);
         assert_eq!(marked.matches("[NEW SINCE LAST REVIEW]").count(), 1);
+    }
+
+    #[test]
+    fn test_unusual_file_names_are_marked() {
+        let diff = "diff --git a/src/caf\u{e9}.rs b/src/caf\u{e9}.rs\n\
+                    diff --git a/x b/y.rs b/x b/y.rs\n\
+                    diff --git \"a/tab\\there.rs\" \"b/tab\\there.rs\"\n\
+                    diff --git a/old.rs b/old.rs\n";
+        let new: HashSet<String> = split_nul("src/caf\u{e9}.rs\0x b/y.rs\0tab\there.rs\0")
+            .into_iter()
+            .collect();
+        assert_eq!(new.len(), 3);
+        let marked = mark_new_changes_in_diff(diff, &new);
+        assert_eq!(marked.matches("[NEW SINCE LAST REVIEW]").count(), 3);
+        assert!(marked.ends_with("b/old.rs\n"));
     }
 
     #[test]

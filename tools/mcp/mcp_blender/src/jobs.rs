@@ -214,8 +214,11 @@ impl JobManager {
     }
 
     fn prune_locked(jobs: &mut HashMap<Uuid, Entry>, retention: Duration) {
-        let cutoff =
-            Utc::now() - chrono::Duration::from_std(retention).unwrap_or(chrono::Duration::MAX);
+        // A retention reaching past the representable range means "keep forever".
+        let cutoff = chrono::Duration::from_std(retention)
+            .ok()
+            .and_then(|r| Utc::now().checked_sub_signed(r))
+            .unwrap_or(chrono::DateTime::<Utc>::MIN_UTC);
         jobs.retain(|_, e| {
             !(e.job.status.is_terminal() && e.job.finished_at.unwrap_or(e.job.created_at) < cutoff)
         });

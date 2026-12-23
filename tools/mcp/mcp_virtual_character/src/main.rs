@@ -77,6 +77,7 @@ async fn main() -> Result<()> {
         args.server.mode,
         BACKEND_NAMES.join(", ")
     );
-    server.run().await?;
-    Ok(())
+    let result = server.run().await;
+    vc_server.shutdown().await;
+    Ok(result?)
 }

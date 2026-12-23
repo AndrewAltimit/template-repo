@@ -177,6 +177,35 @@ async fn status_toggle_and_clear() {
     assert_eq!(shared.read().await.history_len(), 0);
 }
 
+#[tokio::test]
+async fn wrong_typed_arguments_are_errors_not_defaults() {
+    let (shared, tools) = tools(Fake {
+        enabled: true,
+        ..Fake::default()
+    });
+    // Used to be read as "omitted", which flips the state to enabled.
+    let toggle = find(&tools, "toggle_fake_auto_consult");
+    assert!(toggle.execute(json!({"enable": "false"})).await.is_err());
+    assert!(!shared.read().await.auto);
+
+    let consult = find(&tools, "consult_fake");
+    for args in [
+        json!({"query": 5}),
+        json!({"query": "x", "force": "yes"}),
+        json!({"query": "x", "mode": 1}),
+    ] {
+        assert!(consult.execute(args.clone()).await.is_err(), "{args}");
+    }
+    assert!(
+        consult
+            .execute(json!({"query": " "}))
+            .await
+            .unwrap()
+            .is_error
+    );
+    assert_eq!(shared.read().await.history_len(), 0);
+}
+
 /// An integration using the detached (lock-free) consultation path.
 #[derive(Default)]
 struct Detached {

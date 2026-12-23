@@ -55,6 +55,12 @@ impl LocalChecker {
         anchor: Option<&str>,
         base_dir: &Path,
     ) -> Result<(), String> {
+        // Windows would resolve these, but on GitHub they are never links to a
+        // file, so the result must not depend on where the check runs.
+        let drive = path.as_bytes().get(1) == Some(&b':');
+        if path.contains('\\') || drive {
+            return Err("File not found (Windows-style path; use a relative path with '/')".into());
+        }
         let (base, rel) = match path.strip_prefix('/') {
             Some(stripped) => (self.root.clone(), stripped),
             None => (base_dir.to_path_buf(), path),
@@ -167,11 +173,16 @@ fn anchor_exists(anchor: &str, anchors: &HashSet<String>) -> bool {
 
 fn find_readme(dir: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
-    entries.filter_map(Result::ok).map(|e| e.path()).find(|p| {
-        p.file_stem()
-            .is_some_and(|s| s.eq_ignore_ascii_case("readme"))
-            && is_markdown(p)
-    })
+    entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_stem()
+                .is_some_and(|s| s.eq_ignore_ascii_case("readme"))
+                && is_markdown(p)
+        })
+        // Directory order is arbitrary; prefer `README.md`, then by name.
+        .min_by_key(|p| (!p.ends_with("README.md"), p.clone()))
 }
 
 /// Build a `" (did you mean #x?)"` hint for a near-miss anchor.
@@ -268,6 +279,11 @@ mod tests {
         assert!(c.check_path("code.rs", Some("L1-L3"), &docs).is_ok());
         assert!(c.check_path("my file.md", None, &docs).is_ok());
         assert!(c.check_path("../docs/Guide.md", None, &docs).is_ok());
+
+        for windows_only in ["sub\\README.md", "C:/x.md"] {
+            let err = c.check_path(windows_only, None, &docs).unwrap_err();
+            assert!(err.contains("Windows-style path"), "{err}");
+        }
 
         let err = c.check_path("Guide.md", Some("setpu"), &docs).unwrap_err();
         assert!(err.contains("Anchor #setpu not found"), "{err}");

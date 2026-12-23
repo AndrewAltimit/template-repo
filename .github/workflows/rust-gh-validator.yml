@@ -179,8 +179,8 @@ jobs:
           if-no-files-found: error
 
   # Build the opposite Linux architecture via cross-compilation
-  # NOTE: cross uses x86_64 Docker containers, so it only works on x86_64 runners
-  # On ARM64 runners, this job is skipped (native ARM64 binary is built in build-and-test)
+  # ARM64 runner: gh-linux-x64 comes from the rust-release container.
+  # x86_64 runner: gh-linux-arm64 comes from cross (its images are x86_64 only).
   cross-compile-linux:
     runs-on: self-hosted
     needs: build-and-test
@@ -197,15 +197,32 @@ jobs:
           ARCH=$(uname -m)
           echo "arch=$ARCH" >> $GITHUB_OUTPUT
           if [ "$ARCH" = "aarch64" ]; then
-            echo "::warning::Skipping cross-compile-linux on ARM64 - cross tool requires x86_64 Docker containers"
-            echo "skip=true" >> $GITHUB_OUTPUT
+            echo "cross_skip=true" >> $GITHUB_OUTPUT
           else
-            echo "skip=false" >> $GITHUB_OUTPUT
+            echo "cross_skip=false" >> $GITHUB_OUTPUT
           fi
+
+      - name: Build gh-linux-x64 on ARM64
+        if: steps.arch-check.outputs.cross_skip == 'true'
+        working-directory: .
+        run: |
+          export USER_ID=$(id -u) GROUP_ID=$(id -g)
+          docker compose --profile ci build rust-release
+          docker compose --profile ci run --rm -T rust-release \
+            automation/ci-cd/build-release-binaries.sh gh
+          mkdir -p x64 && cp rust-binaries/gh-linux-x64 x64/gh
+
+      - name: Upload gh-linux-x64
+        if: steps.arch-check.outputs.cross_skip == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gh-linux-x64
+          path: x64/gh
+          if-no-files-found: error
 
       - name: Determine cross-compile target
         id: target
-        if: steps.arch-check.outputs.skip != 'true'
+        if: steps.arch-check.outputs.cross_skip != 'true'
         run: |
           ARCH=$(uname -m)
           if [ "$ARCH" = "aarch64" ]; then
@@ -217,7 +234,7 @@ jobs:
           fi
 
       - name: Ensure Rust toolchain
-        if: steps.arch-check.outputs.skip != 'true'
+        if: steps.arch-check.outputs.cross_skip != 'true'
         run: |
           # Ensure Rust is available (may have been installed by build-and-test on same runner)
           if ! command -v cargo &> /dev/null; then
@@ -229,7 +246,7 @@ jobs:
           rustup default stable
 
       - name: Install cross
-        if: steps.arch-check.outputs.skip != 'true'
+        if: steps.arch-check.outputs.cross_skip != 'true'
         run: |
           source "$HOME/.cargo/env" || true
           # Only install if not already present
@@ -238,13 +255,13 @@ jobs:
           fi
 
       - name: Build for ${{ steps.target.outputs.target }}
-        if: steps.arch-check.outputs.skip != 'true'
+        if: steps.arch-check.outputs.cross_skip != 'true'
         run: |
           source "$HOME/.cargo/env" || true
           cross build --release --target ${{ steps.target.outputs.target }}
 
       - name: Upload artifact
-        if: steps.arch-check.outputs.skip != 'true'
+        if: steps.arch-check.outputs.cross_skip != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.target.outputs.asset_name }}

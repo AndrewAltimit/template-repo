@@ -12,8 +12,8 @@ pub const AGENTS_CONFIG_FILE: &str = ".agents.yaml";
 /// The `security` trust lists, as written in the config file.
 ///
 /// Both lists must be YAML sequences of strings; a scalar or a non-string
-/// item is a parse error (a missing or `null` list is empty). Normalization (trim, lowercase, drop
-/// blanks) happens in [`TrustPolicy`].
+/// item is a parse error (a missing or `null` list is empty). Normalization
+/// (trim, lowercase, drop blanks) happens in [`TrustPolicy`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustConfig {
     #[serde(default)]

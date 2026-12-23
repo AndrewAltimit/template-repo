@@ -124,7 +124,7 @@ pub struct SwapArgs {
 sprite_tool! {
     SwapPaletteTool {
         name: "sprite_swap_palette",
-        description: "Remap pixel color indices across all layers using index_map \
+        description: "Remap pixel color indices across all layers (locked ones included) using index_map \
             {\"old_index\": new_index}. Mappings are applied simultaneously (swaps like \
             {\"1\": 2, \"2\": 1} work). Undoable.",
         schema: json!({

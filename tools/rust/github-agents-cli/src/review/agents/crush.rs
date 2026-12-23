@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use tokio::process::Command;
 
 use super::{ReviewAgent, run_review_cli};
+use crate::agents::{DEFAULT_OPENROUTER_MODEL, crush_model_args};
 use crate::error::{Error, Result};
 use crate::utils::process::find_binary;
 
@@ -21,6 +22,7 @@ const MAX_PROMPT_BYTES: usize = 120 * 1024;
 /// Crush CLI agent for PR reviews
 pub struct CrushAgent {
     crush_path: Option<String>,
+    model: String,
 }
 
 impl CrushAgent {
@@ -30,7 +32,18 @@ impl CrushAgent {
         if crush_path.is_none() {
             tracing::warn!("Crush CLI not found in PATH");
         }
-        Self { crush_path }
+        Self {
+            crush_path,
+            model: DEFAULT_OPENROUTER_MODEL.to_string(),
+        }
+    }
+
+    /// Create with custom model (the `openrouter/` prefix may be left out)
+    pub fn with_model(model: String) -> Self {
+        let mut agent = Self::new();
+        tracing::info!("Using Crush model: {}", model);
+        agent.model = model;
+        agent
     }
 }
 
@@ -47,7 +60,7 @@ impl ReviewAgent for CrushAgent {
     }
 
     fn model(&self) -> &str {
-        "openrouter" // Crush uses OpenRouter with environment-configured model
+        &self.model
     }
 
     async fn is_available(&self) -> bool {
@@ -67,7 +80,9 @@ impl ReviewAgent for CrushAgent {
             )));
         }
         let mut cmd = Command::new(path);
-        cmd.args(["run", prompt]);
+        cmd.args(["run", "-q"])
+            .args(crush_model_args(&self.model))
+            .arg(prompt);
         run_review_cli("crush", cmd, None, CRUSH_TIMEOUT).await
     }
 }

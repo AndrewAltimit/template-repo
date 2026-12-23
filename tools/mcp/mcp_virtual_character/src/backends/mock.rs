@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 
-use super::adapter::{AudioOutcome, BackendAdapter, BackendError, BackendResult};
-use super::movement::{parse_avatar_params, parse_movement};
+use super::adapter::{AnimationOutcome, AudioOutcome, BackendAdapter, BackendError, BackendResult};
+use super::movement::parse_parameters;
 use crate::audio_emotion_mappings::{extract_tags_from_text, get_dominant_emotion_from_tags};
 use crate::constants::SUPPORTED_BEHAVIORS;
 use crate::types::{
@@ -35,6 +35,7 @@ pub struct MockBackend {
 
     frames_sent: u64,
     audio_sent: u64,
+    audio_stops: u64,
     resets: u64,
 }
 
@@ -70,6 +71,7 @@ impl MockBackend {
             behavior_history: VecDeque::new(),
             frames_sent: 0,
             audio_sent: 0,
+            audio_stops: 0,
             resets: 0,
         }
     }
@@ -126,11 +128,13 @@ impl BackendAdapter for MockBackend {
         Ok(())
     }
 
-    async fn send_animation_data(&mut self, data: CanonicalAnimationData) -> BackendResult<()> {
+    async fn send_animation_data(
+        &mut self,
+        data: CanonicalAnimationData,
+    ) -> BackendResult<AnimationOutcome> {
         self.ensure_connected()?;
         // Same validation as real backends.
-        parse_movement(&data.parameters)?;
-        parse_avatar_params(&data.parameters)?;
+        parse_parameters(&data.parameters)?;
 
         if let Some(emotion) = data.emotion {
             self.current_emotion = emotion;
@@ -140,7 +144,7 @@ impl BackendAdapter for MockBackend {
         }
         push_bounded(&mut self.animation_history, data);
         self.frames_sent += 1;
-        Ok(())
+        Ok(AnimationOutcome::default())
     }
 
     async fn send_audio_data(&mut self, audio: AudioData) -> BackendResult<AudioOutcome> {
@@ -164,6 +168,11 @@ impl BackendAdapter for MockBackend {
         })
     }
 
+    async fn stop_audio(&mut self) -> BackendResult<bool> {
+        self.audio_stops += 1;
+        Ok(false) // clips are recorded, never played
+    }
+
     async fn receive_state(&self) -> BackendResult<Option<EnvironmentState>> {
         self.ensure_connected()?;
         Ok(Some(EnvironmentState {
@@ -185,7 +194,7 @@ impl BackendAdapter for MockBackend {
         &mut self,
         behavior: &str,
         _parameters: HashMap<String, Value>,
-    ) -> BackendResult<()> {
+    ) -> BackendResult<AnimationOutcome> {
         self.ensure_connected()?;
         if !SUPPORTED_BEHAVIORS.contains(&behavior) {
             return Err(BackendError::InvalidParameter(format!(
@@ -193,7 +202,7 @@ impl BackendAdapter for MockBackend {
             )));
         }
         push_bounded(&mut self.behavior_history, behavior.to_string());
-        Ok(())
+        Ok(AnimationOutcome::default())
     }
 
     async fn avatar_parameters(&self) -> BackendResult<HashMap<String, Value>> {
@@ -210,6 +219,7 @@ impl BackendAdapter for MockBackend {
         stats.insert("connected".to_string(), json!(self.connected));
         stats.insert("frames_sent".to_string(), json!(self.frames_sent));
         stats.insert("audio_sent".to_string(), json!(self.audio_sent));
+        stats.insert("audio_stops".to_string(), json!(self.audio_stops));
         stats.insert("resets".to_string(), json!(self.resets));
         stats.insert(
             "current_emotion".to_string(),

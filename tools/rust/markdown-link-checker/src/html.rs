@@ -29,6 +29,21 @@ pub struct HtmlFindings {
     pub anchors: Vec<String>,
     /// Control markers with their source byte offsets.
     pub markers: Vec<(Marker, usize)>,
+    /// Heading tags and text in order, for heading anchors.
+    pub parts: Vec<Part>,
+}
+
+/// A step of the visible HTML content. GitHub gives `<h1>`..`<h6>` elements
+/// the same anchors as markdown headings, and such an element may span several
+/// markdown blocks, so the caller assembles the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    /// `<h1>`..`<h6>` start tag.
+    HeadingStart,
+    /// `</h1>`..`</h6>` end tag.
+    HeadingEnd,
+    /// Text between tags, entities decoded.
+    Text(String),
 }
 
 /// A piece of HTML text and the byte offset in the markdown source where it
@@ -49,6 +64,44 @@ fn anchor_attr_re() -> &'static Regex {
         Regex::new(r#"(?i)(?:^|[\s"'])(?:id|name)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))"#)
             .expect("valid regex")
     })
+}
+
+fn tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?i)<(/?)([a-z][a-z0-9-]*)(?:"[^"]*"|'[^']*'|[^'">])*>"#)
+            .expect("valid regex")
+    })
+}
+
+/// Split comment-free HTML into heading boundaries and text.
+fn parts(visible: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let push_text = |parts: &mut Vec<Part>, text: &str| {
+        if !text.is_empty() {
+            parts.push(Part::Text(decode_entities(text)));
+        }
+    };
+    let mut end = 0;
+    for caps in tag_re().captures_iter(visible) {
+        let (Some(tag), Some(name)) = (caps.get(0), caps.get(2)) else {
+            continue;
+        };
+        push_text(&mut parts, &visible[end..tag.start()]);
+        end = tag.end();
+        if matches!(
+            name.as_str().to_ascii_lowercase().as_str(),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        ) {
+            parts.push(if caps[1].is_empty() {
+                Part::HeadingStart
+            } else {
+                Part::HeadingEnd
+            });
+        }
+    }
+    push_text(&mut parts, &visible[end..]);
+    parts
 }
 
 /// Scan a contiguous run of HTML chunks (one HTML block, or a single inline
@@ -75,11 +128,12 @@ pub fn scan(chunks: &[Chunk]) -> HtmlFindings {
         src + (pos - start)
     };
 
-    let visible = blank_comments(&text, |body, pos| {
+    let mark = |body: &str, pos: usize| {
         if let Some(marker) = parse_marker(body) {
             findings.markers.push((marker, to_source(pos)));
         }
-    });
+    };
+    let visible = blank_comments(&text, mark, true);
 
     for caps in link_attr_re().captures_iter(&visible) {
         if let Some(m) = caps.get(1).or_else(|| caps.get(2)).or_else(|| caps.get(3)) {
@@ -97,12 +151,14 @@ pub fn scan(chunks: &[Chunk]) -> HtmlFindings {
             }
         }
     }
+    // Comments are blanked with spaces to keep offsets; here they must vanish.
+    findings.parts = parts(&blank_comments(&text, |_, _| {}, false));
     findings
 }
 
-/// Replace every `<!-- ... -->` comment with spaces (preserving byte offsets)
-/// and report each comment body with its start position.
-fn blank_comments(text: &str, mut on_comment: impl FnMut(&str, usize)) -> String {
+/// Remove every `<!-- ... -->` comment, or replace it with spaces to preserve
+/// byte offsets (`pad`), and report each comment body with its start position.
+fn blank_comments(text: &str, mut on_comment: impl FnMut(&str, usize), pad: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = 0;
     while let Some(open) = text[rest..].find("<!--") {
@@ -114,7 +170,9 @@ fn blank_comments(text: &str, mut on_comment: impl FnMut(&str, usize)) -> String
             None => (text.len(), text.len()),
         };
         on_comment(&text[body_start..body_end], open);
-        out.extend(std::iter::repeat_n(' ', close_end - open));
+        if pad {
+            out.extend(std::iter::repeat_n(' ', close_end - open));
+        }
         rest = close_end;
     }
     out.push_str(&text[rest..]);
@@ -130,17 +188,19 @@ fn parse_marker(comment_body: &str) -> Option<Marker> {
     }
 }
 
-/// Decode the handful of HTML entities that plausibly appear in URLs.
+/// Decode the handful of HTML entities that plausibly appear in URLs and
+/// headings.
 fn decode_entities(value: &str) -> String {
     if !value.contains('&') {
         return value.to_string();
     }
     value
-        .replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
+        .replace("&nbsp;", "\u{A0}")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@
 
 ## Enable OSC in VRChat
 
-1. Open the Action Menu (R on desktop) -> Options -> OSC -> **Enabled**.
-2. If you changed avatars while OSC was off, use Options -> OSC -> Reset
+1. Open the Action Menu (R on desktop) -> OSC -> **Enabled**.
+2. If you changed avatars while OSC was off, use OSC -> Reset
    Config so VRChat regenerates the avatar's OSC config.
 3. Firewall: allow UDP 9000 (inbound to VRChat) on the VRChat PC, and UDP 9001
    inbound on the machine running this server if it is a different machine.
@@ -67,7 +67,7 @@ Emotions and gestures are expressed through the `VRCEmote` integer parameter
 
 `disgusted`, `contemptuous` and `calm` emotions and the `thumbs_down`,
 `shake_head`, `shrug`, `crossed_arms`, `thinking` gestures have no wheel slot:
-they are recorded but not sent.
+they are recorded but not sent, and the response's `notes` say so.
 
 **Toggle semantics.** Many avatars treat wheel emotes as toggles: sending the
 active value again turns it off, and `0` alone does not clear it. The server
@@ -94,15 +94,16 @@ immediately replacing the wave with a cheer.
 | `move_forward` | `/input/Vertical` | -1..1 |
 | `move_right` | `/input/Horizontal` | -1..1 |
 | `look_horizontal` | `/input/LookHorizontal` | turn *rate* -1..1 |
-| `look_vertical` | `/input/LookVertical` | -1..1 |
-| `run` | `/input/Run` | bool |
+| `look_vertical` | `/input/LookVertical` | -1..1; not in VRChat's documented inputs, may do nothing |
+| `run` | `/input/Run` | bool, held until changed or reset |
 | `jump` | `/input/Jump` | pulsed 1 -> 0 |
-| `crouch` | `/input/Crouch` | bool |
+| `crouch` | `/input/Crouch` | bool, held until changed or reset; not in VRChat's documented inputs, may do nothing |
 | `duration` | - | seconds before the axes above reset to 0 (default 2, max 60) |
 
 Axes are continuous inputs in VRChat, so every non-zero axis is automatically
-reset after `duration`; a new movement command replaces the pending stop.
-Non-numeric values are rejected with an error rather than ignored.
+reset after `duration`; a new command for the same axis replaces its pending
+stop. Disconnecting also releases every input. Unknown keys and non-numeric
+values are rejected.
 
 If the avatar does not move: enable OSC *input* in VRChat settings, clear
 emotes (`reset`), and note that some worlds restrict locomotion.
@@ -116,6 +117,7 @@ emotes (`reset`), and note that some worlds restrict locomotion.
 ```
 
 Integers are sent as OSC int, other numbers as float, booleans as OSC bool.
+VRChat's ranges are 0..255 for int and -1..1 for float parameters.
 `VRCEmote` inside `avatar_params` goes through the emote state machine above.
 Use `get_avatar_state` to see which parameters the current avatar reports.
 

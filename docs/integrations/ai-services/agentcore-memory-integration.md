@@ -8,12 +8,12 @@ The same guide is available as a [LaTeX report](AgentCore_Memory_Integration_Gui
 
 Coding agents forget everything when a session ends. The `mcp-agentcore-memory` server gives them a shared, persistent store: short-term events tied to a session, long-term facts filed by namespace, and search over those facts by meaning. It is a Rust MCP server in front of a ChromaDB container. Text is embedded locally, so nothing leaves the machine and there is no per-request cost.
 
-**Despite its name, the server does not use Amazon Bedrock AgentCore.** The first version did. It was rewritten on ChromaDB in January 2026, and ChromaDB is now the only backend. Settings such as `MEMORY_PROVIDER` and `AGENTCORE_MEMORY_ID`, still listed in `.env.example`, have no effect.
+**Despite its name, the server does not use Amazon Bedrock AgentCore.** The first version did. It was rewritten on ChromaDB in January 2026, and ChromaDB is now the only backend. Settings such as `MEMORY_PROVIDER` and `AGENTCORE_MEMORY_ID` from that version have no effect.
 
 Three things matter most to anyone running it:
 
 1. **Start ChromaDB first.** The MCP client launches the memory server but not the database. Until the database is up, every tool that touches storage returns `store_unavailable`.
-2. **The secret filter is a safety net with known holes.** In our tests it caught keys in known vendor formats and most random tokens of 36 or more characters. It stored `DB_PASSWORD=hunter2`, passwords in ordinary sentences, hexadecimal keys, and personal data unchanged.
+2. **The secret filter is a safety net with known holes.** In our tests it caught keys in known vendor formats and most random tokens of 36 or more characters. It stored passwords in ordinary sentences, hexadecimal keys, and personal data unchanged.
 3. **Stored memory is untrusted input.** Any client can write to any namespace under any claimed source, and what it writes is read back by later sessions. One planted fact outranked the genuine one in our test. Neither ChromaDB nor the HTTP mode asks for a password, and both listen on all interfaces when started through Compose.
 
 The reason first given for leaving AWS no longer holds: the `CreateEvent` limit that ruled the service out, 0.25 requests per second per session, is now 5 to 10. Self-hosting is still the better fit here, on cost, data location, and simplicity. AWS is the better fit where access control, encryption, or expiry is a requirement (Section 8).
@@ -192,7 +192,7 @@ A shared memory adds two risks that a stateless agent does not have. It can keep
 
 ### 6.2 How Secrets Are Filtered, and What Gets Through
 
-Two checks run on each fact, event, source label, and metadata value before it is embedded or stored. The first replaces 17 known formats with `[REDACTED]`: private key blocks, database and message-queue connection strings with passwords, keys from Anthropic, OpenRouter, OpenAI, Stripe, AWS, and Google, tokens from GitHub, Slack, and Hugging Face, JSON web tokens, Bearer and Basic credentials, and labelled assignments such as `password=...`. The second replaces any run of 20 or more base64-style characters that contains both letters and digits and has more than 4.5 bits of entropy per character. The response says whether anything was removed.
+Two checks run on each fact, event, source label, and metadata value before it is embedded or stored. The first replaces 18 known formats with `[REDACTED]`: private key blocks, connection strings and web addresses with passwords, keys from Anthropic, OpenRouter, OpenAI, Stripe, AWS, and Google, tokens from GitHub, Slack, and Hugging Face, JSON web tokens, Bearer and Basic credentials, and labelled assignments such as `password=...` and `DB_PASSWORD=...`. The second replaces any run of 20 or more base64-style characters that contains both letters and digits and has more than 4.5 bits of entropy per character. The response says whether anything was removed.
 
 We sent 23 samples to a running server, 22 of them sensitive. Table 4 shows the results that matter.
 
@@ -204,19 +204,19 @@ We sent 23 samples to a running server, 22 of them sensitive. Table 4 shows the 
 | `password=hunter2` | **Redacted** | Labelled assignment |
 | `postgres://admin:hunter2@db...` | **Redacted** | Connection string; the host name is kept |
 | A 32-character random token with no repeats | **Redacted** | Entropy check; see below for typical tokens |
-| `DB_PASSWORD=hunter2` | **Stored as is** | An underscore before the label defeats the pattern |
-| `STRIPE_API_KEY=abc123short` | **Stored as is** | Same cause; the value is too short for the entropy check |
+| `DB_PASSWORD=hunter2` | **Redacted** | Labelled assignment (stored as is before this edition) |
+| `STRIPE_API_KEY=abc123short` | **Redacted** | Same |
 | the staging password is hunter2 | **Stored as is** | No `=` or `:` after the label |
-| `https://admin:hunter2@git...` | **Stored as is** | Web addresses are not in the connection-string pattern |
+| `https://admin:hunter2@git...` | **Redacted** | Web address with a password (same) |
 | Hexadecimal keys, 32 and 64 characters | **Stored as is** | Hexadecimal text cannot exceed 4 bits per character |
 | Random mixed-case token, 20 or 22 characters | **Stored as is** | Passing 4.5 bits takes at least 23 different characters |
 | Email address and telephone number | **Stored as is** | Personal data is not checked |
 
 **The entropy check misses many short tokens.** A random token usually repeats some characters, which lowers its score. In a simulation of 20,000 random alphanumeric tokens per length, the rule caught 5% of those with 24 characters, 62% with 32, 89% with 36, and 98% with 40. A 32-character key in no known format is therefore stored more than one time in three.
 
-The underscore gap is the most serious. `DB_PASSWORD=` is how secrets look in `.env` files and Compose output, which agents read constantly. Until the pattern is fixed, assume an environment variable whose value is short will be stored in clear text.
+Versions of the server built before December 23, 2026 also missed labels after an underscore, such as `DB_PASSWORD=`, and web addresses with passwords. Facts they stored may still contain such secrets in clear text, so scan an existing store once after upgrading.
 
-Some fields are not filtered at all: `actor_id`, `session_id`, and the *names* of metadata keys. The filter also runs only on writing. Re-indexing old facts recomputes their vectors but does not clean their text.
+Some fields are not filtered at all: `actor_id`, `session_id`, and namespaces. A metadata value is removed when its key names a secret, such as `password`. The filter also runs only on writing. Re-indexing old facts recomputes their vectors but does not clean their text.
 
 If a secret does get in, rotate it first. Then delete the fact, and remember that the value remains in every backup taken since and may stay in other clients' caches for five minutes. Scan the store from time to time by exporting it with `list_memories` and running a dedicated secret scanner over the result.
 
@@ -402,12 +402,11 @@ docker compose --profile ci run --rm -w /app/tools/mcp/mcp_agentcore_memory rust
 
 Known gaps, most important first:
 
-1. The secret filter misses labels that follow an underscore, such as `DB_PASSWORD=`, and web addresses that contain passwords, and does not check identifiers or metadata key names. Its entropy threshold is too high for tokens under about 36 characters.
+1. The secret filter misses secrets in ordinary sentences and unlabelled hexadecimal keys, and does not check identifiers. Its entropy threshold is too high for tokens under about 36 characters.
 2. The Compose file publishes both ports on all interfaces, and the HTTP mode accepts requests from any origin without authentication.
 3. Nothing expires, and events cannot be deleted through a tool.
 4. No provenance is enforced, and no fact can be marked as verified.
 5. The issue and pull request monitors are not connected. Connect them only after items 1 and 4 are settled, because they read text written by outsiders.
-6. `.env.example` still describes the removed AWS provider.
 
 ## References
 

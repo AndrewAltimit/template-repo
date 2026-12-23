@@ -26,7 +26,7 @@ use crate::logs::{self, LOG_TAIL_BYTES, PROGRESS_TAIL_BYTES};
 use crate::models::{self, list_models, resolve_model};
 use crate::system;
 use crate::training_config::{
-    CreateConfigArgs, build_config, summarize_config, validate_config_yaml,
+    CreateConfigArgs, build_config, summarize_config, to_yaml, validate_config_yaml,
 };
 use crate::types::ModelPreset;
 
@@ -198,7 +198,8 @@ tool!(
     r#"Create an AI Toolkit LoRA training config (<configs>/<name>.yaml).
 
 Model-aware defaults are derived from `preset` or `model_name`:
-- Flux.1-dev/schnell, SD 3.5: flowmatch scheduler, adamw8bit, bf16, quantize, multi-resolution [512,768,1024]
+- Flux.1-dev/schnell, SD 3.5: flowmatch scheduler, adamw8bit, bf16, quantize; Flux trains at multi-resolution [512,768,1024], SD 3.5 at 1024px
+- Flux.1-schnell also gets the training adapter LoRA it needs (assistant_lora_path) and 4-step samples
 - SDXL: 1024px; SD 1.5: 512px, ddpm, adamw
 
 `dataset_path` may be a dataset name from list_datasets (recommended), an absolute path, or a path relative to the AI Toolkit directory.
@@ -209,7 +210,7 @@ Trained weights are written to <outputs>/<name>/. Use list_model_presets for pre
             "name": {"type": "string", "description": "Config name ([A-Za-z0-9._-]); also the output folder and LoRA file name"},
             "dataset_path": {"type": "string", "description": "Dataset name (e.g. 'my_dataset'), or absolute path to a folder of images + .txt captions"},
             "preset": {"type": "string", "enum": ["flux-dev", "flux-schnell", "sd15", "sdxl", "sd35-large"], "description": "Model preset; sets model_name and architecture flags"},
-            "model_name": {"type": "string", "description": "Base model HF id or path (overrides preset). Default: runwayml/stable-diffusion-v1-5"},
+            "model_name": {"type": "string", "description": "Base model HF id or path (overrides preset). Default: stable-diffusion-v1-5/stable-diffusion-v1-5"},
             "resolution": {
                 "oneOf": [
                     {"type": "integer"},
@@ -256,8 +257,7 @@ async fn create_training_config(ctx: &Ctx, args: CreateConfigArgs) -> Outcome {
             "Config '{name}' already exists (pass overwrite: true to replace it)"
         ));
     }
-    let yaml = serde_norway::to_string(&built.config)
-        .map_err(|e| format!("Failed to serialize config: {e}"))?;
+    let yaml = to_yaml(&built.config).map_err(|e| format!("Failed to serialize config: {e}"))?;
     fs::create_dir_all(&ctx.paths.configs_path)
         .await
         .map_err(|e| format!("Failed to create config directory: {e}"))?;
@@ -463,9 +463,6 @@ async fn upload_dataset(ctx: &Ctx, a: UploadArgs) -> Outcome {
         .paths
         .dataset_dir(&a.dataset_name)
         .map_err(|e| format!("Invalid dataset name: {e}"))?;
-    fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| format!("Failed to create dataset directory: {e}"))?;
 
     // Decode and validate off the async runtime (base64 of large images is CPU work).
     let images = a.images;
@@ -476,6 +473,12 @@ async fn upload_dataset(ctx: &Ctx, a: UploadArgs) -> Outcome {
             .collect::<Vec<_>>()
     })
     .await?;
+    // A call without a single usable image must not leave an empty dataset.
+    if prepared.iter().any(|(_, image)| image.is_ok()) {
+        fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| format!("Failed to create dataset directory: {e}"))?;
+    }
 
     let mut saved = Vec::new();
     let mut failed = Vec::new();
@@ -719,18 +722,6 @@ async fn start_training(ctx: &Ctx, a: StartArgs) -> Outcome {
         ));
     }
 
-    let active = ctx.jobs.active().await;
-    if !active.is_empty() && !a.allow_concurrent {
-        let ids: Vec<_> = active
-            .iter()
-            .map(|j| format!("{} ({})", j.job_id, j.config_name))
-            .collect();
-        return Err(format!(
-            "Another training job is running: {}. Stop it first or pass allow_concurrent: true",
-            ids.join(", ")
-        ));
-    }
-
     let output_folder = match (&summary.training_folder, &summary.run_name) {
         (Some(folder), Some(run)) => Some(folder.join(run)),
         _ => None,
@@ -749,6 +740,7 @@ async fn start_training(ctx: &Ctx, a: StartArgs) -> Outcome {
             output_folder,
             total_steps: summary.steps,
             env: vec![],
+            exclusive: !a.allow_concurrent,
         })
         .await?;
 
@@ -886,7 +878,7 @@ tool!(
     "list_training_jobs",
     ListJobsArgs,
     list_training_jobs,
-    "List training jobs (newest first). Job history persists across server restarts; jobs that were running during a restart report status 'unknown'.",
+    "List training jobs (newest first). Job history persists across server restarts; a job still running after a restart stays 'running', and reports 'unknown' once it ends because its exit code cannot be observed.",
     json!({
         "type": "object",
         "properties": {
@@ -1222,8 +1214,9 @@ async fn export_model(ctx: &Ctx, a: ExportArgs) -> Outcome {
             .await
             .map_err(|e| format!("Failed to create directory: {e}"))?;
     }
-    let size = fs::copy(&source, &dest)
-        .await
+    let (from, to) = (source.clone(), dest.clone());
+    let size = blocking(move || models::copy_atomic(&from, &to))
+        .await?
         .map_err(|e| format!("Failed to export model: {e}"))?;
     info!("Exported {} -> {}", source.display(), dest.display());
     ok(json!({
@@ -1605,6 +1598,13 @@ mod tests {
             )
             .await;
         assert!(e.contains("No images were saved"), "{e}");
+        f.call_err(
+            "upload_dataset",
+            json!({"dataset_name": "typo", "images": [{"filename": "z.gif", "data": b64}]}),
+        )
+        .await;
+        f.call_err("get_dataset_info", json!({"name": "typo"}))
+            .await;
         f.call_err(
             "upload_dataset",
             json!({"dataset_name": "../x", "images": [{"filename": "a.png", "data": b64}]}),

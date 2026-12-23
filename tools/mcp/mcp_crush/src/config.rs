@@ -82,6 +82,9 @@ pub struct CrushConfig {
     pub compose_file: Option<String>,
     /// Maximum captured stdout bytes (`CRUSH_MAX_OUTPUT`).
     pub max_output_bytes: usize,
+    /// Names of variables that came from a `.env` file and that crush does not
+    /// need. Withheld from crush, which can run shell commands.
+    pub withheld_env: Vec<String>,
 }
 
 impl fmt::Debug for CrushConfig {
@@ -111,6 +114,7 @@ impl fmt::Debug for CrushConfig {
             .field("docker_service", &self.docker_service)
             .field("compose_file", &self.compose_file)
             .field("max_output_bytes", &self.max_output_bytes)
+            .field("withheld_env", &self.withheld_env)
             .finish()
     }
 }
@@ -119,6 +123,12 @@ impl Default for CrushConfig {
     fn default() -> Self {
         Self::from_lookup(&|_| None)
     }
+}
+
+/// A path from the environment. Made absolute because crush starts in
+/// `CRUSH_WORKDIR`, where a relative path would mean something else.
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 /// Characters allowed in a compose service name.
@@ -183,10 +193,10 @@ impl CrushConfig {
             execution,
             binary: env_string(lookup, "CRUSH_BINARY").unwrap_or_else(|| "crush".to_string()),
             data_dir: env_string(lookup, "CRUSH_DATA_DIR")
-                .map(PathBuf::from)
+                .map(|p| absolute(p.into()))
                 .unwrap_or_else(|| scratch.join("data")),
             workdir: env_string(lookup, "CRUSH_WORKDIR")
-                .map(PathBuf::from)
+                .map(|p| absolute(p.into()))
                 .unwrap_or_else(|| scratch.join("workspace")),
             docker_service,
             compose_file: env_string(lookup, "CRUSH_COMPOSE_FILE"),
@@ -197,6 +207,7 @@ impl CrushConfig {
                 4 * 1024,
                 64 * 1024 * 1024,
             ),
+            withheld_env: Vec::new(),
         }
     }
 }
@@ -244,6 +255,14 @@ mod tests {
         let c = config(&[("CRUSH_MODEL", "not valid!"), ("CRUSH_EXECUTION", "??")]);
         assert_eq!(c.model.as_deref(), Some(DEFAULT_MODEL));
         assert_eq!(c.execution, ExecutionMode::Auto);
+    }
+
+    #[test]
+    fn relative_directories_become_absolute() {
+        let c = config(&[("CRUSH_DATA_DIR", "state/data"), ("CRUSH_WORKDIR", "work")]);
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(c.data_dir, cwd.join("state/data"));
+        assert_eq!(c.workdir, cwd.join("work"));
     }
 
     #[test]

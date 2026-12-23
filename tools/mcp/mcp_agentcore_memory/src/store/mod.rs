@@ -2,9 +2,8 @@
 //!
 //! [`VectorStore`] is the narrow set of operations the memory service needs,
 //! keyed by collection *name*. [`chroma::ChromaStore`] implements it over the
-//! ChromaDB HTTP API; tests use the in-memory implementation in
-//! [`memory::InMemoryStore`] so the whole tool surface can be exercised
-//! without a database.
+//! ChromaDB HTTP API; tests use the in-memory implementation in `memory.rs`
+//! so the whole tool surface can be exercised without a database.
 
 pub mod chroma;
 #[cfg(test)]

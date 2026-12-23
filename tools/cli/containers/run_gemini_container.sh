@@ -10,18 +10,18 @@ fi
 
 set -e
 
-echo "🚀 Starting Gemini CLI in Container"
+echo "Starting Gemini CLI in Container"
 echo ""
 
 # Check for required dependencies
 if ! command -v docker &> /dev/null; then
-    echo "❌ Docker is not installed or not in PATH"
+    echo "[ERROR] Docker is not installed or not in PATH"
     exit 1
 fi
 
 # Check if host has Gemini auth configured
 if [ ! -d "$HOME/.gemini" ]; then
-    echo "❌ No Gemini configuration found at ~/.gemini"
+    echo "[ERROR] No Gemini configuration found at ~/.gemini"
     echo ""
     echo "Please authenticate with Gemini CLI on your host first:"
     echo "  1. Install Gemini CLI: npm install -g @google/gemini-cli@0.29.5"
@@ -84,7 +84,7 @@ done
 
 # Prompt for YOLO mode if not already set and no extra args
 if [ "$YOLO_MODE" = false ] && [ -z "$EXTRA_ARGS" ]; then
-    echo "🎯 YOLO Mode Configuration"
+    echo "YOLO Mode Configuration"
     echo ""
     echo "YOLO mode automatically approves all Gemini actions without prompting."
     echo "This can be useful for automated workflows but should be used with caution."
@@ -93,9 +93,9 @@ if [ "$YOLO_MODE" = false ] && [ -z "$EXTRA_ARGS" ]; then
     echo ""
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         YOLO_MODE=true
-        echo "⚡ YOLO mode ENABLED - all actions will be auto-approved!"
+        echo "YOLO mode ENABLED - all actions will be auto-approved!"
     else
-        echo "✅ Running in normal mode - you'll be prompted for actions"
+        echo "[OK] Running in normal mode - you'll be prompted for actions"
     fi
     echo ""
 fi
@@ -106,9 +106,9 @@ IMAGE_TAG="${GEMINI_VERSION:-latest}"
 CONTAINER_NAME="gemini-cli-session"
 
 # Pull the official Gemini CLI image if needed
-echo "📦 Checking for Gemini CLI Docker image..."
+echo "Checking for Gemini CLI Docker image..."
 if ! docker pull "$IMAGE_NAME:$IMAGE_TAG" 2>/dev/null; then
-    echo "⚠️  Official Gemini CLI Docker image not available"
+    echo "[WARN] Official Gemini CLI Docker image not available"
     echo "Building custom image with Gemini CLI..."
 
     # Create temporary Dockerfile
@@ -136,19 +136,19 @@ EOF
     docker build -t "$IMAGE_NAME:$IMAGE_TAG" -f /tmp/gemini-dockerfile /tmp/
     rm /tmp/gemini-dockerfile
 
-    echo "✅ Gemini CLI container image built"
+    echo "[OK] Gemini CLI container image built"
 fi
 
 # Set environment variables for YOLO mode
 if [ "$YOLO_MODE" = true ]; then
     YOLO_ENV="-e GEMINI_APPROVAL_MODE=yolo"
-    echo "⚡ YOLO mode environment set"
+    echo "YOLO mode environment set"
 else
     YOLO_ENV=""
 fi
 
 # Display current configuration
-echo "📋 Configuration:"
+echo "Configuration:"
 echo "   YOLO Mode: $YOLO_MODE"
 echo "   Workspace: $WORKSPACE_DIR"
 echo "   Auth Source: ~/.gemini (host)"
@@ -165,14 +165,14 @@ else
 fi
 
 # Run Gemini CLI in container with host authentication
-echo "🎮 Starting Gemini CLI..."
+echo "Starting Gemini CLI..."
 echo ""
-echo "💡 Tips:"
+echo "Tips:"
 echo "   - Using your host authentication from ~/.gemini"
 echo "   - Type '/help' for available commands"
 echo "   - Type '/exit' or use Ctrl+C to quit"
 if [ "$YOLO_MODE" = true ]; then
-    echo "   - ⚡ YOLO mode is ACTIVE - actions auto-approved!"
+    echo "   - YOLO mode is ACTIVE - actions auto-approved!"
 fi
 echo ""
 
@@ -191,4 +191,4 @@ docker run $TTY_FLAG --rm \
     $EXTRA_ARGS
 
 echo ""
-echo "👋 Gemini CLI session ended"
+echo "Gemini CLI session ended"

@@ -82,7 +82,7 @@ The following apply to every tool:
 | Tool | Description |
 |------|-------------|
 | `sprite_create_project` | New project: `width`, `height` (max 4096 per side and 4,194,304 px in total), `cell_width`/`cell_height` (default 16), `padding`, `margin`, `background_color` (RGB or RGBA), `palette_preset`, and `overwrite` (default true) |
-| `sprite_save_project` | Returns versioned JSON (`project_data`). With `filename`, also writes `<filename>.json` to the output directory. Set `include_data=false` to leave the inline JSON out |
+| `sprite_save_project` | Returns versioned JSON (`project_data`). With `filename`, also writes `<filename>.json` to the output directory. Set `include_data=false` to leave the inline JSON out. Above 500,000 stored pixels the data is never inlined and `filename` is required |
 | `sprite_load_project` | Loads from inline `project_data` or from a `file` path (relative paths resolve against the output directory). `name` loads it under a new name. Recoverable problems are fixed and reported as `warnings` |
 | `sprite_project_status` | Canvas, grid (columns/rows), palette, counts, pixels whose color is undefined, and the next undo/redo labels |
 | `sprite_list_projects` | Every loaded project, plus the output directory |
@@ -94,10 +94,10 @@ The following apply to every tool:
 | Tool | Description |
 |------|-------------|
 | `sprite_add_layer` | Adds `layer_name` at `z_order` (default: on top) |
-| `sprite_remove_layer` | Removes a layer |
+| `sprite_remove_layer` | Removes a layer, even a locked one |
 | `sprite_update_layer` | Changes `layer_name`, `visible`, `opacity` (0-255), `blend_mode`, `locked`, or `z_order` |
 | `sprite_duplicate_layer` | Copies a layer directly above the source. Takes an optional `new_name` |
-| `sprite_merge_layers` | Merges `top_layer_id` onto `bottom_layer_id` and removes the top layer. Warns if the top layer's opacity or blend mode is lost |
+| `sprite_merge_layers` | Merges `top_layer_id` onto `bottom_layer_id` and removes the top layer. Fully transparent top pixels do not replace bottom pixels. Warns if the top layer's opacity, blend mode or partial transparency is lost |
 | `sprite_clear_layer` | Clears the whole layer or a `region`. Returns how many pixels were cleared |
 | `sprite_list_layers` | Lists layers bottom to top, with their properties and pixel counts |
 
@@ -117,7 +117,7 @@ The following apply to every tool:
 | Tool | Description |
 |------|-------------|
 | `sprite_set_palette` | Takes a `preset` or a `colors` list `[{index, name?, rgba}]` with unique indices. Optional `enforce` and `palette_name`. Reports how many pixels now have an undefined color |
-| `sprite_swap_palette` | `index_map` `{"old": new}`. All mappings apply at once, so swaps work |
+| `sprite_swap_palette` | `index_map` `{"old": new}`. All mappings apply at once, so swaps work. Changes every layer, locked ones included |
 | `sprite_get_palette` | Returns the colors, whether the palette is enforced, and the available presets |
 
 ### Sprites & Animations (6)
@@ -139,7 +139,7 @@ The following apply to every tool:
 
 ### Render & Export (5)
 
-Every file lands in the output directory. `filename` must be a plain file name: a path separator, `..` or drive prefix is rejected. When a name is not given, the server builds one from the project and sprite names, with unsafe characters replaced. Images are also returned inline (base64) unless `inline=false` or the image is larger than 4 MB.
+Every file lands in the output directory. `filename` must be a plain file name: a path separator, `..` or drive prefix is rejected. When a name is not given, the server builds one from the project and sprite names, with unsafe characters replaced. Images are also returned inline (base64) unless `inline=false` or the call's images exceed 4 MB in total (`inline_omitted` counts the ones left out).
 
 | Tool | Description |
 |------|-------------|
@@ -147,13 +147,13 @@ Every file lands in the output directory. `filename` must be a plain file name: 
 | `sprite_render_sprite` | Renders one sprite, with optional scale and overlays |
 | `sprite_render_animation_frames` | Writes `<project>_<anim>_NNN.png` for each frame and returns the timing. `strip=true` also writes a horizontal strip |
 | `sprite_export_gif` | Animated GIF that follows the durations and loop mode (`ping_pong` plays forward, then backward) |
-| `sprite_export_atlas` | Writes `<filename>.png` and `<filename>.json`. The JSON holds each sprite's frame rectangle, anchor, normalized pivot, hitbox and tags, plus the animations. Coordinates are scaled |
+| `sprite_export_atlas` | Writes `<filename>.png` and `<filename>.json`. The JSON holds each sprite's frame rectangle, anchor, normalized pivot, hitbox and tags, plus the animations. Coordinates are scaled. The JSON has the same name as a project saved with that `filename`, so use different names |
 
 ### Undo (1)
 
 | Tool | Description |
 |------|-------------|
-| `sprite_undo` | Undoes (or redoes with `redo: true`) up to `steps` edits and returns their labels. Covers every mutating tool |
+| `sprite_undo` | Undoes (or redoes with `redo: true`) up to `steps` edits (1-50) and returns their labels. Covers every mutating tool |
 
 ### Import & Cleanup (2)
 
@@ -170,13 +170,13 @@ Every file lands in the output directory. `filename` must be a plain file name: 
 | `gameboy` | 4 | Game Boy 4-shade green |
 | `nes` | 24 | NES-inspired subset |
 | `snes` | 32 | SNES-inspired, with skin tones and a transparent entry (index 31) |
-| `endesga32` | 32 | ENDESGA 32 |
+| `endesga32` | 32 | [ENDESGA 32](https://lospec.com/palette-list/endesga-32), in its published order |
 
 A project created without a preset starts with `[0 transparent, 1 black, 2 white]`, and that palette is not enforced. Presets and explicit color lists are enforced by default. That means drawing an undefined index is an error for primitives and a counted skip for `sprite_set_pixels`. When a palette is not enforced, any index can be drawn, but indices with no palette entry render transparent.
 
 ## Project File Format
 
-`sprite_save_project` writes JSON with `"format_version": 2`. Each layer's `pixels` field is a sorted array of `[x, y, color_index]` triples. The loader also reads:
+`sprite_save_project` writes compact JSON with `"format_version": 2`. Each layer's `pixels` field is a sorted array of `[x, y, color_index]` triples. The loader also reads:
 - older files that have no `format_version`
 - the legacy `{"x,y": index}` pixel map
 
@@ -197,16 +197,19 @@ Files from a newer format version are rejected. Undo history is never saved.
 | Limit | Value |
 |-------|-------|
 | Canvas | 4096 px per side, 4,194,304 px area |
+| Layers | 256 per project |
+| Stored pixels | 16,777,216 per project, summed over its layers |
+| Animation | 1000 frames. Exported frames together may not exceed 64 Mpx |
 | Render output | 16384 px per side, 64 Mpx total, scale 1-64 |
 | Undo | 50 steps per project, and history keeps at most about 8M pixel entries |
-| Import source | 16384 px per side, 512 MB decoder allocation |
-| Project file load | 256 MB |
+| Import source | 16384 px per side, 512 MB decoded (about 134 Mpx) |
+| Project file load | 320 MB |
 | `sprite_get_pixels` | 20,000 pixels (list), 64x64 (grid) |
 | Drawing coordinates / sizes | absolute value at most 1,048,576 (then clipped to the canvas) |
 
 ## Known Limitations
 
-- Projects live in memory. Save them with `sprite_save_project` before the server stops.
+- Projects live in memory. Save them with `sprite_save_project` before the server stops. The number of loaded projects is not limited, so delete ones you no longer need.
 - Pixels are palette indices. A merge copies indices, so the top layer's opacity and blend mode are not baked in (the tool warns). Blend modes only apply when rendering.
 - Flood fill only looks at the target layer, not at the composited image.
 - An ellipse is described by a center and radii, so its size is always odd (`2r+1`).

@@ -15,9 +15,9 @@ use tracing::{debug, info, warn};
 use super::finding::{
     AffectedFile, AnalysisFinding, EffortEstimate, FindingCategory, FindingPriority,
 };
-use crate::agents::{Agent, AgentContext};
+use crate::agents::{Agent, AgentContext, ToolAccess};
 use crate::error::Error;
-use crate::utils::text::truncate_string;
+use crate::utils::text::{truncate_str, truncate_string};
 
 // Token/character limits for file content
 const MAX_FILES_TO_READ: usize = 20;
@@ -346,36 +346,50 @@ Example output:
 
         let prompt = self.build_prompt(&files, repo_path);
 
-        let mut context = AgentContext::new();
-        context.mode = Some("analysis".to_string());
-        context.repo_path = Some(repo_path.to_string_lossy().to_string());
+        let context = AgentContext {
+            mode: Some("analysis".to_string()),
+            tools: ToolAccess::Validate,
+        };
 
         let response = self.agent.generate_code(&prompt, &context).await?;
-        let findings = self.parse_agent_response(&response);
+        let findings =
+            self.parse_agent_response(&response)
+                .ok_or_else(|| Error::AgentExecutionFailed {
+                    name: self.agent_name.clone(),
+                    exit_code: 0,
+                    stdout: String::new(),
+                    stderr: format!(
+                        "no findings list in the response, which starts: {}",
+                        truncate_str(response.trim(), 200)
+                    ),
+                })?;
         for f in &findings {
             info!("[{}] {}", f.priority.value(), f.title);
         }
         Ok(findings)
     }
 
-    /// Parse agent response into findings.
-    fn parse_agent_response(&self, response: &str) -> Vec<AnalysisFinding> {
+    /// Parse agent response into findings. `None` means the response holds
+    /// neither a JSON list (which may be empty) nor any text finding, for
+    /// example a refusal or an error message.
+    fn parse_agent_response(&self, response: &str) -> Option<Vec<AnalysisFinding>> {
         if let Some(raw) = extract_json_findings(response) {
             let findings: Vec<_> = raw
                 .into_iter()
                 .filter_map(|r| self.raw_to_finding(r))
                 .collect();
             info!("Parsed {} findings from JSON response", findings.len());
-            return findings;
+            return Some(findings);
         }
 
         debug!("JSON parsing failed, trying text-based parsing");
-        SECTION_RE
+        let findings: Vec<_> = SECTION_RE
             .split(response)
             .map(str::trim)
             .filter(|s| s.len() >= 50)
             .filter_map(|s| self.parse_text_finding(s))
-            .collect()
+            .collect();
+        (!findings.is_empty()).then_some(findings)
     }
 
     fn make_finding(&self, parts: FindingParts) -> Option<AnalysisFinding> {
@@ -523,7 +537,8 @@ struct RawFile {
 /// Find the first JSON array of findings in a response (fenced or inline).
 ///
 /// Uses a real JSON parser starting at each `[`, so brackets inside string
-/// values cannot confuse extraction.
+/// values cannot confuse extraction. An empty array counts only when no
+/// non-empty one follows: prose such as `vec![]` parses as one.
 fn extract_json_findings(response: &str) -> Option<Vec<RawFinding>> {
     let try_parse = |s: &str| -> Option<Vec<RawFinding>> {
         serde_json::Deserializer::from_str(s)
@@ -541,9 +556,15 @@ fn extract_json_findings(response: &str) -> Option<Vec<RawFinding>> {
         }
     }
 
-    response
-        .match_indices('[')
-        .find_map(|(i, _)| try_parse(&response[i..]))
+    let mut empty = None;
+    for (i, _) in response.match_indices('[') {
+        match try_parse(&response[i..]) {
+            Some(f) if f.is_empty() => empty = Some(f),
+            Some(f) => return Some(f),
+            None => {},
+        }
+    }
+    empty
 }
 
 #[cfg(test)]
@@ -589,5 +610,26 @@ trailing text"#;
     #[test]
     fn test_empty_array_is_valid() {
         assert_eq!(extract_json_findings("[]").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_empty_brackets_in_prose_do_not_hide_findings() {
+        let resp = "The code returns `vec![]` on error.\n[{\"title\": \"T\", \"summary\": \"S\"}]";
+        assert_eq!(extract_json_findings(resp).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_response_without_findings_list_is_not_a_clean_result() {
+        let analyzer = AgentAnalyzer::new(
+            "claude",
+            crate::agents::AgentRegistry::with_timeout(1)
+                .get("claude")
+                .unwrap(),
+            "",
+            vec![FindingCategory::Quality],
+        );
+        assert_eq!(analyzer.parse_agent_response("[]").unwrap().len(), 0);
+        let refusal = "I was unable to read any of the files, so I cannot report on them. Sorry.";
+        assert!(analyzer.parse_agent_response(refusal).is_none());
     }
 }

@@ -110,6 +110,13 @@ impl VirtualCharacterServer {
             .collect()
     }
 
+    /// Stop playback and release the avatar and ports before exiting.
+    pub async fn shutdown(&self) {
+        if let Err(e) = disconnect_backend(&self.state).await {
+            warn!("{}", e);
+        }
+    }
+
     /// Connect a backend at startup (used by `--backend`).
     pub async fn connect_backend(
         &self,
@@ -204,10 +211,10 @@ impl ToolKind {
     fn description(self) -> &'static str {
         match self {
             ToolKind::SetBackend => "Connect to a virtual character backend (mock, vrchat_remote). Replaces and disconnects any current backend and stops sequence playback. For vrchat_remote, unspecified config values come from VIRTUAL_CHARACTER_* environment variables.",
-            ToolKind::DisconnectBackend => "Disconnect the current backend, stop sequence playback and release its network ports",
+            ToolKind::DisconnectBackend => "Reset the avatar, stop sequence playback and audio, disconnect the current backend and release its network ports",
             ToolKind::SendAnimation => "Send emotion, gesture, movement, blend shapes and/or custom avatar parameters to the current backend. On VRChat, emotions and gestures map to VRCEmote wheel slots (toggle semantics: repeating the active one turns it off); a gesture takes priority over an emotion in the same call.",
             ToolKind::ExecuteBehavior => "Execute a high-level behavior: greet, dance, sit, stand, jump, crouch",
-            ToolKind::Reset => "Reset all states - clear emotes and stop all movement",
+            ToolKind::Reset => "Reset all states - clear emotes, stop all movement and stop audio that is playing",
             ToolKind::GetBackendStatus => "Get current backend status, health and statistics (including whether VRChat is sending OSC back)",
             ToolKind::ListBackends => "List available backends",
             ToolKind::GetAvatarState => "Get avatar/world state reported by the backend (for VRChat: avatar id and avatar parameters received over OSC)",
@@ -215,11 +222,11 @@ impl ToolKind {
             ToolKind::CreateSequence => "Create a new event sequence for coordinated animations and audio (replaces the sequence being built)",
             ToolKind::AddSequenceEvent => "Add an event to the current sequence. Events fire at 'timestamp' seconds from the start of playback.",
             ToolKind::PlaySequence => "Play the current event sequence on the connected backend (runs in the background)",
-            ToolKind::PauseSequence => "Pause the currently playing sequence",
+            ToolKind::PauseSequence => "Pause the currently playing sequence (a clip that is already playing continues)",
             ToolKind::ResumeSequence => "Resume the paused sequence",
-            ToolKind::StopSequence => "Stop the currently playing sequence",
+            ToolKind::StopSequence => "Stop the currently playing sequence and any audio that is playing",
             ToolKind::GetSequenceStatus => "Get status of the current sequence and its playback (position, events executed/failed, last error)",
-            ToolKind::PanicReset => "Emergency reset - stops and discards sequences and resets the avatar to a neutral state",
+            ToolKind::PanicReset => "Emergency reset - stops and discards sequences, stops audio and resets the avatar to a neutral state",
             ToolKind::SendVRCEmote => "Send a VRCEmote value (0-8) to the VRChat backend for precise gesture control (0 clears; repeating the active value toggles it off)",
         }
     }
@@ -324,6 +331,7 @@ impl ToolKind {
                         "animation_params": {"type": "object", "properties": animation_props, "description": "animation: emotion/gesture/parameters/blend_shapes"},
                         "audio_data": {"type": "string", "description": "audio: file path, URL, data URL or base64"},
                         "audio_format": {"type": "string", "enum": ["mp3", "wav", "opus", "ogg", "flac", "pcm"]},
+                        "sample_rate": {"type": "integer", "default": 44100, "description": "audio: sample rate for pcm input"},
                         "text": {"type": "string", "description": "audio: transcript ([tags] drive expression)"},
                         "expression_tags": {"type": "array", "items": {"type": "string"}},
                         "wait_duration": {"type": "number", "minimum": 0, "description": "wait: seconds (extends the sequence length)"},
@@ -435,14 +443,7 @@ impl Tool for VcTool {
                 .await
                 .map(|()| json!({"success": true, "message": "Sequence resumed"}))
                 .map_err(|e| e.to_string()),
-            ToolKind::StopSequence => {
-                let was_playing = s.sequences.stop().await;
-                Ok(json!({
-                    "success": true,
-                    "was_playing": was_playing,
-                    "message": if was_playing { "Sequence stopped" } else { "No sequence was playing" }
-                }))
-            },
+            ToolKind::StopSequence => stop_sequence(s).await,
             ToolKind::GetSequenceStatus => Ok(json!({
                 "success": true,
                 "status": s.sequences.status().await
@@ -467,6 +468,7 @@ type ToolOutcome = std::result::Result<Value, String>;
 // =============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetBackendArgs {
     backend: String,
     config: Option<Value>,
@@ -616,7 +618,7 @@ async fn send_animation(s: &ServerState, a: AnimationSpec) -> ToolOutcome {
     let anim = a.to_canonical(unix_secs_f64())?;
     let mut guard = s.backend.write().await;
     let backend = connected_mut(&mut guard)?;
-    backend
+    let outcome = backend
         .send_animation_data(anim)
         .await
         .map_err(|e| format!("Failed to send animation: {e}"))?;
@@ -624,11 +626,14 @@ async fn send_animation(s: &ServerState, a: AnimationSpec) -> ToolOutcome {
         "success": true,
         "emotion": a.emotion,
         "gesture": a.gesture,
+        "emote_action": outcome.emote_action,
+        "notes": outcome.notes,
         "message": "Animation sent"
     }))
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BehaviorArgs {
     behavior: String,
     parameters: Option<HashMap<String, Value>>,
@@ -645,16 +650,25 @@ async fn execute_behavior(s: &ServerState, a: BehaviorArgs) -> ToolOutcome {
     }
     let mut guard = s.backend.write().await;
     let backend = connected_mut(&mut guard)?;
-    backend
+    let outcome = backend
         .execute_behavior(&behavior, a.parameters.unwrap_or_default())
         .await
         .map_err(|e| format!("Failed to execute behavior: {e}"))?;
-    Ok(json!({"success": true, "behavior": behavior}))
+    Ok(json!({
+        "success": true,
+        "behavior": behavior,
+        "emote_action": outcome.emote_action,
+        "notes": outcome.notes
+    }))
 }
 
 async fn reset(s: &ServerState) -> ToolOutcome {
     let mut guard = s.backend.write().await;
     let backend = connected_mut(&mut guard)?;
+    backend
+        .stop_audio()
+        .await
+        .map_err(|e| format!("Failed to stop audio: {e}"))?;
     backend
         .reset_all()
         .await
@@ -663,6 +677,7 @@ async fn reset(s: &ServerState) -> ToolOutcome {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VrcEmoteArgs {
     emote_value: i64,
 }
@@ -693,6 +708,22 @@ async fn send_vrcemote(s: &ServerState, a: VrcEmoteArgs) -> ToolOutcome {
     }))
 }
 
+async fn stop_sequence(s: &ServerState) -> ToolOutcome {
+    let was_playing = s.sequences.stop().await;
+    // A clip can outlast the sequence that started it.
+    if let Ok(backend) = connected_mut(&mut *s.backend.write().await) {
+        backend
+            .stop_audio()
+            .await
+            .map_err(|e| format!("Failed to stop audio: {e}"))?;
+    }
+    Ok(json!({
+        "success": true,
+        "was_playing": was_playing,
+        "message": if was_playing { "Sequence stopped" } else { "No sequence was playing" }
+    }))
+}
+
 async fn panic_reset(s: &ServerState) -> ToolOutcome {
     s.sequences.clear().await;
     let mut guard = s.backend.write().await;
@@ -700,6 +731,9 @@ async fn panic_reset(s: &ServerState) -> ToolOutcome {
     let mut backend_reset = false;
     if let Some(b) = guard.as_mut() {
         if b.is_connected() {
+            if let Err(e) = b.stop_audio().await {
+                warnings.push(format!("stopping audio failed: {e}"));
+            }
             match b.reset_all().await {
                 Ok(()) => backend_reset = true,
                 Err(e) => warnings.push(format!("backend reset failed: {e}")),
@@ -719,6 +753,7 @@ async fn panic_reset(s: &ServerState) -> ToolOutcome {
 // =============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PlayAudioArgs {
     audio_data: String,
     audio_format: Option<String>,
@@ -792,6 +827,7 @@ async fn play_audio(s: &ServerState, a: PlayAudioArgs) -> ToolOutcome {
 // =============================================================================
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CreateSequenceArgs {
     name: String,
     description: Option<String>,
@@ -863,6 +899,7 @@ fn event_type_name(t: EventType) -> &'static str {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PlaySequenceArgs {
     #[serde(default)]
     start_time: f64,
@@ -1069,6 +1106,8 @@ mod tests {
             .is_error
         );
         assert!(h.call("send_animation", json!({})).await.is_error);
+        let typo = json!({"parameters": {"move_foward": 1}});
+        assert!(error_text(&h.call("send_animation", typo).await).contains("move_foward"));
         assert!(
             h.call(
                 "send_animation",
@@ -1219,6 +1258,38 @@ mod tests {
                 .await
                 .is_error
         );
+    }
+
+    /// The clip runs in its own player, so it can outlast the sequence.
+    #[tokio::test]
+    async fn test_stop_sequence_stops_audio_after_the_sequence_ended() {
+        let h = Harness::new().mock().await;
+        h.ok("create_sequence", json!({"name": "clip"})).await;
+        h.ok(
+            "add_sequence_event",
+            json!({"event_type": "audio", "timestamp": 0, "audio_data": wav_b64(0.1)}),
+        )
+        .await;
+        h.ok("play_sequence", json!({})).await;
+        let mut playing = true;
+        for _ in 0..100 {
+            let st = h.ok("get_sequence_status", json!({})).await;
+            playing = st["status"]["is_playing"] == true;
+            if !playing {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!playing, "the sequence never ended");
+        let stops = |v: Value| v["statistics"]["audio_stops"].as_u64().unwrap();
+        let before = stops(h.ok("get_backend_status", json!({})).await);
+        let r = h.ok("stop_sequence", json!({})).await;
+        assert_eq!(r["was_playing"], false);
+        let after = stops(h.ok("get_backend_status", json!({})).await);
+        assert_eq!(after, before + 1);
+        // Without a backend there is no audio to stop, and that is no error.
+        h.ok("disconnect_backend", json!({})).await;
+        h.ok("stop_sequence", json!({})).await;
     }
 
     #[tokio::test]

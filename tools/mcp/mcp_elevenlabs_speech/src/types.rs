@@ -4,7 +4,7 @@
 //! Everything in this module is pure (no I/O) so it can be unit tested
 //! offline.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 
 // ============================================================================
@@ -22,6 +22,8 @@ pub struct KnownModel {
     pub description: &'static str,
     /// Whether the model supports inline audio tags such as `[laughs]`.
     pub supports_audio_tags: bool,
+    /// Request parameters ElevenLabs documents as having no effect here.
+    pub ignored_params: &'static [&'static str],
     /// Replacement model when ElevenLabs has deprecated this one.
     pub deprecated_by: Option<&'static str>,
 }
@@ -31,10 +33,19 @@ pub struct KnownModel {
 /// through to the API so newly released models work without a code change.
 pub const KNOWN_MODELS: &[KnownModel] = &[
     KnownModel {
+        id: "eleven_v4",
+        max_chars: 100_000,
+        description: "Newest and most emotive, 90+ languages, supports audio tags",
+        supports_audio_tags: true,
+        ignored_params: &["speed", "style"],
+        deprecated_by: None,
+    },
+    KnownModel {
         id: "eleven_v3",
         max_chars: 5_000,
-        description: "Most expressive, 70+ languages, supports audio tags",
+        description: "Expressive, 70+ languages, supports audio tags",
         supports_audio_tags: true,
+        ignored_params: &["speed", "use_speaker_boost", "previous_text", "next_text"],
         deprecated_by: None,
     },
     KnownModel {
@@ -42,6 +53,7 @@ pub const KNOWN_MODELS: &[KnownModel] = &[
         max_chars: 10_000,
         description: "Stable long-form quality, 29 languages",
         supports_audio_tags: false,
+        ignored_params: &["language_code"],
         deprecated_by: None,
     },
     KnownModel {
@@ -49,6 +61,7 @@ pub const KNOWN_MODELS: &[KnownModel] = &[
         max_chars: 40_000,
         description: "Ultra low latency (~75ms), 32 languages",
         supports_audio_tags: false,
+        ignored_params: &[],
         deprecated_by: None,
     },
     KnownModel {
@@ -56,6 +69,7 @@ pub const KNOWN_MODELS: &[KnownModel] = &[
         max_chars: 30_000,
         description: "Ultra low latency, English only",
         supports_audio_tags: false,
+        ignored_params: &[],
         deprecated_by: None,
     },
     KnownModel {
@@ -63,6 +77,7 @@ pub const KNOWN_MODELS: &[KnownModel] = &[
         max_chars: 40_000,
         description: "Deprecated low-latency model, 32 languages",
         supports_audio_tags: false,
+        ignored_params: &[],
         deprecated_by: Some("eleven_flash_v2_5"),
     },
     KnownModel {
@@ -70,6 +85,7 @@ pub const KNOWN_MODELS: &[KnownModel] = &[
         max_chars: 30_000,
         description: "Deprecated low-latency model, English only",
         supports_audio_tags: false,
+        ignored_params: &[],
         deprecated_by: Some("eleven_flash_v2"),
     },
 ];
@@ -83,9 +99,20 @@ pub fn known_model(id: &str) -> Option<&'static KnownModel> {
 /// plausible identifier (`[a-z0-9_]`, <= 64 chars) and are forwarded to the
 /// API, which returns an authoritative error if the model does not exist.
 pub fn validate_model_id(id: &str) -> Result<(), String> {
-    if known_model(id).is_some() {
-        return Ok(());
-    }
+    let known: Vec<&str> = KNOWN_MODELS.iter().map(|m| m.id).collect();
+    check_model_id(id, &known)
+}
+
+/// Sound effect models. The API default is v2 until ElevenLabs removes it on
+/// 2027-03-01.
+pub const SFX_MODELS: &[&str] = &["eleven_text_to_sound_v3", "eleven_text_to_sound_v2"];
+
+/// Like [`validate_model_id`], for sound effect models.
+pub fn validate_sfx_model_id(id: &str) -> Result<(), String> {
+    check_model_id(id, SFX_MODELS)
+}
+
+fn check_model_id(id: &str, known: &[&str]) -> Result<(), String> {
     let ok = !id.is_empty()
         && id.len() <= 64
         && id
@@ -95,13 +122,8 @@ pub fn validate_model_id(id: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "Invalid model '{}'. Known models: {}",
-            id,
-            KNOWN_MODELS
-                .iter()
-                .map(|m| m.id)
-                .collect::<Vec<_>>()
-                .join(", ")
+            "Invalid model '{id}'. Known models: {}",
+            known.join(", ")
         ))
     }
 }
@@ -202,17 +224,17 @@ impl Default for OutputFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VoiceSettings {
     /// Stability (0.0-1.0): higher = more consistent, lower = more expressive.
-    pub stability: f32,
+    pub stability: f64,
     /// Similarity boost (0.0-1.0): higher = closer to the original voice.
-    pub similarity_boost: f32,
+    pub similarity_boost: f64,
     /// Style exaggeration (0.0-1.0): higher = more dramatic, adds latency.
-    pub style: f32,
+    pub style: f64,
     /// Speaker boost: increases similarity at a small latency cost.
     pub use_speaker_boost: bool,
     /// Speaking speed (0.7-1.2, 1.0 = normal). Omitted from the request when
     /// unset so the voice's own default applies.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub speed: Option<f32>,
+    pub speed: Option<f64>,
 }
 
 impl Default for VoiceSettings {
@@ -228,19 +250,19 @@ impl Default for VoiceSettings {
 }
 
 /// Allowed range for `speed`.
-pub const SPEED_RANGE: (f32, f32) = (0.7, 1.2);
+pub const SPEED_RANGE: (f64, f64) = (0.7, 1.2);
 
 /// Optional per-request overrides applied on top of a preset/defaults.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct VoiceSettingsOverrides {
-    pub stability: Option<f32>,
-    pub similarity_boost: Option<f32>,
-    pub style: Option<f32>,
+    pub stability: Option<f64>,
+    pub similarity_boost: Option<f64>,
+    pub style: Option<f64>,
     pub use_speaker_boost: Option<bool>,
-    pub speed: Option<f32>,
+    pub speed: Option<f64>,
 }
 
-fn check_unit(name: &str, v: f32) -> Result<(), String> {
+fn check_unit(name: &str, v: f64) -> Result<(), String> {
     if v.is_finite() && (0.0..=1.0).contains(&v) {
         Ok(())
     } else {
@@ -281,8 +303,8 @@ impl VoiceSettings {
     /// `eleven_v3` only accepts the discrete stability values 0.0 (Creative),
     /// 0.5 (Natural) and 1.0 (Robust). Snap to the nearest one and return the
     /// original value when an adjustment was made.
-    pub fn snap_stability_for_v3(&mut self) -> Option<f32> {
-        let snapped = [0.0_f32, 0.5, 1.0]
+    pub fn snap_stability_for_v3(&mut self) -> Option<f64> {
+        let snapped = [0.0_f64, 0.5, 1.0]
             .into_iter()
             .min_by(|a, b| {
                 (a - self.stability)
@@ -290,7 +312,7 @@ impl VoiceSettings {
                     .total_cmp(&(b - self.stability).abs())
             })
             .unwrap_or(0.5);
-        if (snapped - self.stability).abs() > f32::EPSILON {
+        if (snapped - self.stability).abs() > f64::EPSILON {
             let original = self.stability;
             self.stability = snapped;
             Some(original)
@@ -300,7 +322,7 @@ impl VoiceSettings {
     }
 }
 
-const fn preset(stability: f32, similarity_boost: f32, style: f32, boost: bool) -> VoiceSettings {
+const fn preset(stability: f64, similarity_boost: f64, style: f64, boost: bool) -> VoiceSettings {
     VoiceSettings {
         stability,
         similarity_boost,
@@ -385,27 +407,41 @@ pub fn preset_names() -> String {
 // Voices
 // ============================================================================
 
-/// Built-in name -> voice ID aliases, used only when a name cannot be found
-/// in the account's own voice list (e.g. the list request failed).
+/// Infinity voices, as `(retired Default voice, Infinity voice, voice ID)`.
 ///
-/// Note: ElevenLabs retired the "legacy" voices (Rachel, Emily, ...) and
-/// silently remaps their IDs; all premade "Default" voices expire on
-/// 2026-12-31. Prefer passing an explicit voice ID or a name from
-/// `list_voices`.
-pub const VOICE_ALIASES: &[(&str, &str)] = &[
-    ("rachel", "21m00Tcm4TlvDq8ikWAM"),
-    ("george", "JBFqnCBsd6RMkjVDRZzb"),
-    ("sarah", "EXAVITQu4vr4xnSDxMaL"),
-    ("charlie", "IKne3meq5aSn9XLyUdCD"),
-    ("emily", "LcfcDJNUP1GQjkzn1xUU"),
+/// ElevenLabs' Default voices expire on 2026-12-31; these are the replacements
+/// it suggests (help page "What are Default voices?"). Used only when a name
+/// cannot be found in the account's own voice list.
+pub const INFINITY_VOICES: &[(&str, &str, &str)] = &[
+    ("roger", "Darian", "gOupLcAkjEnguROwi4oS"),
+    ("sarah", "Talia", "OZ0L6eISlOejga3XjDFt"),
+    ("laura", "Elara", "WQP7cQUF5aAS6Axh5yaa"),
+    ("charlie", "Baxter", "jSuBIjxMKhqIfb0wCK1F"),
+    ("george", "Eldrin", "6WwXjDDEMyNmFG95zycZ"),
+    ("callum", "Callum", "fs2OqxduwXgp9foh2xjK"),
+    ("river", "Elowen", "dvbL7qkNGZY1IqPGZAjM"),
+    ("harry", "Kaelen", "10NkTYmU7tSz3Kkl3Lex"),
+    ("liam", "Lawrence", "ktkP7Nsj67dw2zcplQYt"),
+    ("alice", "Alicia", "BFd5oBc2DDna33pSi4Gf"),
+    ("matilda", "Maisie", "QtY3JBOUKEB5xzrRfOKc"),
+    ("will", "Warren", "7QN34D2r3hCNwbOYIeK0"),
+    ("jessica", "Jade", "g7LVvkPWALzPxOQbF6OE"),
+    ("eric", "Eddie", "l7kNoIfnJKPg7779LI2t"),
+    ("chris", "Caleb", "AaOhDHYJ1XLZk74lXhdE"),
+    ("brian", "Sawyer", "8dEUmyPMdDdK91vboYih"),
+    ("daniel", "Finley", "fnYMz3F5gMEDGMWcH1ex"),
+    ("lily", "Florence", "22N9cF8z0o7y23njdyaY"),
+    ("bill", "Wyatt", "FrS6cKLB1wg4WYgPa9GW"),
 ];
 
-/// Look up a built-in alias (case-insensitive).
-pub fn alias_voice_id(name: &str) -> Option<&'static str> {
-    VOICE_ALIASES
+/// Look up an Infinity voice by its own or its predecessor's name
+/// (case-insensitive). Returns `(name, voice ID)`.
+pub fn infinity_voice(name: &str) -> Option<(&'static str, &'static str)> {
+    let name = name.trim();
+    INFINITY_VOICES
         .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
-        .map(|(_, id)| *id)
+        .find(|(old, new, _)| new.eq_ignore_ascii_case(name) || old.eq_ignore_ascii_case(name))
+        .map(|&(_, new, id)| (new, id))
 }
 
 /// True when `s` looks like an ElevenLabs voice ID (ASCII alphanumeric,
@@ -427,19 +463,31 @@ pub fn validate_path_id(s: &str) -> Result<(), String> {
     }
 }
 
-/// Voice information returned by `GET /v1/voices`.
+/// Voice information returned by `GET /v2/voices`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Voice {
     pub voice_id: String,
+    /// The API only guarantees `voice_id`, so one unnamed voice must not make
+    /// the whole list unreadable.
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     #[serde(default)]
     pub category: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub labels: HashMap<String, String>,
     #[serde(default)]
     pub preview_url: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+}
+
+/// Treat an explicit JSON `null` like a missing field.
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 impl Voice {
@@ -473,10 +521,14 @@ pub fn find_voice_by_name<'a>(voices: &'a [Voice], name: &str) -> Option<&'a Voi
     voices.iter().find(|v| v.name_matches(name))
 }
 
-/// Voices list response from the API.
+/// One page of `GET /v2/voices`.
 #[derive(Debug, Deserialize)]
 pub struct VoicesResponse {
     pub voices: Vec<Voice>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub next_page_token: Option<String>,
 }
 
 // ============================================================================
@@ -526,7 +578,8 @@ impl SubscriptionInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub model_id: String,
-    pub name: String,
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -568,7 +621,7 @@ pub struct AudioResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_seconds: Option<f32>,
+    pub duration_seconds: Option<f64>,
     /// ElevenLabs request ID (useful for request stitching and support).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -650,7 +703,7 @@ mod tests {
                 ..Default::default()
             },
             VoiceSettingsOverrides {
-                similarity_boost: Some(f32::NAN),
+                similarity_boost: Some(f64::NAN),
                 ..Default::default()
             },
             VoiceSettingsOverrides {
@@ -714,7 +767,11 @@ mod tests {
         assert!(validate_path_id("../../user").is_err());
         assert!(validate_path_id("abc?x=1").is_err());
         assert!(validate_path_id("").is_err());
-        assert_eq!(alias_voice_id(" Rachel "), Some("21m00Tcm4TlvDq8ikWAM"));
+        let eldrin = Some(("Eldrin", "6WwXjDDEMyNmFG95zycZ"));
+        assert_eq!(infinity_voice(" George "), eldrin);
+        assert_eq!(infinity_voice("eldrin"), eldrin);
+        assert_eq!(infinity_voice("rachel"), None);
+        assert!(INFINITY_VOICES.iter().all(|v| looks_like_voice_id(v.2)));
     }
 
     #[test]
@@ -736,6 +793,19 @@ mod tests {
         assert!(!v.search_matches("french"));
         let list = vec![v];
         assert!(find_voice_by_name(&list, "GEORGE").is_some());
+    }
+
+    #[test]
+    fn sparse_voice_and_model_entries_parse() {
+        let r: VoicesResponse = serde_json::from_str(
+            r#"{"voices":[{"voice_id":"a"},{"voice_id":"b","name":null,"labels":null}],
+                "has_more":false,"next_page_token":null}"#,
+        )
+        .unwrap();
+        assert_eq!(r.voices.len(), 2);
+        assert_eq!(r.voices[1].name, "");
+        let m: ModelInfo = serde_json::from_str(r#"{"model_id":"x"}"#).unwrap();
+        assert!(m.name.is_none());
     }
 
     #[test]

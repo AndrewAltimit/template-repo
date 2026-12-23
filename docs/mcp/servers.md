@@ -73,7 +73,7 @@ The container image has no Go or Rust toolchain, so gofmt/golint/cargo tools rep
 
 ## Content Creation MCP Server
 
-Sandboxed LaTeX compilation, TikZ rendering, PDF previews and Manim animations.
+LaTeX compilation without shell escape, TikZ rendering, PDF previews and Manim animations.
 
 ```bash
 docker compose --profile services run --rm -T mcp-content-creation mcp-content-creation --mode stdio   # as .mcp.json
@@ -140,10 +140,10 @@ Key environment: `OPENROUTER_API_KEY` (required), `CRUSH_MODEL` (default `partic
 
 ## Meme Generator MCP Server
 
-Draws auto-fitted captions onto templates, returns an inline preview image, and optionally uploads the result (0x0.st, tmpfiles.org or file.io).
+Draws auto-fitted captions onto templates, returns an inline preview image, and uploads the result only when asked (0x0.st or tmpfiles.org).
 
 ```bash
-docker compose --profile services run --rm -T mcp-meme-generator mcp-meme-generator --mode stdio   # as .mcp.json.full
+docker compose --profile services run --rm -T mcp-meme-generator mcp-meme-generator --mode stdio --output /output   # as .mcp.json.full
 docker compose --profile services up -d mcp-meme-generator                                         # HTTP on 8016
 ```
 
@@ -169,7 +169,7 @@ docker compose --profile services up -d mcp-elevenlabs-speech                   
 
 | Tool | Description |
 |------|-------------|
-| `synthesize_speech` | TTS with any current model (`eleven_v3` supports inline audio tags such as `[laughs]`), voice names or IDs, presets and voice settings |
+| `synthesize_speech` | TTS with any current model (`eleven_v4` and `eleven_v3` support inline audio tags such as `[laughs]`), voice names or IDs, presets and voice settings |
 | `generate_sound_effect` | Sound effect from a prompt (0.5-30 s, optional loop) |
 | `list_voices` | Voices on your account, with search/category filters |
 | `get_user_subscription` | Tier and character usage |
@@ -181,7 +181,7 @@ docker compose --profile services up -d mcp-elevenlabs-speech                   
 # .env
 ELEVENLABS_API_KEY=your_api_key_here
 ELEVENLABS_DEFAULT_MODEL=eleven_v3        # crate default; compose defaults to eleven_multilingual_v2
-ELEVENLABS_DEFAULT_VOICE=george           # ElevenLabs is retiring premade voices; prefer a voice you own
+ELEVENLABS_DEFAULT_VOICE=6WwXjDDEMyNmFG95zycZ   # Eldrin (Infinity voice; needs a paid plan)
 ```
 
 Audio is written to `outputs/elevenlabs_speech` (container `/output`). There is no automatic upload. Details: [`tools/mcp/mcp_elevenlabs_speech/README.md`](../../tools/mcp/mcp_elevenlabs_speech/README.md).
@@ -212,7 +212,7 @@ Heavy tools accept `background: true` and return a `job_id` to poll. Key environ
 
 ## Blender MCP Server
 
-Headless Blender (4.2+, image ships 4.5.1 LTS). Each call runs a Python script in `blender --background`; renders and bakes run as background jobs with progress and real cancellation.
+Headless Blender (4.2+, image ships 4.5.9 LTS, or 4.5.1 on arm64). Each call runs a Python script in `blender --background`; renders and bakes run as background jobs with progress and real cancellation.
 
 ```bash
 docker compose --profile services run --rm -T mcp-blender mcp-blender --mode stdio   # as .mcp.json
@@ -243,19 +243,19 @@ docker compose --profile services up -d mcp-virtual-character   # animation/move
 | Tool | Description |
 |------|-------------|
 | `set_backend` | Connect `mock` or `vrchat_remote` (replaces the current backend) |
-| `disconnect_backend` | Disconnect, stop playback, release ports |
+| `disconnect_backend` | Reset the avatar, stop playback and audio, release ports |
 | `list_backends` | Available backends and which is active |
 | `get_backend_status` | Connection, health and statistics |
 | `get_avatar_state` | World/avatar id, current emotion/gesture, avatar parameters received from VRChat |
 | `send_animation` | Emotion, gesture, movement and avatar parameters in one call |
 | `send_vrcemote` | Direct VRCEmote value 0-8 (vrchat_remote only) |
 | `execute_behavior` | `greet`, `dance`, `sit`, `stand`, `jump`, `crouch` |
-| `reset` | Clear emotes and movement |
+| `reset` | Clear emotes and movement, stop audio |
 | `play_audio` | Play speech (file, URL or base64); expression tags set the emotion |
 | `create_sequence` / `add_sequence_event` | Build a timed sequence |
-| `play_sequence` / `pause_sequence` / `resume_sequence` / `stop_sequence` | Playback control |
+| `play_sequence` / `pause_sequence` / `resume_sequence` / `stop_sequence` | Playback control (`stop_sequence` also stops audio) |
 | `get_sequence_status` | Position, executed/failed events, last error |
-| `panic_reset` | Stop and discard sequences and reset the avatar |
+| `panic_reset` | Stop and discard sequences, stop audio and reset the avatar |
 
 Key environment: `VIRTUAL_CHARACTER_HOST` (127.0.0.1), `VIRTUAL_CHARACTER_OSC_IN` (9000), `VIRTUAL_CHARACTER_OSC_OUT` (9001; the compose service publishes `9001/udp` for VRChat's replies), `VIRTUAL_CHARACTER_EMOTE_TIMEOUT` (default 10 s, 0 = never), `VIRTUAL_CHARACTER_AUDIO_PLAYBACK` (`auto`/`local`/`none`). Details: [`tools/mcp/mcp_virtual_character/README.md`](../../tools/mcp/mcp_virtual_character/README.md).
 
@@ -284,7 +284,7 @@ curl http://localhost:8026/health
 | Linux | X11 via `x11rb` (XTEST input, RandR monitors, EWMH/ICCCM window management); no X11 command-line tools needed |
 | Windows | Win32 (`SendInput`, DWM frame bounds, `PrintWindow` screenshots) |
 
-Screenshots go to `DESKTOP_CONTROL_OUTPUT_DIR` (compose: `/output` = `outputs/desktop-control`). The HTTP transport has no authentication; prefer STDIO. Details: [`tools/mcp/mcp_desktop_control/README.md`](../../tools/mcp/mcp_desktop_control/README.md).
+Screenshots go to `DESKTOP_CONTROL_OUTPUT_DIR` (compose: `/output` = `outputs/desktop-control`). The HTTP transport has no authentication unless `MCP_AUTH_TOKEN` is set; prefer STDIO. Details: [`tools/mcp/mcp_desktop_control/README.md`](../../tools/mcp/mcp_desktop_control/README.md).
 
 ## GitHub Board MCP Server
 
@@ -319,7 +319,7 @@ mcp-github-board --mode stdio --read-only --timeout-secs 120
 Configuration:
 - Token: `GITHUB_PROJECTS_TOKEN` (preferred; classic PAT with `project` and `repo` scopes), `GITHUB_TOKEN` or `GH_TOKEN`.
 - Board: `ai-agents-board.yml` (found in the working directory or a parent), `BOARD_CONFIG_PATH`, `--board-config`, or `BOARD_PROJECT_NUMBER` / `BOARD_REPOSITORY` / `BOARD_OWNER`. `GITHUB_PROJECT_NUMBER` is not read by anything.
-- Flags: `--read-only` (`GITHUB_BOARD_READ_ONLY`) registers only non-mutating tools; `--timeout-secs` (`GITHUB_BOARD_TIMEOUT_SECS`, default 300); `--board-manager` (`BOARD_MANAGER_PATH`).
+- Flags: `--read-only` (`GITHUB_BOARD_READ_ONLY`) registers only non-mutating tools; `--timeout-secs` (`GITHUB_BOARD_TIMEOUT_SECS`, default 360); `--board-manager` (`BOARD_MANAGER_PATH`).
 
 Details: [`tools/mcp/mcp_github_board/README.md`](../../tools/mcp/mcp_github_board/README.md).
 
@@ -481,7 +481,7 @@ mcp-ai-toolkit --mode client --port 8020 --backend-url http://192.168.0.222:8020
 | Models | `list_exported_models`, `export_model`, `download_model` (whole file up to 100 MB, or chunked with `offset`/`chunk_size` and a final `sha256`), `delete_model` |
 | Utilities | `get_system_stats`, `list_model_presets` |
 
-Environment: `AI_TOOLKIT_PATH` (`/ai-toolkit`), `AI_TOOLKIT_CONFIGS_PATH` (default `$AI_TOOLKIT_PATH/config`; compose sets `/ai-toolkit/configs` to match its volume), `AI_TOOLKIT_DATASETS_PATH`, `AI_TOOLKIT_OUTPUTS_PATH`, `AI_TOOLKIT_PYTHON`, `HF_TOKEN`. The HTTP transport has no authentication; keep it on a trusted network. Details: [`tools/mcp/mcp_ai_toolkit/README.md`](../../tools/mcp/mcp_ai_toolkit/README.md).
+Environment: `AI_TOOLKIT_PATH` (`/ai-toolkit`), `AI_TOOLKIT_CONFIGS_PATH` (default `$AI_TOOLKIT_PATH/config`; compose sets `/ai-toolkit/configs` to match its volume), `AI_TOOLKIT_DATASETS_PATH`, `AI_TOOLKIT_OUTPUTS_PATH`, `AI_TOOLKIT_PYTHON`, `HF_TOKEN`. The HTTP transport has no authentication unless `MCP_AUTH_TOKEN` is set; keep it on a trusted network. Details: [`tools/mcp/mcp_ai_toolkit/README.md`](../../tools/mcp/mcp_ai_toolkit/README.md).
 
 ## ComfyUI MCP Server (Port 8013)
 
