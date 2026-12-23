@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mcp_client::{ClientError, RestToolClient};
 use mcp_core::tool::{Tool, ToolRegistry, ToolResult};
-use mcp_core::transport::{HttpState, HttpTransport, RestState, RestTransport};
+use mcp_core::transport::{HttpOptions, HttpState, HttpTransport, RestState, RestTransport};
 use mcp_core::{MCPError, Result};
 use serde_json::{Value, json};
 
@@ -125,6 +125,106 @@ async fn client_against_rest_server_mode() {
 #[tokio::test]
 async fn client_against_standalone_simple_api() {
     exercise(http_backend().await).await;
+}
+
+#[tokio::test]
+async fn failed_execution_is_reported_and_never_retried() {
+    use axum::http::StatusCode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let retries = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&retries);
+    let app = axum::Router::new()
+        .route(
+            "/tools/{name}/call",
+            axum::routing::post(|| async { (StatusCode::BAD_GATEWAY, "upstream died") }),
+        )
+        .route(
+            "/mcp/execute",
+            axum::routing::post(move || async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                axum::Json(json!({"success": true}))
+            }),
+        );
+    let client = RestToolClient::new(spawn(app).await);
+    let err = client.execute_tool("echo", json!({})).await.unwrap_err();
+    assert!(err.to_string().contains("upstream died"), "{err}");
+    assert_eq!(retries.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn large_arguments_reach_both_backend_flavours() {
+    let http = HttpTransport::router(Arc::new(HttpState::new("h".into(), "1".into(), registry())));
+    let rest = RestTransport::router(Arc::new(RestState {
+        name: "r".into(),
+        version: "1".into(),
+        tools: registry(),
+    }));
+    for app in [http, rest] {
+        let client = RestToolClient::new(spawn(app).await);
+        client.list_tools().await.unwrap();
+        let msg = "a".repeat(10_000_000);
+        let result = client.execute_tool("echo", json!({"msg": msg})).await;
+        assert!(result.unwrap().success);
+    }
+}
+
+#[tokio::test]
+async fn bearer_token_reaches_a_protected_backend() {
+    let state = Arc::new(HttpState::new("http".into(), "1".into(), registry()));
+    let options = HttpOptions::default().auth_token("s3cret");
+    let base = spawn(HttpTransport::router_with(state, options)).await;
+
+    let anonymous = RestToolClient::new(base.as_str());
+    let err = anonymous.list_tools().await.unwrap_err();
+    assert!(err.to_string().contains("401"), "{err}");
+
+    let client = RestToolClient::new(base).with_bearer_token("s3cret");
+    assert!(!format!("{client:?}").contains("s3cret"));
+    assert_eq!(client.list_tools().await.unwrap().len(), 2);
+    let result = client.execute_tool("echo", json!({"msg": "hi"})).await;
+    assert!(result.unwrap().success);
+}
+
+#[tokio::test]
+async fn tool_timeout_applies_to_the_rest_apis() {
+    struct Slow;
+    #[async_trait]
+    impl Tool for Slow {
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn description(&self) -> &str {
+            ""
+        }
+        fn schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        async fn execute(&self, _args: Value) -> Result<ToolResult> {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok(ToolResult::text("done"))
+        }
+    }
+    let mut tools = ToolRegistry::new();
+    tools.register(Slow);
+    tools.set_call_timeout(Some(std::time::Duration::from_millis(20)));
+    let http = HttpTransport::router(Arc::new(HttpState::new(
+        "h".into(),
+        "1".into(),
+        tools.clone(),
+    )));
+    let rest = RestTransport::router(Arc::new(RestState {
+        name: "r".into(),
+        version: "1".into(),
+        tools,
+    }));
+    for app in [http, rest] {
+        let client = RestToolClient::new(spawn(app).await);
+        let result = client.execute_tool("slow", json!({})).await.unwrap();
+        assert!(!result.success);
+        let text = result.result.unwrap()["content"][0]["text"].to_string();
+        assert!(text.contains("timed out"), "{text}");
+    }
 }
 
 #[tokio::test]

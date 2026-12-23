@@ -144,6 +144,8 @@ mod tests {
             );
             assert!(r.valid, "template {} invalid: {:?}", t.name, r.errors);
             assert!(!r.fixed);
+            // Warnings here would mean unknown node types or properties.
+            assert!(r.warnings.is_empty(), "{}: {:?}", t.name, r.warnings);
             assert!(
                 t.nodes
                     .iter()

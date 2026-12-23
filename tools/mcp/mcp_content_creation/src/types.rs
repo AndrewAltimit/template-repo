@@ -107,7 +107,7 @@ string_enum! {
     ResponseMode {
         /// Paths only.
         Minimal => ["minimal"],
-        /// Paths plus metadata (timings, page counts, previews, warnings).
+        /// Paths plus metadata (format, timings, LaTeX passes).
         Standard => ["standard"],
     }
 }
@@ -158,6 +158,7 @@ impl ManimQuality {
 
 /// Arguments for `compile_latex`.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CompileLatexArgs {
     pub content: Option<String>,
     pub input_path: Option<String>,
@@ -174,6 +175,7 @@ pub struct CompileLatexArgs {
 
 /// Arguments for `render_tikz`.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RenderTikzArgs {
     pub tikz_code: String,
     pub output_format: Option<TikzFormat>,
@@ -185,6 +187,7 @@ pub struct RenderTikzArgs {
 
 /// Arguments for `preview_pdf`.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PreviewPdfArgs {
     pub pdf_path: String,
     pub pages: Option<String>,
@@ -194,6 +197,7 @@ pub struct PreviewPdfArgs {
 
 /// Arguments for `create_manim_animation`.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ManimArgs {
     pub script: String,
     pub output_format: Option<ManimFormat>,

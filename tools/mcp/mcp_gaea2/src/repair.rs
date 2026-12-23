@@ -5,7 +5,7 @@
 //! state) is preserved byte-for-byte in meaning. It fixes:
 //!
 //! * node dictionary keys that disagree with the node's `Id`
-//! * misspelled node types in `$type` when there is an unambiguous match
+//! * node types in `$type` with the wrong case or separators
 //! * connection `Record`s pointing at missing nodes, at the node itself, or
 //!   with a `To` that does not match the owning node
 //! * `Required` flags left on input ports whose record was removed
@@ -14,13 +14,17 @@
 //!
 //! Problems that cannot be fixed safely (cycles, unknown node types, missing
 //! source ports, dangling non-parent references) are reported, not guessed at.
+//! In particular an unknown type may belong to a newer Gaea2 release, so a
+//! similar-looking name is only suggested.
 
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
-use crate::schema::{is_valid_node_type, suggest_node_type};
+use crate::schema::{
+    is_other_release_node, is_valid_node_type, respelled_node_type, suggest_node_type,
+};
 use crate::types::{Connection, Node};
 use crate::validation::find_cycle_nodes;
 
@@ -121,19 +125,24 @@ pub fn repair_project(project: &mut Value) -> Result<RepairReport, String> {
             .and_then(Value::as_str)
             .map(str::to_string);
         match type_str.as_deref().and_then(node_type_from_dollar_type) {
-            Some(t) if is_valid_node_type(t) => {},
-            Some(t) => match suggest_node_type(t) {
+            Some(t) if is_valid_node_type(t) || is_other_release_node(t) => {},
+            Some(t) => match respelled_node_type(t) {
                 Some(s) => {
                     node.insert(
                         "$type".to_string(),
                         json!(format!("{TYPE_PREFIX}{s}{TYPE_SUFFIX}")),
                     );
                     report.fixed(
-                        format!("Node '{key}' has unknown type '{t}'"),
+                        format!("Node '{key}' has misspelled type '{t}'"),
                         format!("Changed type of node '{key}' from '{t}' to '{s}'"),
                     );
                 },
-                None => report.unresolved(format!("Node '{key}' has unknown type '{t}'")),
+                None => report.unresolved(format!(
+                    "Node '{key}' has unknown type '{t}'{}",
+                    suggest_node_type(t)
+                        .map(|s| format!(" (did you mean '{s}'?)"))
+                        .unwrap_or_default()
+                )),
             },
             None => report.unresolved(format!(
                 "Node '{key}' has a missing or malformed $type ({type_str:?})"
@@ -473,6 +482,22 @@ mod tests {
             r.unresolved
         );
         assert!(r.unresolved.iter().any(|u| u.contains("Qwertyuiop")));
+    }
+
+    /// Types of other Gaea2 releases must survive; near misses are only reported.
+    #[test]
+    fn does_not_guess_node_types() {
+        let mut p = project();
+        let dollar = |t: &str| json!(format!("{TYPE_PREFIX}{t}{TYPE_SUFFIX}"));
+        let nodes = nodes_mut(&mut p).unwrap();
+        nodes["100"]["$type"] = dollar("Pond");
+        nodes["101"]["$type"] = dollar("Erosion3");
+        let before = p.clone();
+        let r = repair_project(&mut p).unwrap();
+        assert_eq!(p, before);
+        assert!(r.repairs_applied.is_empty(), "{:?}", r.repairs_applied);
+        assert_eq!(r.unresolved.len(), 1, "{:?}", r.unresolved);
+        assert!(r.unresolved[0].contains("did you mean 'Erosion2'"));
     }
 
     #[test]

@@ -9,7 +9,8 @@
 //!   round-trips never stall the async runtime,
 //! * serializes mouse/keyboard operations so concurrent calls cannot
 //!   interleave keystrokes, and
-//! * enforces a timeout so a wedged display server cannot hang a request.
+//! * enforces a timeout so a wedged display server cannot hang a request, and
+//! * tells typing and drags to stop when the request is cancelled or times out.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -26,7 +27,7 @@ use tracing::{info, warn};
 
 use crate::actions;
 use crate::args::{self, *};
-use crate::backend::{DesktopBackend, DesktopError, DesktopResult, SharedBackend};
+use crate::backend::{CancelFlag, DesktopBackend, DesktopError, DesktopResult, SharedBackend};
 use crate::imaging;
 use crate::keys::{Key, parse_key};
 use crate::output::{self, OutputConfig};
@@ -39,6 +40,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const INIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Base time allowed for any single operation (plus any requested delays).
 const OP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Time allowed per typed character on top of the requested delay. Characters
+/// missing from an X11 layout need two 25 ms keyboard remaps each.
+const CHAR_ALLOWANCE_MS: u64 = 75;
 /// Largest PNG returned inline (`return_image`); bigger images are only saved.
 const MAX_INLINE_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 
@@ -48,7 +52,8 @@ pub type BackendFactory = Arc<dyn Fn() -> DesktopResult<SharedBackend> + Send + 
 /// Why a tool call failed.
 #[derive(Debug)]
 enum Failure {
-    /// Bad arguments: reported as a JSON-RPC `InvalidParameters` error.
+    /// Bad arguments: returned as `MCPError::InvalidParameters`, which mcp-core
+    /// sends as an `isError` result.
     Invalid(String),
     /// Execution failure: reported as an `isError` tool result so the model
     /// can read the message and recover.
@@ -94,6 +99,15 @@ enum OpKind {
     Input,
 }
 
+/// Cancels the operation when the request's future is dropped.
+struct CancelOnDrop(CancelFlag);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 impl Ctx {
     /// Get (or lazily create) the backend.
     async fn backend(&self) -> Outcome<SharedBackend> {
@@ -134,7 +148,18 @@ impl Ctx {
         T: Send + 'static,
         F: FnOnce(&dyn DesktopBackend) -> DesktopResult<T> + Send + 'static,
     {
+        self.run_cancellable(kind, extra, |b, _| f(b)).await
+    }
+
+    /// Like [`Self::run`], for operations that poll the [`CancelFlag`].
+    async fn run_cancellable<T, F>(&self, kind: OpKind, extra: Duration, f: F) -> Outcome<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&dyn DesktopBackend, &CancelFlag) -> DesktopResult<T> + Send + 'static,
+    {
         let budget = OP_TIMEOUT + extra;
+        let cancel = CancelOnDrop(CancelFlag::default());
+        let flag = cancel.0.clone();
         let work = async {
             let backend = self.backend().await?;
             // The guard moves into the blocking task, so the lock is held
@@ -145,7 +170,7 @@ impl Ctx {
             };
             let joined = tokio::task::spawn_blocking(move || {
                 let _guard = guard;
-                f(backend.as_ref())
+                f(backend.as_ref(), &flag)
             })
             .await;
             match joined {
@@ -199,6 +224,7 @@ impl Tool for DesktopTool {
     }
 
     async fn execute(&self, args: Value) -> Result<ToolResult> {
+        reject_unknown_args(&(self.schema)(), &args).map_err(MCPError::InvalidParameters)?;
         match (self.handler)(self.ctx.clone(), args).await {
             Ok(Reply { json, image_b64 }) => {
                 let mut content = vec![Content::json(&json)?];
@@ -217,6 +243,21 @@ impl Tool for DesktopTool {
                 Ok(ToolResult::error(text))
             },
         }
+    }
+}
+
+/// Reject arguments the tool does not have, so a misspelled one is not
+/// silently replaced by its default (e.g. capturing the wrong screen).
+fn reject_unknown_args(schema: &Value, args: &Value) -> std::result::Result<(), String> {
+    let (Some(props), Some(args)) = (schema["properties"].as_object(), args.as_object()) else {
+        return Ok(());
+    };
+    match args.keys().find(|k| !props.contains_key(*k)) {
+        None => Ok(()),
+        Some(k) => Err(format!(
+            "unknown argument '{k}' (expected: {})",
+            props.keys().cloned().collect::<Vec<_>>().join(", ")
+        )),
     }
 }
 
@@ -387,9 +428,11 @@ absolute position, size and state. Use the returned id with the other window too
 const DESC_ACTIVE_WINDOW: &str = "Get the currently focused window (null if none).";
 const DESC_FOCUS: &str = "Bring a window to the foreground and give it keyboard focus \
 (restores it first if minimized).";
-const DESC_MOVE_WINDOW: &str = "Move a window so its top-left corner is at (x, y) in absolute \
-desktop coordinates.";
-const DESC_RESIZE_WINDOW: &str = "Resize a window to width x height pixels.";
+const DESC_MOVE_WINDOW: &str = "Move a window so its top-left corner (including the title bar) \
+is at (x, y) in absolute desktop coordinates. The response's 'window' is its actual state \
+afterwards.";
+const DESC_RESIZE_WINDOW: &str = "Resize a window to width x height pixels, including its frame. \
+The response's 'window' is its actual state afterwards (applications may enforce size limits).";
 const DESC_MINIMIZE: &str = "Minimize (iconify) a window.";
 const DESC_MAXIMIZE: &str = "Maximize a window.";
 const DESC_RESTORE: &str = "Restore a minimized or maximized window to its normal state.";
@@ -410,9 +453,9 @@ clipped to the desktop; the response reports the area actually captured.";
 const DESC_MOUSE_POS: &str = "Get the current mouse cursor position in absolute desktop \
 coordinates.";
 const DESC_MOVE_MOUSE: &str = "Move the mouse cursor to (x, y), or by (x, y) when \
-relative=true.";
+relative=true. The cursor stops at the screen edges; 'position' is where it ended up.";
 const DESC_CLICK: &str = "Click a mouse button, optionally moving to (x, y) first (give both \
-or neither). Use clicks=2 for a double-click.";
+or neither; the point must be on a screen). Use clicks=2 for a double-click.";
 const DESC_DRAG: &str = "Press a mouse button at the start point, move smoothly to the end \
 point over duration_ms, and release. The button is always released, even on error.";
 const DESC_SCROLL: &str = "Scroll the mouse wheel by amount notches (positive = down/right, \
@@ -798,15 +841,15 @@ async fn focus_window(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
 }
 
 async fn minimize_window(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
-    window_op(ctx, args, |b, id| b.minimize_window(id)).await
+    window_op(ctx, args, actions::minimize).await
 }
 
 async fn maximize_window(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
-    window_op(ctx, args, |b, id| b.maximize_window(id)).await
+    window_op(ctx, args, actions::maximize).await
 }
 
 async fn restore_window(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
-    window_op(ctx, args, |b, id| b.restore_window(id)).await
+    window_op(ctx, args, actions::restore).await
 }
 
 async fn close_window(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
@@ -816,26 +859,36 @@ async fn close_window(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
 async fn move_window(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
     let a: MoveWindowArgs = parse(args)?;
     let (id, x, y) = (a.window_id.clone(), a.x, a.y);
-    ctx.run(OpKind::Input, Duration::ZERO, move |b| {
-        b.move_window(&id, x, y)
+    let window = ctx
+        .run(OpKind::Input, Duration::ZERO, move |b| {
+            actions::move_window(b, &id, x, y)
+        })
+        .await?;
+    Ok(json!({
+        "success": true,
+        "window_id": a.window_id,
+        "x": a.x,
+        "y": a.y,
+        "window": window
     })
-    .await?;
-    Ok(json!({"success": true, "window_id": a.window_id, "x": a.x, "y": a.y}).into())
+    .into())
 }
 
 async fn resize_window(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
     let a: ResizeWindowArgs = parse(args)?;
     check(a.validate())?;
     let (id, w, h) = (a.window_id.clone(), a.width, a.height);
-    ctx.run(OpKind::Input, Duration::ZERO, move |b| {
-        b.resize_window(&id, w, h)
-    })
-    .await?;
+    let window = ctx
+        .run(OpKind::Input, Duration::ZERO, move |b| {
+            actions::resize_window(b, &id, w, h)
+        })
+        .await?;
     Ok(json!({
         "success": true,
         "window_id": a.window_id,
         "width": a.width,
-        "height": a.height
+        "height": a.height,
+        "window": window
     })
     .into())
 }
@@ -1016,8 +1069,9 @@ async fn drag_mouse(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
     let start = (a.start_x, a.start_y);
     let end = (a.end_x, a.end_y);
     let (button, duration) = (a.button, a.duration_ms);
-    ctx.run(OpKind::Input, Duration::from_millis(duration), move |b| {
-        actions::drag(b, start, end, button, duration)
+    let extra = Duration::from_millis(duration);
+    ctx.run_cancellable(OpKind::Input, extra, move |b, cancel| {
+        actions::drag(b, start, end, button, duration, cancel)
     })
     .await?;
     Ok(json!({
@@ -1046,11 +1100,12 @@ async fn type_text(ctx: Arc<Ctx>, args: Value) -> Outcome<Reply> {
     check(a.validate())?;
     let chars = a.text.chars().count();
     let interval = a.interval_ms;
-    // Budget: requested delays plus a generous per-character allowance.
-    let extra = Duration::from_millis((interval + 5).saturating_mul(chars as u64));
+    let extra = Duration::from_millis((interval + CHAR_ALLOWANCE_MS).saturating_mul(chars as u64));
     let text = a.text;
     let report = ctx
-        .run(OpKind::Input, extra, move |b| b.type_text(&text, interval))
+        .run_cancellable(OpKind::Input, extra, move |b, cancel| {
+            b.type_text(&text, interval, cancel)
+        })
         .await?;
     let mut json = json!({
         "success": report.skipped.is_empty(),
@@ -1516,6 +1571,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_typing_stops_and_frees_the_input_lock() {
+        let h = harness();
+        let typing = h.call(
+            "type_text",
+            json!({"text": "x".repeat(1000), "interval_ms": 10}),
+        );
+        // Dropping the future is what mcp-core does on notifications/cancelled.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), typing)
+                .await
+                .is_err()
+        );
+        let next = h.ok("scroll_mouse", json!({"amount": 1}));
+        tokio::time::timeout(Duration::from_secs(5), next)
+            .await
+            .expect("typing kept running after it was cancelled");
+        assert!(!h.mock.events().iter().any(|e| matches!(e, Event::Type(..))));
+    }
+
+    #[tokio::test]
+    async fn unknown_arguments_are_rejected() {
+        let h = harness();
+        let msg = h.invalid("screenshot_screen", json!({"screen": 1})).await;
+        assert!(
+            msg.contains("'screen'") && msg.contains("screen_id"),
+            "{msg}"
+        );
+        h.invalid("desktop_status", json!({"verbose": true})).await;
+    }
+
+    #[tokio::test]
     async fn input_operations_are_serialized() {
         // Two concurrent chords must not interleave their key events.
         let h = harness();
@@ -1598,7 +1684,12 @@ mod tests {
             fn key(&self, _: Key, _: bool) -> DesktopResult<()> {
                 Ok(())
             }
-            fn type_text(&self, _: &str, _: u64) -> DesktopResult<crate::types::TypeReport> {
+            fn type_text(
+                &self,
+                _: &str,
+                _: u64,
+                _: &CancelFlag,
+            ) -> DesktopResult<crate::types::TypeReport> {
                 Ok(Default::default())
             }
         }

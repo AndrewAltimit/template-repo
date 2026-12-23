@@ -256,7 +256,7 @@ Full reference: [`tools/mcp/mcp_elevenlabs_speech/README.md`](../../tools/mcp/mc
 
 | Tool | Description |
 |------|-------------|
-| `synthesize_speech` | Text-to-speech (audio tags such as `[laughs]` with `eleven_v3`) |
+| `synthesize_speech` | Text-to-speech (audio tags such as `[laughs]` with `eleven_v4` and `eleven_v3`) |
 | `generate_sound_effect` | Sound effect from a prompt (0.5-30 s) |
 | `list_voices` | Voices on the account |
 | `get_user_subscription` | Tier and character usage |
@@ -442,6 +442,8 @@ New servers are Rust crates built on `mcp-core`. The [mcp_core_rust README](../.
 - `GET /mcp/tools` - List available tools
 - `POST /mcp/execute` - Execute a tool (direct API)
 - `GET /.well-known/mcp` - MCP discovery
+
+HTTP access is controlled by `MCP_ALLOWED_ORIGINS`, `MCP_AUTH_TOKEN`, `MCP_BACKEND_AUTH_TOKEN` and `MCP_MAX_BODY_BYTES`; see the [mcp-core README](../../tools/mcp/mcp_core_rust/README.md). By default servers listen on all interfaces without authentication, so set `MCP_AUTH_TOKEN` on a shared network.
 
 `--mode server` (REST only) serves `GET /health`, `GET /tools`, `POST /tools/{name}/call` and `POST /execute` instead.
 

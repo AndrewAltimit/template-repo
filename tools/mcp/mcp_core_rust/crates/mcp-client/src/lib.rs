@@ -30,10 +30,11 @@
 //! standalone HTTP mode (`GET /mcp/tools`, `POST /mcp/execute`).
 
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use thiserror::Error;
 use tracing::{debug, error, info};
@@ -103,19 +104,36 @@ pub struct ToolExecutionResult {
 }
 
 /// REST client for communicating with MCP tool backends
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RestToolClient {
     base_url: String,
     client: Client,
+    bearer_token: Option<String>,
+    /// The backend turned out to serve the simple API (`/mcp/*`), not the
+    /// REST one, so it is asked first. Shared by clones.
+    simple_api: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for RestToolClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestToolClient")
+            .field("base_url", &self.base_url)
+            .field("authenticated", &self.bearer_token.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl RestToolClient {
     /// Create a new REST tool client with a [`DEFAULT_CONNECT_TIMEOUT`].
+    ///
+    /// On a system without CA certificates (slim container images) the client
+    /// still works for `http://` backends; `https://` ones fail verification.
     pub fn new(base_url: impl Into<String>) -> Self {
-        let client = Client::builder()
-            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+        let builder = || Client::builder().connect_timeout(DEFAULT_CONNECT_TIMEOUT);
+        let client = builder()
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .or_else(|_| builder().tls_certs_only([]).build())
+            .unwrap_or_default();
         Self::with_client(base_url, client)
     }
 
@@ -127,6 +145,23 @@ impl RestToolClient {
         Self {
             base_url: base,
             client,
+            bearer_token: None,
+            simple_api: Arc::default(),
+        }
+    }
+
+    /// Send `Authorization: Bearer <token>` with every request (for backends
+    /// started with `MCP_AUTH_TOKEN`). A blank token sends nothing.
+    pub fn with_bearer_token(mut self, token: impl AsRef<str>) -> Self {
+        let token = token.as_ref().trim();
+        self.bearer_token = (!token.is_empty()).then(|| token.to_string());
+        self
+    }
+
+    async fn send(&self, request: RequestBuilder) -> reqwest::Result<Response> {
+        match &self.bearer_token {
+            Some(token) => request.bearer_auth(token).send().await,
+            None => request.send().await,
         }
     }
 
@@ -140,7 +175,7 @@ impl RestToolClient {
         let url = format!("{}/health", self.base_url);
         debug!("Health check: {}", url);
 
-        let response = self.client.get(&url).send().await?;
+        let response = self.send(self.client.get(&url)).await?;
 
         Ok(response.status().is_success())
     }
@@ -156,11 +191,18 @@ impl RestToolClient {
 
         debug!("Listing tools from: {}", rest_url);
 
-        let response = match self.client.get(&rest_url).send().await {
-            Ok(r) if r.status().is_success() => r,
+        let response = match self.send(self.client.get(&rest_url)).await {
+            Ok(r) if r.status().is_success() => {
+                self.simple_api.store(false, Ordering::Relaxed);
+                r
+            },
             _ => {
                 debug!("REST endpoint failed, trying MCP endpoint: {}", mcp_url);
-                self.client.get(&mcp_url).send().await?
+                let response = self.send(self.client.get(&mcp_url)).await?;
+                if response.status().is_success() {
+                    self.simple_api.store(true, Ordering::Relaxed);
+                }
+                response
             },
         };
 
@@ -178,54 +220,65 @@ impl RestToolClient {
         Ok(serde_json::from_value(tools)?)
     }
 
-    /// POST `body` to `url`; `Some` when the response body is a
-    /// [`ToolExecutionResult`] (whatever the status), `None` when it is not
-    /// (e.g. the endpoint does not exist on this backend flavour).
+    /// POST `body` to `url`. `None` when the endpoint does not exist on this
+    /// backend flavour (`404`/`405` without an execution result).
     async fn try_execute(
         &self,
+        name: &str,
         url: &str,
         body: &Value,
-    ) -> Result<Option<(StatusCode, ToolExecutionResult)>> {
-        let response = self.client.post(url).json(body).send().await?;
+    ) -> Result<Option<ToolExecutionResult>> {
+        let response = self.send(self.client.post(url).json(body)).await?;
         let status = response.status();
         let text = response.text().await?;
-        Ok(serde_json::from_str::<ToolExecutionResult>(&text)
-            .ok()
-            .map(|r| (status, r)))
+        if let Ok(result) = serde_json::from_str::<ToolExecutionResult>(&text) {
+            return Self::finish(name, status, result).map(Some);
+        }
+        if matches!(
+            status,
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+        ) {
+            return Ok(None);
+        }
+        error!("Failed to execute tool {}: {} - {}", name, status, text);
+        Err(ClientError::BackendError(format!("HTTP {status}: {text}")))
     }
 
     /// Execute a tool on the backend.
     ///
-    /// Tries `POST /tools/{name}/call` (REST server mode) and falls back to
-    /// `POST /mcp/execute` (standalone simple API) when the first endpoint is
-    /// unreachable or does not answer with an execution result. A backend
-    /// tool failure (`success: false`, even with HTTP 500) is returned as
-    /// `Ok` so its error text reaches the model; an unknown tool is
-    /// [`ClientError::ToolNotFound`].
+    /// Uses `POST /tools/{name}/call` (REST server mode) or `POST /mcp/execute`
+    /// (standalone simple API): first the one matching the last
+    /// [`list_tools`](Self::list_tools), then the other if the backend does not
+    /// have it. Any other failure is returned as is and never retried, since
+    /// the tool may already have run. Call `list_tools` once before sending
+    /// large arguments: a server may drop the connection instead of answering
+    /// `404` to a large request, which cannot be told from a real failure.
+    ///
+    /// A backend tool failure (`success: false`, even with HTTP 500) is
+    /// returned as `Ok` so its error text reaches the model; an unknown tool
+    /// is [`ClientError::ToolNotFound`].
     pub async fn execute_tool(&self, name: &str, arguments: Value) -> Result<ToolExecutionResult> {
         let rest_url = format!("{}/tools/{}/call", self.base_url, name);
         let mcp_url = format!("{}/mcp/execute", self.base_url);
 
         debug!("Executing tool {} on backend", name);
 
-        let rest_body = json!({ "arguments": &arguments });
-        match self.try_execute(&rest_url, &rest_body).await {
-            Ok(Some((status, result))) => return Self::finish(name, status, result),
-            Ok(None) => debug!("REST endpoint did not return a result, trying MCP endpoint"),
-            Err(e) => debug!("REST endpoint failed ({}), trying MCP endpoint", e),
+        // Each endpoint ignores the field meant for the other.
+        let body = json!({ "tool": name, "arguments": arguments });
+        let mut urls = [&rest_url, &mcp_url];
+        if self.simple_api.load(Ordering::Relaxed) {
+            urls.reverse();
         }
-
-        let mcp_body = json!({ "tool": name, "arguments": arguments });
-        let response = self.client.post(&mcp_url).json(&mcp_body).send().await?;
-        let status = response.status();
-        let text = response.text().await?;
-        match serde_json::from_str::<ToolExecutionResult>(&text) {
-            Ok(result) => Self::finish(name, status, result),
-            Err(_) => {
-                error!("Failed to execute tool {}: {} - {}", name, status, text);
-                Err(ClientError::BackendError(format!("HTTP {status}: {text}")))
-            },
+        for url in urls {
+            if let Some(result) = self.try_execute(name, url, &body).await? {
+                return Ok(result);
+            }
+            debug!("Backend has no {}", url);
         }
+        Err(ClientError::BackendError(format!(
+            "{} has no tool execution endpoint",
+            self.base_url
+        )))
     }
 
     fn finish(

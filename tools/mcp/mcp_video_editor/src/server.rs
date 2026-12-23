@@ -29,7 +29,7 @@ use crate::edl::{self, EdlInputs};
 use crate::ffmpeg::{self, Container};
 use crate::jobs::{JobContext, JobManager, JobStatus};
 use crate::types::*;
-use crate::video::{self, RenderSpec};
+use crate::video::{self, RenderSpec, StagedOutput};
 
 /// Maximum number of clips a single extract_clips call will produce by default.
 const DEFAULT_MAX_CLIPS: usize = 50;
@@ -65,6 +65,11 @@ impl VideoEditorServer {
                 transcriber,
             }),
         }
+    }
+
+    /// The job registry (for cancelling everything at shutdown).
+    pub fn jobs(&self) -> Arc<JobManager> {
+        Arc::clone(&self.state.jobs)
     }
 
     /// All tools as boxed trait objects.
@@ -196,17 +201,47 @@ fn error_result(message: impl Into<String>, extra: Option<Value>) -> ToolResult 
     }
 }
 
-/// Validate that `path` names an existing regular file.
+/// Validate that `path` names an existing regular file. The path is used as
+/// given: file names may start or end with spaces.
 fn input_file(path: &str) -> anyhow::Result<PathBuf> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
+    if path.trim().is_empty() {
         bail!("Empty video path");
     }
-    let p = PathBuf::from(trimmed);
+    let p = PathBuf::from(path);
     if !p.is_file() {
-        bail!("Video file not found: {trimmed}");
+        bail!("Video file not found: {path}");
     }
     Ok(p)
+}
+
+/// Resolve the output file of a tool and the container implied by its
+/// extension. A name without an extension gets that of `default`; an extension
+/// the server cannot write is an error rather than a silent substitution.
+fn output_file(
+    cfg: &ServerConfig,
+    requested: Option<&str>,
+    default_name: &str,
+    default: Container,
+) -> anyhow::Result<(PathBuf, Container)> {
+    let requested = requested.map(str::trim).filter(|s| !s.is_empty());
+    let with_ext = requested.map(|raw| match Path::new(raw).extension() {
+        Some(_) => raw.to_string(),
+        None => format!("{raw}.{}", default.extension()),
+    });
+    let container = match with_ext.as_deref().map(Path::new) {
+        None => default,
+        Some(p) => Container::from_path(p).with_context(|| {
+            format!(
+                "Unsupported output extension in '{}' (supported: mp4, mov, mkv, webm)",
+                p.display()
+            )
+        })?,
+    };
+    let path = cfg.resolve_output_path(with_ext.as_deref(), &cfg.renders_dir(), default_name)?;
+    if path.is_dir() {
+        bail!("Output path {} is a directory", path.display());
+    }
+    Ok((path, container))
 }
 
 fn input_files(paths: &[String]) -> anyhow::Result<Vec<PathBuf>> {
@@ -266,7 +301,11 @@ where
             "message": "Job started; poll video_editor/get_job_status for progress and the result.",
         }));
     }
+    // If this call is dropped (request cancelled, client gone), stop the job:
+    // nobody would ever read its result.
+    let guard = state.jobs.abort_on_drop(&job_id).await;
     let _ = done.await;
+    drop(guard);
     let Some(job) = state.jobs.get_job(&job_id).await else {
         return Ok(error_result(
             "Job record disappeared",
@@ -537,6 +576,18 @@ async fn build_edit(
         },
         &rules,
     );
+    for speaker in mapping.into_iter().flat_map(HashMap::keys) {
+        if plan.strategy != "speaker" {
+            warnings.push(format!(
+                "speaker_mapping[{speaker}] had no effect: shots do not come from speaker turns"
+            ));
+        } else if !(0..inputs.len()).any(|i| audio::speaker_id(i) == *speaker) {
+            warnings.push(format!(
+                "speaker_mapping[{speaker}] had no effect: speakers are SPEAKER_00 to {}",
+                audio::speaker_id(inputs.len() - 1)
+            ));
+        }
+    }
     if plan.decisions.is_empty() {
         bail!(
             "Edit is empty (the whole timeline was classified as silence?). Try remove_silence=false."
@@ -651,14 +702,14 @@ fn editing_rules_schema() -> Value {
         "type": "object",
         "properties": {
             "switch_on_speaker": {"type": "boolean", "default": true},
-            "speaker_switch_delay": {"type": "number", "default": 0.5,
+            "speaker_switch_delay": {"type": "number", "default": 0.5, "minimum": 0,
                 "description": "Minimum seconds a speaker must talk before the edit switches"},
             "picture_in_picture": {"type": "string", "enum": ["auto", "always", "never"], "default": "auto",
                 "description": "'always' overlays another input in the corner; 'auto' currently means never"},
             "zoom_on_emphasis": {"type": "boolean", "default": true},
             "remove_silence": {"type": "boolean", "default": true},
-            "silence_threshold": {"type": "number", "default": 2.0,
-                "description": "Minimum silence length (seconds) to cut"},
+            "silence_threshold": {"type": "number", "default": 2.0, "minimum": 0,
+                "description": "Minimum silence length (seconds) to cut; values below 0.1 count as 0.1"},
             "pip_size": {"type": "number", "default": 0.25, "minimum": 0.05, "maximum": 0.9},
             "transition_type": {"type": "string", "default": "cross_dissolve",
                 "description": "Transition on source changes: cut, cross_dissolve, fade, dissolve, fadeblack, fadewhite, wipeleft, wiperight, wipeup, wipedown, slideleft, slideright, circleopen, circleclose"},
@@ -712,7 +763,10 @@ fn handle_create_edit(state: Arc<State>, args: Value) -> BoxFut {
                     serde_json::to_string_pretty(&outcome.plan.decisions)?,
                 )
                 .with_context(|| format!("Failed to write {}", edl_path.display()))?;
-                let estimated: f64 = outcome.plan.decisions.iter().map(|d| d.duration).sum();
+                let estimated = video::estimate_duration(
+                    &outcome.plan.decisions,
+                    outcome.rules.transition_duration,
+                );
                 let mut response = json!({
                     "edit_decision_list": outcome.plan.decisions,
                     "estimated_duration": (estimated * 1000.0).round() / 1000.0,
@@ -740,8 +794,8 @@ const RENDER_DESC: &str =
     "Render a video from an edit decision list (or generate one automatically).
 
 Each decision is encoded to the target resolution/fps (letterboxed, aspect preserved), with
-zoom_in and picture-in-picture applied, then joined: losslessly when there are no transitions,
-or with xfade/acrossfade cross-fades otherwise. Uses NVENC when hardware_acceleration is on and
+zoom_in and picture-in-picture applied, then joined: video is copied when there are no
+transitions, or re-encoded with xfade/acrossfade cross-fades otherwise. Uses NVENC when hardware_acceleration is on and
 a working GPU encoder is detected, else libx264 (libvpx-vp9 for webm). Outputs must be under
 the configured output directory. add_captions transcribes the result and burns in captions.
 Set background=true for long renders and poll video_editor/get_job_status.";
@@ -758,15 +812,16 @@ fn render_schema() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "timestamp": {"type": "number", "description": "In-point in the source (s)"},
-                        "duration": {"type": "number"},
+                        "timestamp": {"type": "number", "minimum": 0, "description": "In-point in the source (s)"},
+                        "duration": {"type": "number", "exclusiveMinimum": 0},
                         "source": {"type": "string"},
-                        "action": {"type": "string"},
-                        "transition_type": {"type": "string"},
-                        "transition_duration": {"type": "number"},
+                        "action": {"type": "string", "description": "Informational only; transition_type decides"},
+                        "transition_type": {"type": "string",
+                            "description": "Transition from the previous decision (ignored on the first)"},
+                        "transition_duration": {"type": "number", "minimum": 0, "maximum": 5},
                         "effects": {"type": "array", "items": {"type": "string", "enum": ["zoom_in"]}},
                         "pip_source": {"type": "string"},
-                        "pip_size": {"type": "number"}
+                        "pip_size": {"type": "number", "minimum": 0.05, "maximum": 0.9}
                     },
                     "required": ["timestamp", "duration", "source"]
                 }
@@ -781,7 +836,7 @@ fn render_schema() -> Value {
                     "codec": {"type": "string", "enum": ffmpeg::ALLOWED_VIDEO_CODECS,
                         "description": "Force a video encoder (default: auto)"},
                     "output_path": {"type": "string",
-                        "description": "Output file; relative paths resolve under the output directory"}
+                        "description": "Output file; relative paths resolve under the output directory. The extension overrides format; without one, format decides"}
                 }
             },
             "render_options": {
@@ -843,24 +898,25 @@ fn prepare_render(state: &State, args: RenderArgs) -> anyhow::Result<(RenderPrep
         settings.fps = 15;
     }
     let size = ffmpeg::parse_resolution(&settings.resolution)?;
+    settings.bitrate = settings.bitrate.trim().to_string();
     ffmpeg::validate_bitrate(&settings.bitrate)?;
     if !(1..=240).contains(&settings.fps) {
         bail!("fps must be between 1 and 240");
     }
     let requested_container = Container::parse(&settings.format)?;
-    let container = settings
-        .output_path
-        .as_deref()
-        .and_then(|p| Container::from_path(Path::new(p)))
-        .unwrap_or(requested_container);
+    let (output, container) = output_file(
+        cfg,
+        settings.output_path.as_deref(),
+        &format!(
+            "rendered_{}.{}",
+            unique_suffix(),
+            requested_container.extension()
+        ),
+        requested_container,
+    )?;
     if let Some(codec) = &settings.codec {
         ffmpeg::validate_codec(codec, container)?;
     }
-    let output = cfg.resolve_output_path(
-        settings.output_path.as_deref(),
-        &cfg.renders_dir(),
-        &format!("rendered_{}.{}", unique_suffix(), container.extension()),
-    )?;
     let mut all_inputs = paths.clone();
     if let Some(edl) = &args.edit_decision_list {
         video::validate_edl(edl)?;
@@ -893,6 +949,31 @@ fn prepare_render(state: &State, args: RenderArgs) -> anyhow::Result<(RenderPrep
     ))
 }
 
+/// Render, retrying in software when an automatically chosen NVENC encoder
+/// fails. A working GPU can still refuse a render: H.264 NVENC has minimum and
+/// maximum frame sizes, and consumer cards limit concurrent sessions. `spec`
+/// is updated to the encoder that was used.
+pub(crate) async fn render_or_fall_back(
+    edl: &[EditDecision],
+    spec: &mut RenderSpec,
+    auto_codec: bool,
+    output: &Path,
+    cfg: &ServerConfig,
+    ctx: &JobContext,
+) -> anyhow::Result<video::RenderResult> {
+    let error = match video::render_edl(edl, spec, output, &cfg.temp_dir, Some(ctx)).await {
+        Err(e) if auto_codec && spec.codec == "h264_nvenc" => e,
+        other => return other,
+    };
+    tracing::warn!("NVENC render failed, retrying with libx264: {error:#}");
+    spec.codec = "libx264".into();
+    let mut result = video::render_edl(edl, spec, output, &cfg.temp_dir, Some(ctx)).await?;
+    result
+        .warnings
+        .push("NVENC encoding failed; rendered with libx264 instead".into());
+    Ok(result)
+}
+
 async fn render_job(st: Arc<State>, prep: RenderPrep, ctx: JobContext) -> anyhow::Result<Value> {
     let cfg = &st.config;
     let mut warnings = Vec::new();
@@ -921,7 +1002,7 @@ async fn render_job(st: Arc<State>, prep: RenderPrep, ctx: JobContext) -> anyhow
     let allow_hw = prep.options.hardware_acceleration && cfg.enable_gpu;
     let codec =
         ffmpeg::select_codec(prep.settings.codec.as_deref(), prep.container, allow_hw).await?;
-    let spec = RenderSpec {
+    let mut spec = RenderSpec {
         width: prep.size.0,
         height: prep.size.1,
         fps: prep.settings.fps,
@@ -931,7 +1012,9 @@ async fn render_job(st: Arc<State>, prep: RenderPrep, ctx: JobContext) -> anyhow
         fast: prep.options.preview_mode,
         default_transition: prep.rules.transition_duration,
         zoom_factor: cfg.zoom_factor,
+        default_pip_size: cfg.pip_size,
     };
+    let auto_codec = prep.settings.codec.is_none();
 
     let mut result = if prep.options.add_captions {
         let work = tempfile::Builder::new()
@@ -940,29 +1023,32 @@ async fn render_job(st: Arc<State>, prep: RenderPrep, ctx: JobContext) -> anyhow
         let raw = work
             .path()
             .join(format!("uncaptioned.{}", prep.container.extension()));
-        let mut r = video::render_edl(&edl, &spec, &raw, &cfg.temp_dir, Some(&ctx)).await?;
+        let mut r = render_or_fall_back(&edl, &mut spec, auto_codec, &raw, cfg, &ctx).await?;
         ctx.progress(92, "captioning").await;
         let srt = prep.output.with_extension("srt");
-        let count = caption_file(
-            &st,
-            &raw,
-            &prep.output,
-            &srt,
-            &CaptionStyle::default(),
-            None,
-            true,
-        )
-        .await?;
+        let burn = CaptionMode::BurnIn {
+            style: &CaptionStyle::default(),
+            encoder: spec.encoder_args(),
+        };
+        let count = caption_file(&st, &raw, &prep.output, &srt, burn, None).await?;
+        if count == 0 {
+            let staged = StagedOutput::new(&prep.output)?;
+            std::fs::copy(&raw, staged.path())?;
+            staged.commit()?;
+            r.warnings
+                .push("No speech detected: the video was rendered without captions".into());
+        } else {
+            r.warnings.push(format!(
+                "{count} captions burned in; SRT saved to {}",
+                srt.display()
+            ));
+        }
         let info = ffmpeg::probe(&prep.output).await?;
         r.output_path = prep.output.to_string_lossy().to_string();
         r.file_size = info.file_size;
-        r.warnings.push(format!(
-            "{count} captions burned in; SRT saved to {}",
-            srt.display()
-        ));
         r
     } else {
-        video::render_edl(&edl, &spec, &prep.output, &cfg.temp_dir, Some(&ctx)).await?
+        render_or_fall_back(&edl, &mut spec, auto_codec, &prep.output, cfg, &ctx).await?
     };
     result.warnings.extend(warnings);
     let mut value = serde_json::to_value(&result)?;
@@ -981,7 +1067,8 @@ time_ranges are [start, end] pairs in seconds. keywords are matched case-insensi
 the Whisper transcript (requires the whisper CLI); each matching segment becomes a clip. Clips
 are padded, extended to min_clip_length and truncated to max_clip_length; overlapping keyword
 matches are merged. Clips are re-encoded for frame-accurate cuts unless stream_copy=true.
-Speaker-based extraction is not available (no diarization backend).";
+Ranges outside the video are skipped with a warning. Speaker-based extraction is not available
+(no diarization backend).";
 
 fn extract_schema() -> Value {
     json!({
@@ -998,9 +1085,9 @@ fn extract_schema() -> Value {
                     "time_ranges": {"type": "array",
                         "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
                         "description": "List of [start, end] pairs in seconds"},
-                    "min_clip_length": {"type": "number", "default": 3.0},
-                    "max_clip_length": {"type": "number", "default": 60.0},
-                    "padding": {"type": "number", "default": 0.5}
+                    "min_clip_length": {"type": "number", "default": 3.0, "minimum": 0},
+                    "max_clip_length": {"type": "number", "default": 60.0, "exclusiveMinimum": 0},
+                    "padding": {"type": "number", "default": 0.5, "minimum": 0}
                 }
             },
             "output_dir": {"type": "string",
@@ -1140,11 +1227,14 @@ fn handle_extract_clips(state: Arc<State>, args: Value) -> BoxFut {
             let criteria = args.extraction_criteria.clone().unwrap_or_default();
             validate_criteria(&criteria)?;
             let out_dir = cfg.resolve_output_dir(args.output_dir.as_deref(), &cfg.clips_dir())?;
-            if criteria.time_ranges.is_empty()
-                && criteria.keywords.is_empty()
-                && criteria.speakers.is_empty()
-            {
-                bail!("extraction_criteria needs at least one of time_ranges or keywords");
+            if criteria.time_ranges.is_empty() && criteria.keywords.is_empty() {
+                bail!(
+                    "extraction_criteria needs at least one of time_ranges or keywords \
+                     (speaker-based extraction is not available)"
+                );
+            }
+            if args.max_clips == Some(0) {
+                bail!("max_clips must be at least 1");
             }
             if criteria.time_ranges.is_empty() && !criteria.keywords.is_empty() {
                 state.transcriber.whisper_path()?;
@@ -1155,7 +1245,7 @@ fn handle_extract_clips(state: Arc<State>, args: Value) -> BoxFut {
             Ok(p) => p,
             Err(e) => return Ok(error_result(format!("{e:#}"), None)),
         };
-        let max_clips = args.max_clips.unwrap_or(DEFAULT_MAX_CLIPS).max(1);
+        let max_clips = args.max_clips.unwrap_or(DEFAULT_MAX_CLIPS);
         let video_input = args.video_input.clone();
         let stream_copy = args.stream_copy;
         let st = Arc::clone(&state);
@@ -1173,9 +1263,13 @@ fn handle_extract_clips(state: Arc<State>, args: Value) -> BoxFut {
                             .to_string(),
                     );
                 }
+                let keywords_only = criteria.time_ranges.is_empty();
                 let transcript = if criteria.keywords.is_empty() {
                     None
                 } else if !info.has_audio {
+                    if keywords_only {
+                        bail!("Video has no audio track to search for keywords");
+                    }
                     warnings.push("Video has no audio; keyword search skipped".into());
                     None
                 } else {
@@ -1183,6 +1277,7 @@ fn handle_extract_clips(state: Arc<State>, args: Value) -> BoxFut {
                     let wav = audio::extract_audio(&path, &st.config.temp_dir).await?;
                     match st.transcriber.transcribe(&path, &wav, None).await {
                         Ok(t) => Some(t),
+                        Err(e) if keywords_only => return Err(e.context("Keyword search failed")),
                         Err(e) => {
                             warnings.push(format!("Keyword search skipped: {e:#}"));
                             None
@@ -1190,7 +1285,19 @@ fn handle_extract_clips(state: Arc<State>, args: Value) -> BoxFut {
                     }
                 };
 
+                for (i, (s, _)) in criteria.time_ranges.iter().enumerate() {
+                    if info.duration > 0.0 && *s >= info.duration {
+                        warnings.push(format!(
+                            "time_ranges[{i}] skipped: it starts at {s:.2}s but the video is \
+                             {:.2}s long",
+                            info.duration
+                        ));
+                    }
+                }
                 let mut plans = plan_clips(&criteria, transcript.as_ref(), info.duration);
+                if plans.is_empty() && criteria.keywords.is_empty() {
+                    bail!("No clips to extract: {}", warnings.join("; "));
+                }
                 if plans.len() > max_clips {
                     warnings.push(format!(
                         "{} clips matched; only the first {max_clips} were extracted",
@@ -1216,20 +1323,33 @@ fn handle_extract_clips(state: Arc<State>, args: Value) -> BoxFut {
                         p.end
                     ));
                     match video::extract_clip(&path, p.start, p.end, &out, stream_copy).await {
-                        Ok(()) => clips.push(ExtractedClip {
-                            output_path: out.to_string_lossy().to_string(),
-                            start_time: p.start,
-                            end_time: p.end,
-                            duration: ((p.end - p.start) * 1000.0).round() / 1000.0,
-                            criteria: p.criteria.to_string(),
-                            keyword: p.keyword,
-                            speaker: None,
-                            text: p.text,
-                        }),
+                        Ok(duration) => {
+                            if duration + video::SHORT_OUTPUT_SECS < p.end - p.start {
+                                warnings.push(format!(
+                                    "Clip {} is {duration:.2}s instead of {:.2}s: the source has \
+                                     no more readable media (damaged or truncated?)",
+                                    i + 1,
+                                    p.end - p.start
+                                ));
+                            }
+                            clips.push(ExtractedClip {
+                                output_path: out.to_string_lossy().to_string(),
+                                start_time: p.start,
+                                end_time: p.end,
+                                duration: (duration * 1000.0).round() / 1000.0,
+                                criteria: p.criteria.to_string(),
+                                keyword: p.keyword,
+                                speaker: None,
+                                text: p.text,
+                            });
+                        },
                         Err(e) => failed.push(
                             json!({"start": p.start, "end": p.end, "error": format!("{e:#}")}),
                         ),
                     }
+                }
+                if clips.is_empty() && !failed.is_empty() {
+                    bail!("All {} clips failed: {}", failed.len(), json!(failed));
                 }
                 let mut response = json!({
                     "video_input": video_input,
@@ -1271,12 +1391,12 @@ fn captions_schema() -> Value {
                 "type": "object",
                 "properties": {
                     "font": {"type": "string", "default": "Arial"},
-                    "size": {"type": "integer", "default": 42, "description": "Font size in video pixels"},
+                    "size": {"type": "integer", "default": 42, "minimum": 8, "maximum": 300, "description": "Font size in video pixels"},
                     "color": {"type": "string", "default": "#FFFFFF", "description": "#RRGGBB or #RRGGBBAA"},
                     "background": {"type": "string", "default": "#000000",
                         "description": "#RRGGBB[AA] box colour, or 'none'"},
                     "position": {"type": "string", "enum": ["bottom", "middle", "top"], "default": "bottom"},
-                    "max_chars_per_line": {"type": "integer", "default": 40},
+                    "max_chars_per_line": {"type": "integer", "default": 40, "minimum": 8},
                     "display_speaker_names": {"type": "boolean", "default": true,
                         "description": "Only has an effect when speaker labels are known (not for single files)"}
                 }
@@ -1284,7 +1404,7 @@ fn captions_schema() -> Value {
             "languages": {"type": "array", "items": {"type": "string"}, "default": ["en"],
                 "description": "Languages to transcribe (Whisper language codes)"},
             "output_path": {"type": "string",
-                "description": "Output video path (relative paths resolve under the output directory)"},
+                "description": "Output video path (relative paths resolve under the output directory); default renders/captioned_<name>.mp4, replaced on every call"},
             "burn_in": {"type": "boolean", "default": true,
                 "description": "false = add a soft subtitle track instead of re-encoding"},
             "background": {"type": "boolean", "default": false}
@@ -1293,17 +1413,28 @@ fn captions_schema() -> Value {
     })
 }
 
+/// How captions are added to a video.
+enum CaptionMode<'a> {
+    /// Draw them into the picture, re-encoding with these encoder arguments.
+    BurnIn {
+        style: &'a CaptionStyle,
+        encoder: Vec<String>,
+    },
+    /// Add a selectable subtitle track without re-encoding.
+    SoftTrack { style: &'a CaptionStyle },
+}
+
 /// Transcribe `video`, write `srt`, and produce `output` with captions.
-/// Returns the number of captions.
+/// Returns the number of captions; with 0 (no speech) nothing is written.
 async fn caption_file(
     st: &State,
     video: &Path,
     output: &Path,
     srt: &Path,
-    style: &CaptionStyle,
+    mode: CaptionMode<'_>,
     language: Option<&str>,
-    burn_in: bool,
 ) -> anyhow::Result<usize> {
+    let (CaptionMode::BurnIn { style, .. } | CaptionMode::SoftTrack { style }) = &mode;
     let info = ffmpeg::probe(video).await?;
     if !info.has_audio {
         bail!("{} has no audio track to transcribe", video.display());
@@ -1328,19 +1459,23 @@ async fn caption_file(
         style.display_speaker_names,
     );
     if cues.is_empty() {
-        bail!(
-            "No speech detected in {}; nothing to caption",
-            video.display()
-        );
+        return Ok(0);
     }
-    std::fs::write(srt, captions::render_srt(&cues))
+    let staged_srt = StagedOutput::new(srt)?;
+    let staged = StagedOutput::new(output)?;
+    std::fs::write(staged_srt.path(), captions::render_srt(&cues))
         .with_context(|| format!("Failed to write {}", srt.display()))?;
-    if burn_in {
-        let fs = captions::force_style(style, info.height)?;
-        video::burn_subtitles(video, srt, &fs, output).await?;
-    } else {
-        video::mux_subtitles(video, srt, output, language).await?;
+    match &mode {
+        CaptionMode::BurnIn { style, encoder } => {
+            let fs = captions::force_style(style, info.height)?;
+            video::burn_subtitles(video, &staged_srt.path(), &fs, encoder, &staged.path()).await?;
+        },
+        CaptionMode::SoftTrack { .. } => {
+            video::mux_subtitles(video, &staged_srt.path(), &staged.path(), language).await?;
+        },
     }
+    staged.commit()?;
+    staged_srt.commit()?;
     Ok(cues.len())
 }
 
@@ -1363,30 +1498,29 @@ fn handle_add_captions(state: Arc<State>, args: Value) -> BoxFut {
             captions::force_style(&style, 1080)?;
             state.transcriber.whisper_path()?;
             let stem = file_stem(&path);
-            let base = cfg.resolve_output_path(
+            let (base, container) = output_file(
+                cfg,
                 args.output_path.as_deref(),
-                &cfg.renders_dir(),
                 &format!("captioned_{stem}.mp4"),
+                Container::Mp4,
             )?;
-            let container = Container::from_path(&base).unwrap_or(Container::Mp4);
-            let base = base.with_extension(container.extension());
+            let ext = base
+                .extension()
+                .map(|e| e.to_string_lossy().to_string())
+                .unwrap_or_default();
             let mut outputs = Vec::new();
             for lang in &languages {
                 let out = if languages.len() > 1 {
-                    base.with_file_name(format!(
-                        "{}_{lang}.{}",
-                        file_stem(&base),
-                        container.extension()
-                    ))
+                    base.with_file_name(format!("{}_{lang}.{ext}", file_stem(&base)))
                 } else {
                     base.clone()
                 };
                 ensure_not_input(&out, std::slice::from_ref(&path))?;
                 outputs.push((lang.clone(), out));
             }
-            Ok((path, outputs))
+            Ok((path, outputs, container))
         })();
-        let (path, outputs) = match prep {
+        let (path, outputs, container) = match prep {
             Ok(p) => p,
             Err(e) => return Ok(error_result(format!("{e:#}"), None)),
         };
@@ -1404,8 +1538,21 @@ fn handle_add_captions(state: Arc<State>, args: Value) -> BoxFut {
                     ctx.progress(5 + i as u32 * 90 / total, &format!("captioning ({lang})"))
                         .await;
                     let srt = out.with_extension("srt");
-                    let count =
-                        caption_file(&st, &path, out, &srt, &style, Some(lang), burn_in).await?;
+                    let mode = if burn_in {
+                        CaptionMode::BurnIn {
+                            style: &style,
+                            encoder: video::quality_encoder_args(container),
+                        }
+                    } else {
+                        CaptionMode::SoftTrack { style: &style }
+                    };
+                    let count = caption_file(&st, &path, out, &srt, mode, Some(lang)).await?;
+                    if count == 0 {
+                        bail!(
+                            "No speech detected in {}; nothing to caption",
+                            path.display()
+                        );
+                    }
                     results.push(json!({
                         "language": lang,
                         "output_path": out.to_string_lossy(),
@@ -1715,6 +1862,24 @@ mod tests {
             .await
             .unwrap();
         assert!(text(&r).contains("time_ranges[0]"));
+        for (args, needle) in [
+            (
+                json!({"extraction_criteria": {"speakers": ["SPEAKER_00"]}}),
+                "not available",
+            ),
+            (
+                json!({"extraction_criteria": {"time_ranges": [[0, 1]]}, "max_clips": 0}),
+                "max_clips",
+            ),
+        ] {
+            let mut args = args;
+            args["video_input"] = json!(input);
+            let r = tool(&s, "video_editor/extract_clips")
+                .execute(args)
+                .await
+                .unwrap();
+            assert!(r.is_error && text(&r).contains(needle), "{}", text(&r));
+        }
     }
 
     #[tokio::test]
@@ -1782,6 +1947,42 @@ mod tests {
         assert!(r.is_error);
         assert!(text(&r).contains("nope"));
         assert!(text(&r).contains("job_id"));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_foreground_call_cancels_its_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = server(tmp.path());
+        let call = run_job(&s.state, "fg", false, |_| async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            Ok(json!(null))
+        });
+        let limit = std::time::Duration::from_millis(100);
+        assert!(tokio::time::timeout(limit, call).await.is_err());
+        for _ in 0..100 {
+            if s.state.jobs.list(Some(JobStatus::Cancelled)).await.len() == 1 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("still {:?}", s.state.jobs.list(None).await);
+    }
+
+    #[test]
+    fn output_extension_decides_the_container() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = ServerConfig::for_root(tmp.path());
+        let resolve = |raw| output_file(&cfg, Some(raw), "d.mp4", Container::Webm);
+        let (path, container) = resolve("a.mkv").unwrap();
+        assert!(path.ends_with("a.mkv") && container == Container::Mkv);
+        let (path, container) = resolve("episode").unwrap();
+        assert!(path.ends_with("episode.webm") && container == Container::Webm);
+        for bad in ["a.avi", "episode.1"] {
+            let err = resolve(bad).unwrap_err().to_string();
+            assert!(err.contains("Unsupported output extension"), "{err}");
+        }
+        std::fs::create_dir_all(cfg.output_dir.join("dir.mp4")).unwrap();
+        assert!(resolve("dir.mp4").is_err());
     }
 
     fn criteria() -> ExtractionCriteria {

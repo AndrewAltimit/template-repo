@@ -40,6 +40,7 @@ curl -X POST http://localhost:8013/mcp/execute -H 'Content-Type: application/jso
 
 CLI flags (from mcp-core): `--mode standalone|server|client|stdio`
 (default `standalone`), `--port` (default 8000; the container uses 8013),
+`--host` (address the HTTP modes bind to, default `0.0.0.0`),
 `--log-level` (default `info`), `--backend-url` (client mode).
 
 ## Configuration
@@ -54,6 +55,8 @@ CLI flags (from mcp-core): `--mode standalone|server|client|stdio`
 | `COMFYUI_REQUEST_TIMEOUT` | `60` | Per-HTTP-request timeout in seconds (connect timeout is 10s) |
 | `COMFYUI_MAX_IMAGE_BYTES` | `20971520` | Largest image returned inline (`get_image`, `include_images`) |
 | `COMFYUI_MAX_LORA_DOWNLOAD_BYTES` | `536870912` | Largest LoRA returned by `download_lora` |
+| `MCP_AUTH_TOKEN` | unset | Bearer token required on the HTTP endpoints when set (default: no authentication) |
+| `MCP_MAX_BODY_BYTES` | `268435456` | Largest HTTP request; see the `upload_lora` limit below |
 
 Invalid values are logged and replaced by the default.
 
@@ -94,6 +97,9 @@ keeps running), and `unknown` (not in the queue or history).
 A generation that runs past `timeout` is **not** cancelled. The result says so
 and includes the `job_id` to poll or cancel.
 
+ComfyUI queues a workflow as long as one of its outputs is valid. The job then
+runs without the invalid outputs, and `warnings` names the nodes at fault.
+
 ### Templates (`generate_image.workflow`)
 
 | Template | Needs | Notes |
@@ -119,8 +125,10 @@ their `CLIPTextEncode*` nodes, passing through `FluxGuidance`/ControlNet nodes.
 If a graph has no sampler links, a heuristic picks the nodes instead. The
 negative text is only replaced when `negative_prompt` is given. The result's
 `prompt_injection` field lists the nodes that were changed. Template
-parameters such as `width` are ignored for custom workflows, and a warning
-says so.
+parameters such as `width` are ignored for custom workflows.
+
+Arguments that have no effect (unknown names, or parameters the chosen template
+or workflow does not use) are listed in `warnings`.
 
 ### Examples
 
@@ -181,6 +189,9 @@ With `include_images: true`, up to 8 images follow as MCP image content blocks.
   filesystem of the machine running this server. Use `list_models type=lora`
   to see what ComfyUI itself can load. Only the top level of `loras/` is
   listed.
+- `upload_lora` takes the whole file in one request. Over HTTP, base64 inside the
+  256 MiB default body limit leaves room for about 190 MB; raise
+  `MCP_MAX_BODY_BYTES`, or copy larger files into `models/loras` directly.
 - Progress is tracked by polling, not ComfyUI's websocket, so there is no
   per-step progress percentage.
 - The template defaults assume the model files named above exist on the GPU

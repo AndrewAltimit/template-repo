@@ -200,6 +200,22 @@ pub fn export_destination(
     Ok(dest)
 }
 
+/// Copy a file so that `dest` only ever holds a complete one (blocking).
+///
+/// A failed or interrupted copy of a multi-GB model must neither look like an
+/// export nor destroy the previous one.
+pub fn copy_atomic(source: &Path, dest: &Path) -> std::io::Result<u64> {
+    let mut partial = dest.as_os_str().to_owned();
+    partial.push(format!(".{}.part", uuid::Uuid::new_v4()));
+    let partial = PathBuf::from(partial);
+    let result = std::fs::copy(source, &partial)
+        .and_then(|size| std::fs::rename(&partial, dest).map(|()| size));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    result
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(x), Ok(y)) => x == y,
@@ -214,6 +230,22 @@ mod tests {
     fn touch(p: &Path, bytes: &[u8]) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, bytes).unwrap();
+    }
+
+    #[test]
+    fn copy_atomic_replaces_or_leaves_no_trace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dest) = (tmp.path().join("a.pt"), tmp.path().join("b.pt"));
+        touch(&src, b"new");
+        touch(&dest, b"old");
+        assert_eq!(copy_atomic(&src, &dest).unwrap(), 3);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+
+        // The rename fails because the destination is a directory.
+        let blocked = tmp.path().join("dir");
+        touch(&blocked.join("x"), b"");
+        assert!(copy_atomic(&src, &blocked).is_err());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 3);
     }
 
     #[test]

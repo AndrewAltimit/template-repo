@@ -98,8 +98,8 @@ impl Tool for CompileLatexTool {
          project root; sibling files such as \\input chapters, images, and .bib files are found \
          automatically). Runs pdflatex (PDF) or latex (+dvips for PS), re-running as needed for \
          cross-references and tables of contents, and runs BibTeX when the document uses \
-         \\bibliography. Compilation is sandboxed: no shell escape, no reads/writes outside the \
-         working directory. Optionally renders PNG previews of selected pages. \
+         \\bibliography. Shell escape is disabled and \\input / \\openout are limited to the build \
+         directory and the source file's directory. Optionally renders PNG previews of selected pages. \
          Returns output_path (host-relative), container_path, page_count, warnings, and on \
          failure the LaTeX error lines."
     }
@@ -128,7 +128,7 @@ impl Tool for CompileLatexTool {
                     "default": "custom",
                     "description": "Wrap a fragment in this document class (with amsmath/amssymb/graphicx). Ignored when the content has \\documentclass. 'custom' uses content verbatim."
                 },
-                "response_mode": response_mode_schema("+format, timing, LaTeX passes, previews"),
+                "response_mode": response_mode_schema("+format, timing, LaTeX passes"),
                 "preview_pages": {
                     "type": "string",
                     "default": "none",
@@ -146,7 +146,8 @@ impl Tool for CompileLatexTool {
                     "default": false,
                     "description": "Shortcut for preview_pages='1' when preview_pages is not given"
                 }
-            }
+            },
+            "additionalProperties": false
         })
     }
 
@@ -210,7 +211,8 @@ impl Tool for RenderTikzTool {
                 },
                 "response_mode": response_mode_schema("+format, LaTeX passes, intermediate pdf_path")
             },
-            "required": ["tikz_code"]
+            "required": ["tikz_code"],
+            "additionalProperties": false
         })
     }
 
@@ -261,7 +263,8 @@ impl Tool for PreviewPdfTool {
                 },
                 "response_mode": response_mode_schema("+pdf_path, page_count, pages_exported")
             },
-            "required": ["pdf_path"]
+            "required": ["pdf_path"],
+            "additionalProperties": false
         })
     }
 
@@ -322,7 +325,8 @@ impl Tool for CreateManimAnimationTool {
                     "description": "Render only the last frame as PNG (fast check before a full render)"
                 }
             },
-            "required": ["script"]
+            "required": ["script"],
+            "additionalProperties": false
         })
     }
 
@@ -347,7 +351,7 @@ impl Tool for ContentCreationStatusTool {
 
     fn description(&self) -> &str {
         "Report server configuration and which external tools (pdflatex, latex, bibtex, dvips, \
-         pdfinfo, pdftoppm, pdf2svg, manim) are installed, with versions."
+         pdfinfo, pdftoppm, pdf2svg, manim, dvisvgm) are installed, with versions."
     }
 
     fn schema(&self) -> Value {
@@ -402,6 +406,7 @@ mod tests {
             pdftoppm: missing("pdftoppm"),
             pdf2svg: missing("pdf2svg"),
             manim: missing("manim"),
+            dvisvgm: missing("dvisvgm"),
         };
         (ContentCreationServer::new(cfg), dir)
     }
@@ -477,6 +482,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unknown_arguments_are_rejected() {
+        let (s, _d) = server();
+        for t in s
+            .tools()
+            .iter()
+            .filter(|t| t.name() != "content_creation_status")
+        {
+            assert_eq!(
+                t.schema()["additionalProperties"],
+                json!(false),
+                "{}",
+                t.name()
+            );
+        }
+        let err = tool(&s, "render_tikz")
+            .execute(json!({"tikz_code": "x", "libraries": ["calc"]}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unknown field"), "{err}");
+        // The legacy alias is still accepted.
+        let r = tool(&s, "compile_latex")
+            .execute(json!({"content": "x", "format": "dvi"}))
+            .await
+            .unwrap();
+        assert!(text(&r)["error"].as_str().unwrap().contains("not found"));
+    }
+
+    #[tokio::test]
     async fn engine_failures_are_flagged_as_errors() {
         let (s, _d) = server();
         let result = tool(&s, "compile_latex").execute(json!({})).await.unwrap();
@@ -507,7 +540,7 @@ mod tests {
         let body = text(&result);
         assert_eq!(body["server"], json!(SERVER_NAME));
         assert_eq!(body["version"], json!(SERVER_VERSION));
-        assert_eq!(body["missing_dependencies"].as_array().unwrap().len(), 8);
+        assert_eq!(body["missing_dependencies"].as_array().unwrap().len(), 9);
         assert_eq!(body["latex_timeout_seconds"], json!(120));
     }
 }

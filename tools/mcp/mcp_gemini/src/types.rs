@@ -43,7 +43,8 @@ pub struct GeminiConfig {
 impl Default for GeminiConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Legacy, not allowed in this lab: never on unless asked for.
+            enabled: false,
             auto_consult: true,
             cli_command: "gemini".to_string(),
             timeout_secs: 600,
@@ -241,5 +242,15 @@ impl ConsultResult {
             consultation_id,
             timestamp: Utc::now(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_integration_is_off_by_default() {
+        assert!(!GeminiConfig::default().enabled);
     }
 }

@@ -1,17 +1,18 @@
 //! Gaea.Swarm.exe automation (Gaea2 2.2.6.0 command line).
 //!
-//! Builds run as child processes with a hard timeout; on timeout the process is
-//! killed (`kill_on_drop`) rather than left running in the background. A
-//! semaphore limits concurrent builds because Gaea is GPU/RAM heavy and
-//! parallel builds on one machine mostly thrash.
+//! Builds run as child processes with a hard timeout; on timeout, or when the
+//! tool call is cancelled, the whole process tree is killed rather than left
+//! running in the background. A semaphore limits concurrent builds because
+//! Gaea is GPU/RAM heavy and parallel builds on one machine mostly thrash.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
@@ -39,7 +40,10 @@ const OUTPUT_EXTENSIONS: &[&str] = &[
 ];
 /// Limits for scanning the build directory.
 const MAX_SCAN_DEPTH: usize = 4;
+/// Output files listed in a result; `file_count` still counts all of them.
 const MAX_OUTPUT_FILES: usize = 500;
+/// How long to wait for the output streams to close once the process is gone.
+const STREAM_GRACE: Duration = Duration::from_secs(5);
 
 /// Options for one Gaea.Swarm build.
 #[derive(Debug, Clone, Default)]
@@ -50,16 +54,23 @@ pub struct RunOptions {
     pub build_path: PathBuf,
     pub profile: Option<String>,
     pub region: Option<String>,
-    pub seed: Option<u64>,
+    /// Mutation seed (`--seed <Int32>`).
+    pub seed: Option<i32>,
     pub target_node: Option<String>,
     /// Automation variable overrides (`-v name:value`).
     pub variables: BTreeMap<String, String>,
     pub ignore_cache: bool,
     pub verbose: bool,
     pub timeout: Duration,
+    /// Accept an exit code of 0 without new output files. Set for validation
+    /// builds, whose graph may legitimately have no Export node.
+    pub allow_no_output: bool,
 }
 
 /// Build the Gaea.Swarm argument list (pure; unit tested).
+///
+/// The variables come last: Gaea's documentation requires `-v` to follow every
+/// other switch.
 pub fn build_args(project: &Path, opts: &RunOptions) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec![
         "--Filename".into(),
@@ -83,14 +94,14 @@ pub fn build_args(project: &Path, opts: &RunOptions) -> Vec<OsString> {
     if let Some(n) = &opts.target_node {
         args.extend(["--node".into(), n.into()]);
     }
-    for (key, value) in &opts.variables {
-        args.extend(["-v".into(), format!("{key}:{value}").into()]);
-    }
     if opts.ignore_cache {
         args.push("--ignorecache".into());
     }
     if opts.verbose {
         args.push("--verbose".into());
+    }
+    for (key, value) in &opts.variables {
+        args.extend(["-v".into(), format!("{key}:{value}").into()]);
     }
     args
 }
@@ -113,6 +124,7 @@ pub fn check_arg_value(label: &str, value: &str) -> Result<(), String> {
 pub struct Gaea2CLI {
     gaea_path: PathBuf,
     permits: Arc<Semaphore>,
+    inherit_console: bool,
 }
 
 impl Gaea2CLI {
@@ -121,7 +133,15 @@ impl Gaea2CLI {
         Self {
             gaea_path,
             permits: Arc::new(Semaphore::new(max_concurrent.max(1))),
+            inherit_console: false,
         }
+    }
+
+    /// Let builds use this process's own console instead of capturing their
+    /// output. Must stay off in stdio mode, where stdout carries MCP messages.
+    pub fn with_inherited_console(mut self, inherit: bool) -> Self {
+        self.inherit_console = inherit;
+        self
     }
 
     /// Run a Gaea2 project and collect the generated files.
@@ -146,15 +166,25 @@ impl Gaea2CLI {
         let args = build_args(project_path, opts);
         tracing::info!("Running Gaea2: {} {:?}", self.gaea_path.display(), args);
 
+        // Files from earlier builds must not be reported as this build's output.
+        let before = scan_output_files(&opts.build_path).await;
+
         let mut cmd = Command::new(&self.gaea_path);
-        cmd.args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        cmd.args(&args).kill_on_drop(true);
+        if self.inherit_console {
+            cmd.stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+        } else {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        }
+        #[cfg(unix)]
+        cmd.process_group(0);
 
         let start = Instant::now();
-        let child = match cmd.spawn() {
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
                 return ExecutionResult::failure(format!(
@@ -163,86 +193,162 @@ impl Gaea2CLI {
                 ))
             },
         };
+        // Declared after `child`, so on cancellation it runs first, while the
+        // direct child still exists and its descendants can be found.
+        let mut tree = ProcessTree(child.id());
+        let stdout = tokio::spawn(read_tail(child.stdout.take()));
+        let stderr = tokio::spawn(read_tail(child.stderr.take()));
 
-        let output_dir = Some(opts.build_path.display().to_string());
-        // Dropping the `wait_with_output` future on timeout drops the child,
-        // and `kill_on_drop` terminates the process.
-        let outcome = tokio::time::timeout(opts.timeout, child.wait_with_output()).await;
-        let elapsed = Some(start.elapsed().as_secs_f64());
+        let status = tokio::time::timeout(opts.timeout, child.wait()).await;
+        match status {
+            Ok(_) => tree.disarm(),
+            Err(_) => {
+                tree.kill();
+                let _ = child.kill().await;
+            },
+        }
+        let mut result = ExecutionResult {
+            output_dir: Some(opts.build_path.display().to_string()),
+            execution_time: Some(start.elapsed().as_secs_f64()),
+            stdout: collect_stream(stdout).await,
+            stderr: collect_stream(stderr).await,
+            ..Default::default()
+        };
 
-        match outcome {
-            Ok(Ok(output)) => {
-                let stdout = tail(&output.stdout);
-                let stderr = tail(&output.stderr);
-                let exit_code = output.status.code();
-                if output.status.success() {
-                    let output_files = find_output_files(&opts.build_path).await;
-                    ExecutionResult {
-                        success: true,
-                        file_count: output_files.len(),
-                        output_files,
-                        output_dir,
-                        execution_time: elapsed,
-                        exit_code,
-                        stdout,
-                        stderr,
-                        ..Default::default()
-                    }
+        let after = scan_output_files(&opts.build_path).await;
+        let mut files: Vec<String> = after
+            .iter()
+            .filter(|(path, stamp)| before.get(*path) != Some(*stamp))
+            .map(|(path, _)| path.display().to_string())
+            .collect();
+        files.sort();
+        result.file_count = files.len();
+        files.truncate(MAX_OUTPUT_FILES);
+        result.output_files = files;
+
+        match status {
+            Ok(Ok(status)) => {
+                result.exit_code = status.code();
+                if !status.success() {
+                    result.error = Some(format!(
+                        "Gaea2 exited with code {}{}",
+                        status
+                            .code()
+                            .map_or("unknown".to_string(), |c| c.to_string()),
+                        result
+                            .stderr
+                            .as_deref()
+                            .map(|s| format!(": {}", s.trim()))
+                            .unwrap_or_default()
+                    ));
+                } else if result.file_count == 0 && !opts.allow_no_output {
+                    result.error = Some(format!(
+                        "Gaea2 exited with code 0 but wrote no output files under {}; check that the project has an enabled Export node",
+                        opts.build_path.display()
+                    ));
                 } else {
-                    ExecutionResult {
-                        success: false,
-                        error: Some(format!(
-                            "Gaea2 exited with code {}{}",
-                            exit_code.map_or("unknown".to_string(), |c| c.to_string()),
-                            stderr
-                                .as_deref()
-                                .map(|s| format!(": {}", s.trim()))
-                                .unwrap_or_default()
-                        )),
-                        output_dir,
-                        execution_time: elapsed,
-                        exit_code,
-                        stdout,
-                        stderr,
-                        ..Default::default()
-                    }
+                    result.success = true;
                 }
             },
-            Ok(Err(e)) => ExecutionResult {
-                execution_time: elapsed,
-                ..ExecutionResult::failure(format!("Failed while waiting for Gaea2: {e}"))
-            },
-            Err(_) => ExecutionResult {
-                output_dir,
-                execution_time: elapsed,
-                timed_out: true,
-                ..ExecutionResult::failure(format!(
+            Ok(Err(e)) => result.error = Some(format!("Failed while waiting for Gaea2: {e}")),
+            Err(_) => {
+                result.timed_out = true;
+                result.error = Some(format!(
                     "Build timed out after {} seconds and was terminated",
                     opts.timeout.as_secs()
-                ))
+                ));
             },
+        }
+        result
+    }
+}
+
+/// Kills a build's process tree when dropped, unless disarmed first.
+struct ProcessTree(Option<u32>);
+
+impl ProcessTree {
+    /// The process has been reaped; its id may be reused from now on.
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+
+    fn kill(&mut self) {
+        let Some(pid) = self.0.take() else { return };
+        #[cfg(unix)]
+        // SAFETY: killpg only sends a signal. The child was spawned with
+        // process_group(0), so the group holds only it and its descendants.
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let taskkill = std::env::var_os("SystemRoot")
+                .map(|root| PathBuf::from(root).join("System32").join("taskkill.exe"))
+                .unwrap_or_else(|| "taskkill.exe".into());
+            let killed = std::process::Command::new(taskkill)
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if !killed.as_ref().is_ok_and(|s| s.success()) {
+                tracing::warn!("taskkill for build process {pid} failed: {killed:?}");
+            }
         }
     }
 }
 
-/// Keep the last `MAX_CAPTURE` bytes of a stream as lossy UTF-8.
-fn tail(bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() {
+impl Drop for ProcessTree {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Read a stream to its end, keeping only its last part in memory.
+async fn read_tail<R: AsyncRead + Unpin>(stream: Option<R>) -> Option<String> {
+    let mut stream = stream?;
+    let mut kept: Vec<u8> = Vec::new();
+    let mut dropped = 0;
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = stream.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        kept.extend_from_slice(&buf[..n]);
+        let excess = kept.len().saturating_sub(MAX_CAPTURE);
+        kept.drain(..excess);
+        dropped += excess;
+    }
+    if kept.is_empty() {
         return None;
     }
-    let start = bytes.len().saturating_sub(MAX_CAPTURE);
-    let text = String::from_utf8_lossy(&bytes[start..]).to_string();
-    Some(if start > 0 {
-        format!("[... {start} bytes truncated ...]\n{text}")
+    let text = String::from_utf8_lossy(&kept);
+    Some(if dropped > 0 {
+        format!("[... {dropped} bytes truncated ...]\n{text}")
     } else {
-        text
+        text.into_owned()
     })
 }
 
-/// Find generated output files under `dir` (recursively: Gaea organizes build
-/// outputs into per-node sub-folders).
-pub async fn find_output_files(dir: &Path) -> Vec<String> {
-    let mut files = Vec::new();
+/// Result of a [`read_tail`] task. A process that outlives the build can hold
+/// the stream open, so the wait is bounded.
+async fn collect_stream(mut task: tokio::task::JoinHandle<Option<String>>) -> Option<String> {
+    match tokio::time::timeout(STREAM_GRACE, &mut task).await {
+        Ok(text) => text.ok().flatten(),
+        Err(_) => {
+            task.abort();
+            None
+        },
+    }
+}
+
+/// Modification time and size, used to tell new files from old ones.
+type FileStamp = (Option<SystemTime>, u64);
+
+/// Find output files under `dir` (recursively: Gaea organizes build outputs
+/// into per-node sub-folders).
+async fn scan_output_files(dir: &Path) -> HashMap<PathBuf, FileStamp> {
+    let mut files = HashMap::new();
     let mut stack = vec![(dir.to_path_buf(), 0usize)];
     while let Some((current, depth)) = stack.pop() {
         let Ok(mut entries) = tokio::fs::read_dir(&current).await else {
@@ -263,16 +369,15 @@ pub async fn find_output_files(dir: &Path) -> Vec<String> {
                     .map(|e| e.to_string_lossy().to_lowercase())
                     .is_some_and(|e| OUTPUT_EXTENSIONS.contains(&e.as_str()));
                 if is_output {
-                    files.push(path.display().to_string());
-                    if files.len() >= MAX_OUTPUT_FILES {
-                        files.sort();
-                        return files;
-                    }
+                    let stamp = match entry.metadata().await {
+                        Ok(m) => (m.modified().ok(), m.len()),
+                        Err(_) => (None, 0),
+                    };
+                    files.insert(path, stamp);
                 }
             }
         }
     }
-    files.sort();
     files
 }
 
@@ -311,6 +416,9 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-v", "Height:0.5"]));
         assert!(args.contains(&"--ignorecache".to_string()));
         assert!(!args.contains(&"--verbose".to_string()));
+        // Gaea requires -v to come after every other switch.
+        let first_var = args.iter().position(|a| a == "-v").unwrap();
+        assert_eq!(args.len() - first_var, 4, "{args:?}");
     }
 
     #[test]
@@ -321,89 +429,136 @@ mod tests {
         assert!(check_arg_value("profile", "a\nb").is_err());
     }
 
-    #[test]
-    fn tail_truncates() {
-        assert_eq!(tail(b""), None);
-        assert_eq!(tail(b"abc").as_deref(), Some("abc"));
+    #[tokio::test]
+    async fn read_tail_truncates() {
+        assert_eq!(read_tail(Some(&b""[..])).await, None);
+        assert_eq!(read_tail(Some(&b"abc"[..])).await.as_deref(), Some("abc"));
         let big = vec![b'x'; MAX_CAPTURE + 10];
-        let t = tail(&big).unwrap();
+        let t = read_tail(Some(&big[..])).await.unwrap();
         assert!(t.starts_with("[... 10 bytes truncated"));
     }
 
     #[tokio::test]
-    async fn find_output_files_recurses() {
+    async fn scan_output_files_recurses() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(find_output_files(dir.path()).await.is_empty());
+        assert!(scan_output_files(dir.path()).await.is_empty());
         let sub = dir.path().join("Export").join("deep");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(dir.path().join("a.png"), "x").unwrap();
         std::fs::write(sub.join("b.EXR"), "x").unwrap();
         std::fs::write(sub.join("report.json"), "x").unwrap();
-        let files = find_output_files(dir.path()).await;
+        let files = scan_output_files(dir.path()).await;
         assert_eq!(files.len(), 2, "{files:?}");
     }
 
-    /// Write a fake Gaea executable that exits with `code` after `sleep_secs`.
-    fn fake_gaea(dir: &Path, code: i32, sleep_secs: u32) -> PathBuf {
+    /// Write a fake Gaea executable from a shell body (`unix`, `windows`).
+    fn fake_gaea(dir: &Path, name: &str, unix: &str, windows: &str) -> PathBuf {
         #[cfg(windows)]
         {
-            let p = dir.join(format!("fake_gaea_{code}_{sleep_secs}.cmd"));
-            let wait = if sleep_secs > 0 {
-                format!("ping -n {} 127.0.0.1 >nul\r\n", sleep_secs + 1)
-            } else {
-                String::new()
-            };
-            std::fs::write(
-                &p,
-                format!("@echo off\r\necho building %*\r\n{wait}exit /b {code}\r\n"),
-            )
-            .unwrap();
+            let _ = unix;
+            let p = dir.join(format!("{name}.cmd"));
+            std::fs::write(&p, format!("@echo off\r\n{windows}\r\n")).unwrap();
             p
         }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let p = dir.join(format!("fake_gaea_{code}_{sleep_secs}.sh"));
-            std::fs::write(
-                &p,
-                format!("#!/bin/sh\necho building \"$@\"\nsleep {sleep_secs}\nexit {code}\n"),
-            )
-            .unwrap();
+            let _ = windows;
+            let p = dir.join(format!("{name}.sh"));
+            std::fs::write(&p, format!("#!/bin/sh\n{unix}\n")).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             p
         }
     }
 
-    #[tokio::test]
-    async fn runs_fake_gaea_success_and_failure() {
+    /// Temp dir with a project file in it.
+    fn project_dir() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("p.terrain");
         std::fs::write(&project, "{}").unwrap();
+        (dir, project)
+    }
 
-        let ok = Gaea2CLI::new(fake_gaea(dir.path(), 0, 0), 1);
-        let r = ok.run_project(&project, &opts(dir.path())).await;
+    #[tokio::test]
+    async fn runs_fake_gaea_success_and_failure() {
+        let (dir, project) = project_dir();
+        // $6 / %6 is the value of --buildpath.
+        let ok = fake_gaea(
+            dir.path(),
+            "ok",
+            "echo building; echo data > \"$6/new.png\"",
+            "echo building\r\necho data > %6\\new.png",
+        );
+        let o = opts(dir.path());
+        std::fs::create_dir_all(&o.build_path).unwrap();
+        std::fs::write(o.build_path.join("old.png"), "x").unwrap();
+        let r = Gaea2CLI::new(ok, 1).run_project(&project, &o).await;
         assert!(r.success, "{r:?}");
         assert_eq!(r.exit_code, Some(0));
         assert!(r.stdout.unwrap_or_default().contains("building"));
+        // old.png existed before the build and is not one of its outputs.
+        assert_eq!(r.file_count, 1, "{:?}", r.output_files);
+        assert!(r.output_files[0].ends_with("new.png"));
 
-        let bad = Gaea2CLI::new(fake_gaea(dir.path(), 3, 0), 1);
-        let r = bad.run_project(&project, &opts(dir.path())).await;
+        let bad = fake_gaea(dir.path(), "bad", "exit 3", "exit /b 3");
+        let r = Gaea2CLI::new(bad, 1).run_project(&project, &o).await;
         assert!(!r.success);
         assert_eq!(r.exit_code, Some(3));
         assert!(r.error.unwrap().contains("code 3"));
     }
 
     #[tokio::test]
-    async fn times_out_and_reports() {
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("p.terrain");
-        std::fs::write(&project, "{}").unwrap();
-        let slow = Gaea2CLI::new(fake_gaea(dir.path(), 0, 5), 1);
+    async fn exit_zero_without_output_is_a_failure() {
+        let (dir, project) = project_dir();
+        let cli = Gaea2CLI::new(fake_gaea(dir.path(), "none", "exit 0", "exit /b 0"), 1);
         let mut o = opts(dir.path());
-        o.timeout = Duration::from_millis(500);
-        let r = slow.run_project(&project, &o).await;
+        let r = cli.run_project(&project, &o).await;
+        assert!(!r.success);
+        assert_eq!(r.exit_code, Some(0));
+        assert!(r.error.unwrap().contains("no output files"));
+
+        o.allow_no_output = true;
+        assert!(cli.run_project(&project, &o).await.success);
+    }
+
+    #[tokio::test]
+    async fn times_out_and_keeps_output() {
+        let (dir, project) = project_dir();
+        let slow = fake_gaea(
+            dir.path(),
+            "slow",
+            "echo started; sleep 30",
+            "echo started\r\nping -n 30 127.0.0.1 >nul",
+        );
+        let mut o = opts(dir.path());
+        o.timeout = Duration::from_millis(1500);
+        let r = Gaea2CLI::new(slow, 1).run_project(&project, &o).await;
         assert!(!r.success);
         assert!(r.timed_out);
+        assert!(r.stdout.unwrap_or_default().contains("started"));
+    }
+
+    /// Both a timeout and a dropped (cancelled) call must stop grandchildren.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn timeout_and_cancellation_kill_the_process_tree() {
+        let (dir, project) = project_dir();
+        let marker = dir.path().join("survived");
+        let body = format!(
+            "(sleep 2; touch '{}') >/dev/null 2>&1 &\nsleep 30",
+            marker.display()
+        );
+        let cli = Gaea2CLI::new(fake_gaea(dir.path(), "tree", &body, ""), 1);
+        let mut o = opts(dir.path());
+        o.timeout = Duration::from_millis(500);
+        assert!(cli.run_project(&project, &o).await.timed_out);
+
+        o.timeout = Duration::from_secs(20);
+        let call = tokio::time::timeout(Duration::from_millis(500), cli.run_project(&project, &o));
+        assert!(call.await.is_err());
+
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(!marker.exists(), "a grandchild outlived the build");
     }
 
     #[tokio::test]

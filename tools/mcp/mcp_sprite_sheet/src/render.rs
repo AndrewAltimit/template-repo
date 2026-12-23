@@ -41,6 +41,19 @@ pub fn check_output_size(w: u32, h: u32, scale: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate that `sizes` (already scaled) together stay within the pixel limit
+/// of one output image, since every animation frame is in memory at once.
+pub fn check_total_pixels(sizes: impl Iterator<Item = (u32, u32)>) -> Result<(), String> {
+    let total: u64 = sizes.map(|(w, h)| u64::from(w) * u64::from(h)).sum();
+    if total > MAX_OUTPUT_PIXELS {
+        return Err(format!(
+            "The animation frames add up to {total} pixels (max {MAX_OUTPUT_PIXELS}); \
+             lower the scale or split the animation"
+        ));
+    }
+    Ok(())
+}
+
 /// Composite all visible layers over the whole canvas.
 pub fn composite(p: &SpriteProject) -> RgbaImage {
     composite_region(p, 0, 0, p.canvas.width, p.canvas.height)

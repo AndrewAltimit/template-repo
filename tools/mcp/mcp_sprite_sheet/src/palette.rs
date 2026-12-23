@@ -73,7 +73,7 @@ pub fn gameboy() -> Palette {
     )
 }
 
-/// NES-inspired 54-color palette (subset of the full 64)
+/// NES-inspired 24-color subset
 pub fn nes() -> Palette {
     make_palette(
         "nes",
@@ -147,43 +147,44 @@ pub fn snes() -> Palette {
     )
 }
 
-/// ENDESGA 32-color palette
+/// ENDESGA 32 by ENDESGA, in the order published at
+/// <https://lospec.com/palette-list/endesga-32> (the names are ours).
 pub fn endesga32() -> Palette {
     make_palette(
         "endesga32",
         &[
-            ("void", [19, 19, 19, 255]),
-            ("ash", [43, 43, 43, 255]),
-            ("blind", [68, 68, 68, 255]),
-            ("iron", [109, 109, 109, 255]),
-            ("light", [174, 174, 174, 255]),
+            ("rust", [190, 74, 47, 255]),
+            ("copper", [215, 118, 67, 255]),
+            ("sand", [234, 212, 170, 255]),
+            ("tan", [228, 166, 114, 255]),
+            ("clay", [184, 111, 80, 255]),
+            ("umber", [115, 62, 57, 255]),
+            ("dark_brown", [62, 39, 49, 255]),
+            ("dark_red", [162, 38, 51, 255]),
+            ("red", [228, 59, 68, 255]),
+            ("orange", [247, 118, 34, 255]),
+            ("amber", [254, 174, 52, 255]),
+            ("yellow", [254, 231, 97, 255]),
+            ("green", [99, 199, 77, 255]),
+            ("dark_green", [62, 137, 72, 255]),
+            ("forest", [38, 92, 66, 255]),
+            ("deep_teal", [25, 60, 62, 255]),
+            ("navy", [18, 78, 137, 255]),
+            ("blue", [0, 153, 219, 255]),
+            ("cyan", [44, 232, 245, 255]),
             ("white", [255, 255, 255, 255]),
-            ("highlight", [192, 203, 220, 255]),
-            ("sap", [18, 78, 74, 255]),
-            ("leaf", [38, 137, 34, 255]),
-            ("grass", [76, 196, 49, 255]),
-            ("honey", [226, 196, 56, 255]),
-            ("beeswax", [248, 230, 109, 255]),
-            ("peach", [236, 157, 82, 255]),
-            ("ember", [209, 106, 35, 255]),
-            ("carmine", [183, 44, 37, 255]),
-            ("crimson", [119, 17, 31, 255]),
-            ("dried_blood", [60, 22, 22, 255]),
-            ("flesh", [255, 184, 134, 255]),
-            ("salmon", [234, 115, 101, 255]),
-            ("blossom", [223, 72, 131, 255]),
-            ("lilac", [162, 63, 141, 255]),
-            ("indigo", [75, 43, 116, 255]),
-            ("deep_sea", [44, 58, 105, 255]),
-            ("navy", [51, 87, 132, 255]),
-            ("sky", [66, 130, 171, 255]),
-            ("crystal", [83, 196, 193, 255]),
-            ("aqua", [173, 231, 146, 255]),
-            ("moss", [82, 127, 57, 255]),
-            ("pine", [56, 86, 58, 255]),
-            ("earth", [83, 62, 42, 255]),
-            ("cocoa", [121, 90, 61, 255]),
-            ("sand", [195, 163, 126, 255]),
+            ("silver", [192, 203, 220, 255]),
+            ("blue_grey", [139, 155, 180, 255]),
+            ("slate", [90, 105, 136, 255]),
+            ("dark_slate", [58, 68, 102, 255]),
+            ("midnight", [38, 43, 68, 255]),
+            ("void", [24, 20, 37, 255]),
+            ("crimson", [255, 0, 68, 255]),
+            ("purple", [104, 56, 108, 255]),
+            ("magenta", [181, 80, 136, 255]),
+            ("salmon", [246, 117, 122, 255]),
+            ("skin_light", [232, 183, 150, 255]),
+            ("skin_dark", [194, 133, 105, 255]),
         ],
     )
 }
@@ -213,6 +214,15 @@ mod tests {
     fn test_pico8_has_16_colors() {
         let p = pico8();
         assert_eq!(p.colors.len(), 16);
+    }
+
+    #[test]
+    fn endesga32_matches_the_published_palette() {
+        let p = endesga32();
+        assert_eq!(p.colors.len(), 32);
+        assert_eq!(p.get_color(0), Some([0xbe, 0x4a, 0x2f, 255]));
+        assert_eq!(p.get_color(17), Some([0x00, 0x99, 0xdb, 255]));
+        assert_eq!(p.get_color(31), Some([0xc2, 0x85, 0x69, 255]));
     }
 
     #[test]

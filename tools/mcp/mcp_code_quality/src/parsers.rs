@@ -106,7 +106,17 @@ pub fn unformatted_files(kind: FormatterKind, stdout: &str, stderr: &str) -> Vec
     match kind {
         FormatterKind::Ruff => {
             let mut prev_unformatted = false;
+            let mut prev_old_name = None;
             for line in text.lines() {
+                // `--diff` prints only a unified diff: `--- a.py`, `+++ a.py`.
+                // Both headers are required, because a removed line that starts
+                // with "-- " also renders as "--- ...".
+                if let Some(new) = line.strip_prefix("+++ ")
+                    && prev_old_name == Some(new)
+                {
+                    push(new);
+                }
+                prev_old_name = line.strip_prefix("--- ");
                 if let Some(f) = line.strip_prefix("Would reformat: ") {
                     push(f);
                 } else if prev_unformatted && let Some(rest) = line.trim().strip_prefix("--> ") {
@@ -139,7 +149,7 @@ pub fn unformatted_files(kind: FormatterKind, stdout: &str, stderr: &str) -> Vec
                     if let Some(last) = rest.split_whitespace().last() {
                         push(last);
                     }
-                } else if !line.starts_with(['+', '-', '@', ' ']) && !line.trim().is_empty() {
+                } else if !line.starts_with(['+', '-', '@', ' ', '\\']) && !line.trim().is_empty() {
                     push(line);
                 }
             }
@@ -180,7 +190,10 @@ pub struct BanditReport {
     pub findings: Vec<Value>,
     /// Counts by severity plus the number of files bandit failed to parse.
     pub summary: Value,
+    /// Files bandit could not parse, and therefore did not scan.
     pub errors: Vec<Value>,
+    /// Lines of code scanned, when the report includes metrics.
+    pub lines_scanned: Option<u64>,
 }
 
 /// Parse `bandit -f json` output.
@@ -208,6 +221,7 @@ pub fn bandit(stdout: &str) -> Option<BanditReport> {
         findings,
         summary,
         errors,
+        lines_scanned: data.pointer("/metrics/_totals/loc").and_then(Value::as_u64),
     })
 }
 
@@ -219,13 +233,21 @@ fn extract_json_object(s: &str) -> Option<&str> {
     (end >= start).then(|| &s[start..=end])
 }
 
+/// Parsed pip-audit report.
+#[derive(Debug, Clone)]
+pub struct PipAuditReport {
+    pub vulnerabilities: Vec<Value>,
+    /// `name: reason` for each dependency pip-audit did not audit.
+    pub skipped: Vec<String>,
+}
+
 /// Flatten `pip-audit --format json` output into one entry per vulnerability:
 /// `{package, version, id, fix_versions, aliases, description}`.
 ///
 /// Handles both the current shape (`{"dependencies": [...], "fixes": [...]}`)
 /// and the legacy top-level array. Returns `None` if the output is not
 /// pip-audit JSON.
-pub fn pip_audit(stdout: &str) -> Option<Vec<Value>> {
+pub fn pip_audit(stdout: &str) -> Option<PipAuditReport> {
     let data: Value = serde_json::from_str(stdout.trim()).ok()?;
     let deps = match &data {
         Value::Object(o) => o.get("dependencies")?.as_array()?.clone(),
@@ -233,7 +255,12 @@ pub fn pip_audit(stdout: &str) -> Option<Vec<Value>> {
         _ => return None,
     };
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     for dep in &deps {
+        if let Some(reason) = dep.get("skip_reason").and_then(Value::as_str) {
+            let name = dep.get("name").and_then(Value::as_str).unwrap_or("?");
+            skipped.push(format!("{name}: {reason}"));
+        }
         let name = dep.get("name").cloned().unwrap_or(Value::Null);
         let version = dep.get("version").cloned().unwrap_or(Value::Null);
         for v in dep
@@ -252,7 +279,10 @@ pub fn pip_audit(stdout: &str) -> Option<Vec<Value>> {
             }));
         }
     }
-    Some(out)
+    Some(PipAuditReport {
+        vulnerabilities: out,
+        skipped,
+    })
 }
 
 /// Parsed `md-link-checker --json` report.
@@ -436,6 +466,13 @@ mod tests {
             unformatted_files(FormatterKind::Ruff, old, ""),
             vec!["src/a.py", "src/b.py"]
         );
+        // `ruff format --check --diff` (captured from ruff 0.16.8).
+        let diff =
+            "--- a.py\n+++ a.py\n@@ -1,3 +1,3 @@\n-x=1\n+x = 1\n import os\n--- sql\n+++ other\n\n";
+        assert_eq!(
+            unformatted_files(FormatterKind::Ruff, diff, "1 file would be reformatted"),
+            vec!["a.py"]
+        );
     }
 
     #[test]
@@ -463,7 +500,7 @@ mod tests {
         assert_eq!(
             unformatted_files(
                 FormatterKind::Gofmt,
-                "diff -u a.go.orig a.go\n--- a.go.orig\n+++ a.go\n@@ -1 +1 @@\n-x\n+y\n",
+                "diff -u a.go.orig a.go\n--- a.go.orig\n+++ a.go\n@@ -1 +1 @@\n-x\n+y\n\\ No newline at end of file\n",
                 ""
             ),
             vec!["a.go"]
@@ -511,16 +548,19 @@ mod tests {
             {"name": "idna", "version": "3.7", "vulns": []},
             {"name": "local", "skip_reason": "not on PyPI"}
         ], "fixes": []}"#;
-        let v = pip_audit(current).unwrap();
+        let report = pip_audit(current).unwrap();
+        assert_eq!(report.skipped, vec!["local: not on PyPI"]);
+        let v = report.vulnerabilities;
         assert_eq!(v.len(), 1);
         assert_eq!(v[0]["package"], "requests");
         assert_eq!(v[0]["id"], "PYSEC-2018-28");
         assert_eq!(v[0]["fix_versions"][0], "2.20.0");
 
         let legacy = r#"[{"name": "a", "version": "1", "vulns": [{"id": "X"}, {"id": "Y"}]}]"#;
-        assert_eq!(pip_audit(legacy).unwrap().len(), 2);
+        assert_eq!(pip_audit(legacy).unwrap().vulnerabilities.len(), 2);
 
-        assert_eq!(pip_audit(r#"{"dependencies": []}"#).unwrap().len(), 0);
+        let empty = pip_audit(r#"{"dependencies": []}"#).unwrap();
+        assert!(empty.vulnerabilities.is_empty() && empty.skipped.is_empty());
         assert!(pip_audit("ERROR: could not resolve").is_none());
         assert!(pip_audit(r#"{"other": 1}"#).is_none());
     }

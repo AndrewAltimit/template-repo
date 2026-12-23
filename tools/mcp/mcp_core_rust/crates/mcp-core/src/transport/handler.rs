@@ -18,24 +18,30 @@
 //! | Unparseable JSON | `-32700` Parse error |
 //! | Not a valid request object / empty batch / bad `id` | `-32600` Invalid Request |
 //! | Unknown method | `-32601` Method not found |
+//! | Undeclared or unknown protocol version (`2026-07-28` requests) | `-32602` / `-32022` |
 //! | Bad `tools/call` params or unknown tool name | `-32602` Invalid params |
 //! | Tool returned `Err`, panicked, or timed out | Result with `isError: true` |
+//! | Panic outside tool execution (e.g. in `Tool::schema`) | `-32603` Internal error |
 
+use std::panic::AssertUnwindSafe;
 use std::time::{Duration, Instant};
 
+use futures::FutureExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tracing::{debug, info, warn};
+use tokio::sync::watch;
+use tracing::{debug, error, info, warn};
 
-use crate::context::{Notifier, RequestContext};
+use crate::context::{ClientChannel, RequestContext};
 use crate::error::{JsonRpcErrorCode, MCPError};
 use crate::jsonrpc::{
-    ContentBlock, InitializeParams, InitializeResult, JSONRPC_VERSION, JsonRpcRequest,
-    JsonRpcResponse, ServerCapabilities, ServerInfo, ToolCallParams, ToolCallResult, ToolInfo,
-    ToolsListResult, negotiate_protocol_version,
+    ContentBlock, InitializeParams, InitializeResult, JSONRPC_VERSION, JsonRpcError,
+    JsonRpcRequest, JsonRpcResponse, ServerCapabilities, ServerInfo, ToolCallParams,
+    ToolCallResult, ToolInfo, ToolsListResult, all_protocol_versions, negotiate_protocol_version,
 };
 use crate::session::{ClientInfo, SessionManager};
-use crate::tool::{Content, ToolRegistry, ToolResult, call_guarded};
+use crate::stateless::{self, Era};
+use crate::tool::{Content, ToolRegistry, ToolResult};
 
 /// Shared MCP protocol handler.
 ///
@@ -51,7 +57,7 @@ pub struct MCPHandler {
     /// Session manager
     pub sessions: SessionManager,
     instructions: Option<String>,
-    tool_timeout: Option<Duration>,
+    closing: watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for MCPHandler {
@@ -60,7 +66,6 @@ impl std::fmt::Debug for MCPHandler {
             .field("name", &self.name)
             .field("version", &self.version)
             .field("tools", &self.tools)
-            .field("tool_timeout", &self.tool_timeout)
             .finish_non_exhaustive()
     }
 }
@@ -74,7 +79,7 @@ impl MCPHandler {
             tools,
             sessions: SessionManager::new(),
             instructions: None,
-            tool_timeout: None,
+            closing: watch::Sender::new(false),
         }
     }
 
@@ -87,10 +92,21 @@ impl MCPHandler {
 
     /// Bound every tool execution by `timeout`. A tool that exceeds it is
     /// dropped (cancelled at its next `.await`) and reported as an `isError`
-    /// result. Unbounded by default.
+    /// result. Unbounded by default. Same as
+    /// [`ToolRegistry::set_call_timeout`] on [`tools`](Self::tools).
     pub fn with_tool_timeout(mut self, timeout: Duration) -> Self {
-        self.tool_timeout = Some(timeout);
+        self.tools.set_call_timeout(Some(timeout));
         self
+    }
+
+    /// Tell long-lived HTTP streams (`subscriptions/listen`) that the server
+    /// is going away, so they end and a graceful shutdown can complete.
+    pub fn shutdown(&self) {
+        self.closing.send_replace(true);
+    }
+
+    pub(crate) fn closing(&self) -> watch::Receiver<bool> {
+        self.closing.subscribe()
     }
 
     /// The configured `initialize` instructions, if any.
@@ -100,7 +116,7 @@ impl MCPHandler {
 
     /// The configured per-tool timeout, if any.
     pub fn tool_timeout(&self) -> Option<Duration> {
-        self.tool_timeout
+        self.tools.call_timeout()
     }
 
     /// Process a JSON-RPC request and return an optional response.
@@ -128,13 +144,10 @@ impl MCPHandler {
         &self,
         raw: &[u8],
         session_id: Option<&str>,
-        notifier: Option<&Notifier>,
+        channel: Option<&ClientChannel>,
     ) -> Option<Value> {
         match serde_json::from_slice::<Value>(raw) {
-            Ok(message) => {
-                self.handle_message_with(message, session_id, notifier)
-                    .await
-            },
+            Ok(message) => self.handle_message_with(message, session_id, channel).await,
             Err(e) => {
                 warn!("Failed to parse JSON-RPC message: {}", e);
                 Some(response_value(parse_error(&e)))
@@ -146,7 +159,8 @@ impl MCPHandler {
     ///
     /// Batch members are processed concurrently and their responses returned
     /// as an array (notifications contribute nothing; an all-notification
-    /// batch returns `None`). An empty batch is an Invalid Request.
+    /// batch returns `None`). An empty batch is an Invalid Request, and so is
+    /// a `2026-07-28` request inside one (that revision has no batches).
     pub async fn handle_message(&self, message: Value, session_id: Option<&str>) -> Option<Value> {
         self.handle_message_with(message, session_id, None).await
     }
@@ -155,18 +169,24 @@ impl MCPHandler {
         &self,
         message: Value,
         session_id: Option<&str>,
-        notifier: Option<&Notifier>,
+        channel: Option<&ClientChannel>,
     ) -> Option<Value> {
         match message {
             Value::Array(items) if items.is_empty() => Some(response_value(invalid_request(
                 Value::Null,
                 "Invalid Request: empty batch",
             ))),
+            Value::Array(items) if items.iter().any(stateless::is_stateless) => {
+                Some(response_value(invalid_request(
+                    Value::Null,
+                    "Invalid Request: this protocol version does not support batches",
+                )))
+            },
             Value::Array(items) => {
                 let responses: Vec<Value> = futures::future::join_all(
                     items
                         .into_iter()
-                        .map(|m| self.handle_single(m, session_id, notifier)),
+                        .map(|m| self.handle_single(m, session_id, channel)),
                 )
                 .await
                 .into_iter()
@@ -176,7 +196,7 @@ impl MCPHandler {
                 (!responses.is_empty()).then_some(Value::Array(responses))
             },
             single => self
-                .handle_single(single, session_id, notifier)
+                .handle_single(single, session_id, channel)
                 .await
                 .map(response_value),
         }
@@ -187,7 +207,7 @@ impl MCPHandler {
         &self,
         message: Value,
         session_id: Option<&str>,
-        notifier: Option<&Notifier>,
+        channel: Option<&ClientChannel>,
     ) -> Option<JsonRpcResponse> {
         let Value::Object(mut obj) = message else {
             return Some(invalid_request(
@@ -248,7 +268,7 @@ impl MCPHandler {
             params,
             id,
         };
-        self.dispatch(&request, session_id, notifier).await
+        self.dispatch(&request, session_id, channel).await
     }
 
     /// Route a validated request to its method handler.
@@ -256,7 +276,7 @@ impl MCPHandler {
         &self,
         request: &JsonRpcRequest,
         session_id: Option<&str>,
-        notifier: Option<&Notifier>,
+        channel: Option<&ClientChannel>,
     ) -> Option<JsonRpcResponse> {
         let method = request.method.as_str();
 
@@ -267,11 +287,52 @@ impl MCPHandler {
 
         debug!("JSON-RPC request: method={}, id={}", method, id);
 
+        // Tools have their own panic boundary. This one covers the rest (a
+        // tool's `schema()`, say), which would otherwise leave the client
+        // waiting for a response that never comes.
+        let outcome = AssertUnwindSafe(async {
+            let era = stateless::classify(method, &request.params)?;
+            match era {
+                Era::Handshake => {
+                    self.call_handshake_method(method, &request.params, &id, session_id, channel)
+                        .await
+                },
+                Era::Stateless => {
+                    let mut result = self
+                        .call_stateless_method(method, &request.params, &id, channel)
+                        .await?;
+                    stateless::complete_result(method, &mut result, &self.name, &self.version);
+                    Ok(result)
+                },
+            }
+        })
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| {
+            error!("Panic while handling '{}'", method);
+            Err(JsonRpcError::from_code(JsonRpcErrorCode::InternalError))
+        });
+
+        Some(match outcome {
+            Ok(value) => JsonRpcResponse::success(id, value),
+            Err(e) => JsonRpcResponse::error(id, e),
+        })
+    }
+
+    /// Methods of the handshake-based revisions (`2025-11-25` and earlier).
+    async fn call_handshake_method(
+        &self,
+        method: &str,
+        params: &Value,
+        id: &Value,
+        session_id: Option<&str>,
+        channel: Option<&ClientChannel>,
+    ) -> Result<Value, JsonRpcError> {
         let result = match method {
-            "initialize" => self.initialize_impl(&request.params, session_id).await,
+            "initialize" => self.initialize_impl(params, session_id).await,
             "ping" => Ok(json!({})),
             "tools/list" => self.handle_tools_list().await,
-            "tools/call" => self.call_tool_value(&request.params, &id, notifier).await,
+            "tools/call" => self.call_tool_value(params, id, channel).await,
             // Not advertised as capabilities, but answering with empty lists is
             // friendlier than an error for clients that probe unconditionally.
             "resources/list" => Ok(json!({"resources": []})),
@@ -279,19 +340,43 @@ impl MCPHandler {
             "prompts/list" => Ok(json!({"prompts": []})),
             // Legacy clients that sent `initialized` as a request.
             "initialized" | "notifications/initialized" => Ok(json!({})),
-            _ => {
-                return Some(JsonRpcResponse::error_with_message(
-                    id,
-                    JsonRpcErrorCode::MethodNotFound,
-                    format!("Method not found: {method}"),
-                ));
-            },
+            _ => return Err(method_not_found(method)),
         };
+        result.map_err(|e| protocol_error(&e))
+    }
 
-        Some(match result {
-            Ok(value) => JsonRpcResponse::success(id, value),
-            Err(e) => JsonRpcResponse::from_mcp_error(id, &e),
-        })
+    /// Methods of the stateless revision (`2026-07-28`).
+    async fn call_stateless_method(
+        &self,
+        method: &str,
+        params: &Value,
+        id: &Value,
+        channel: Option<&ClientChannel>,
+    ) -> Result<Value, JsonRpcError> {
+        match (method, channel) {
+            ("server/discover", _) => Ok(self.discover()),
+            ("tools/list", _) => self
+                .handle_tools_list()
+                .await
+                .map_err(|e| protocol_error(&e)),
+            ("tools/call", _) => self
+                .call_tool_value(params, id, channel)
+                .await
+                .map_err(|e| protocol_error(&e)),
+            ("subscriptions/listen", Some(channel)) => listen(params, id, channel).await,
+            _ => Err(method_not_found(method)),
+        }
+    }
+
+    fn discover(&self) -> Value {
+        let mut result = json!({
+            "supportedVersions": all_protocol_versions(),
+            "capabilities": ServerCapabilities::default(),
+        });
+        if let Some(instructions) = &self.instructions {
+            result["instructions"] = json!(instructions);
+        }
+        result
     }
 
     async fn handle_notification(&self, method: &str, session_id: Option<&str>) {
@@ -302,8 +387,8 @@ impl MCPHandler {
                     self.sessions.update(sid, |s| s.mark_initialized()).await;
                 }
             },
-            // Cancellation needs to reach the in-flight task, so transports
-            // that run requests concurrently (STDIO) act on it themselves.
+            // Cancellation needs to reach the in-flight task, so the STDIO
+            // transport acts on it itself.
             "notifications/cancelled" => debug!("Client cancelled a request"),
             other => debug!("Ignoring notification: {}", other),
         }
@@ -407,15 +492,14 @@ impl MCPHandler {
         &self,
         params: &Value,
         request_id: &Value,
-        notifier: Option<&Notifier>,
+        channel: Option<&ClientChannel>,
     ) -> Result<Value, MCPError> {
         let call = ToolCallParams::deserialize(params)
             .map_err(|e| MCPError::InvalidParameters(format!("Invalid tools/call params: {e}")))?;
 
-        let tool = self
-            .tools
-            .get(&call.name)
-            .ok_or_else(|| MCPError::ToolNotFound(call.name.clone()))?;
+        if !self.tools.contains(&call.name) {
+            return Err(MCPError::ToolNotFound(call.name));
+        }
 
         // Absent `arguments` -> empty object, so tools can always treat the
         // arguments as an object.
@@ -427,23 +511,12 @@ impl MCPHandler {
 
         info!("Calling tool: {}", call.name);
         let started = Instant::now();
-        let ctx = RequestContext::new(request_id.clone(), params, notifier.cloned());
-        let execution = ctx.scope(call_guarded(tool.as_ref(), arguments));
-
-        let outcome = match self.tool_timeout {
-            Some(limit) => match tokio::time::timeout(limit, execution).await {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    warn!("Tool '{}' timed out after {:?}", call.name, limit);
-                    Ok(ToolResult::error(format!(
-                        "Tool '{}' timed out after {:.1}s",
-                        call.name,
-                        limit.as_secs_f64()
-                    )))
-                },
-            },
-            None => execution.await,
-        };
+        let ctx = RequestContext::new(
+            request_id.clone(),
+            params,
+            channel.map(|c| c.notifier.clone()),
+        );
+        let outcome = ctx.scope(self.tools.call(&call.name, arguments)).await;
 
         let result = outcome.unwrap_or_else(|e| {
             warn!("Tool '{}' failed: {}", call.name, e);
@@ -459,6 +532,46 @@ impl MCPHandler {
 
         Ok(serde_json::to_value(to_call_result(result))?)
     }
+}
+
+/// Serve `subscriptions/listen`: acknowledge the subscription, then keep it
+/// open until the client cancels it or the transport closes.
+///
+/// The tool set never changes and there are no prompts or resources, so the
+/// acknowledged filter is empty and no notification ever follows.
+async fn listen(
+    params: &Value,
+    id: &Value,
+    channel: &ClientChannel,
+) -> Result<Value, JsonRpcError> {
+    if !params.get("notifications").is_some_and(Value::is_object) {
+        return Err(protocol_error(&MCPError::invalid_params(
+            "'notifications' must be an object",
+        )));
+    }
+    let meta = json!({stateless::META_SUBSCRIPTION_ID: id});
+    let acknowledged = json!({
+        "jsonrpc": JSONRPC_VERSION,
+        "method": "notifications/subscriptions/acknowledged",
+        "params": {"_meta": &meta, "notifications": {}},
+    });
+    // A failed send means the client is gone; `wait_for` fails when the
+    // transport is. Either way the subscription is over.
+    if channel.notifier.send(acknowledged.to_string()).is_ok() {
+        let _ = channel.closing.clone().wait_for(|closing| *closing).await;
+    }
+    Ok(json!({"_meta": meta}))
+}
+
+fn method_not_found(method: &str) -> JsonRpcError {
+    JsonRpcError::new(
+        JsonRpcErrorCode::MethodNotFound.code(),
+        format!("Method not found: {method}"),
+    )
+}
+
+fn protocol_error(e: &MCPError) -> JsonRpcError {
+    JsonRpcError::new(e.json_rpc_code().code(), e.to_string())
 }
 
 /// Convert a tool's result into the wire `CallToolResult`.
@@ -938,6 +1051,106 @@ mod tests {
             .await
             .is_none()
         );
+    }
+
+    const STATELESS_META: &str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+
+    async fn stateless_rpc(handler: &MCPHandler, method: &str, extra: &str) -> Value {
+        let raw = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{{STATELESS_META}{extra}}}}}"#
+        );
+        rpc(handler, &raw).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn stateless_discover_list_and_call() {
+        let handler = make_handler().with_instructions("hint");
+        let discover = stateless_rpc(&handler, "server/discover", "").await;
+        assert_eq!(
+            discover["result"],
+            json!({
+                "resultType": "complete",
+                "supportedVersions": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
+                "capabilities": {"tools": {"listChanged": false}},
+                "instructions": "hint",
+                "ttlMs": 300_000,
+                "cacheScope": "private",
+                "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "test-server", "version": "1.0.0"}}
+            })
+        );
+
+        let list = stateless_rpc(&handler, "tools/list", "").await;
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(list["result"]["resultType"], "complete");
+        assert!(list["result"]["ttlMs"].is_u64());
+
+        let call = stateless_rpc(&handler, "tools/call", r#","name":"test_tool""#).await;
+        assert_eq!(call["result"]["content"][0]["text"], "test result");
+        assert_eq!(call["result"]["resultType"], "complete");
+        assert!(call["result"].get("ttlMs").is_none());
+    }
+
+    #[tokio::test]
+    async fn stateless_requests_get_only_stateless_methods() {
+        let handler = make_handler();
+        for method in ["initialize", "ping", "resources/list", "nope"] {
+            let resp = stateless_rpc(&handler, method, "").await;
+            assert_eq!(resp["error"]["code"], -32601, "{method}");
+        }
+        // Handshake clients see no trace of the newer revision.
+        let resp = rpc(
+            &handler,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        )
+        .await
+        .unwrap();
+        assert!(resp["result"].get("resultType").is_none());
+        assert!(resp["result"].get("_meta").is_none());
+        // `initialize` never negotiates a revision that has no `initialize`.
+        let resp = rpc(
+            &handler,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28"}}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp["result"]["protocolVersion"], "2025-11-25");
+        let batch = format!(
+            r#"[{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{STATELESS_META}}}}}]"#
+        );
+        let resp = rpc(&handler, &batch).await.unwrap();
+        assert_eq!(resp["error"]["code"], -32600);
+    }
+
+    struct BadSchemaTool;
+
+    #[async_trait]
+    impl Tool for BadSchemaTool {
+        fn name(&self) -> &str {
+            "bad_schema"
+        }
+        fn description(&self) -> &str {
+            "Panics while describing itself"
+        }
+        fn schema(&self) -> Value {
+            panic!("schema boom")
+        }
+        async fn execute(&self, _args: Value) -> crate::error::Result<ToolResult> {
+            Ok(ToolResult::text("fine"))
+        }
+    }
+
+    #[tokio::test]
+    async fn panic_outside_tool_execution_is_answered() {
+        let mut tools = ToolRegistry::new();
+        tools.register(BadSchemaTool);
+        let handler = MCPHandler::new("s", "1", tools);
+        let resp = rpc(
+            &handler,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp["error"]["code"], -32603);
     }
 
     #[tokio::test]

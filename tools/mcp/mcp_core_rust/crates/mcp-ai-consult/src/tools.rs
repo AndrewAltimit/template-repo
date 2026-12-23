@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tracing::info;
 
+use mcp_core::args::ArgsExt;
 use mcp_core::error::Result;
 use mcp_core::tool::{BoxedTool, Tool, ToolResult};
 
@@ -28,6 +29,11 @@ pub type SharedIntegration<I> = Arc<RwLock<I>>;
 /// Returns tools named: `consult_{name}`, `clear_{name}_history`,
 /// `{name}_status`, `toggle_{name}_auto_consult`. Register them with
 /// `MCPServerBuilder::tools_boxed(make_tools(...))`.
+///
+/// `extra_schema_properties` is merged into the consult tool's input schema.
+/// Only a string property named `mode` reaches the integration
+/// ([`ConsultParams::mode`]); any other extra property is advertised but not
+/// forwarded.
 pub fn make_tools<I: AiIntegration>(
     integration: SharedIntegration<I>,
     name: &str,
@@ -121,33 +127,19 @@ impl<I: AiIntegration> Tool for ConsultTool<I> {
     }
 
     async fn execute(&self, args: Value) -> Result<ToolResult> {
-        let query = args
-            .get("query")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let query = args.optional_str("query")?.unwrap_or("").to_string();
 
-        if query.is_empty() {
+        if query.trim().is_empty() {
             return ToolResult::json_error(&json!({
                 "status": "error",
                 "error": "Query parameter is required and cannot be empty"
             }));
         }
 
-        let context = args
-            .get("context")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-
-        let comparison_mode = args
-            .get("comparison_mode")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-
-        let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
-
-        let mode = args.get("mode").and_then(Value::as_str).map(String::from);
+        let context = args.optional_str("context")?.unwrap_or("").to_string();
+        let comparison_mode = args.optional_bool("comparison_mode")?.unwrap_or(true);
+        let force = args.optional_bool("force")?.unwrap_or(false);
+        let mode = args.optional_str("mode")?.map(String::from);
 
         let params = ConsultParams {
             query,
@@ -334,14 +326,15 @@ impl<I: AiIntegration> Tool for ToggleAutoConsultTool<I> {
             "properties": {
                 "enable": {
                     "type": "boolean",
-                    "description": "Enable or disable auto-consultation"
+                    "description": "Enable or disable auto-consultation (omit to flip the current state)"
                 }
             }
         })
     }
 
     async fn execute(&self, args: Value) -> Result<ToolResult> {
-        let enable = args.get("enable").and_then(Value::as_bool);
+        // A wrong-typed value must not be read as "flip the current state".
+        let enable = args.optional_bool("enable")?;
 
         let mut integration = self.integration.write().await;
         let new_state = integration.toggle_auto_consult(enable);

@@ -1,6 +1,6 @@
 # Content Creation MCP Server (Rust)
 
-> MCP server for technical content: sandboxed LaTeX compilation, TikZ diagram
+> MCP server for technical content: LaTeX compilation without shell escape, TikZ diagram
 > rendering, PDF page previews, and Manim animations.
 
 ## Overview
@@ -16,6 +16,8 @@
 The server shells out to `pdflatex`, `latex`, `bibtex`, `dvips`, `pdfinfo`,
 `pdftoppm`, `pdf2svg`, and `manim`. The Docker image
 (`docker/mcp-content.Dockerfile`) contains all of them; run the server there.
+Manim additionally needs `dvisvgm` to render `Tex` and `MathTex`.
+`content_creation_status` lists whatever is missing.
 
 ## Quick Start
 
@@ -40,7 +42,7 @@ Note: the `mcp-core` default port is 8000; docker compose passes `--port 8011`.
 
 All tools return a JSON object with `success` and, on failure, `error`. A
 result with `success: false` is also flagged `isError` at the MCP level.
-Invalid arguments (wrong types, unknown enum values, missing required fields)
+Invalid arguments (wrong types, unknown fields or enum values, missing fields)
 are rejected with an `InvalidParameters` error rather than silently defaulted.
 Enum values are case-insensitive.
 
@@ -53,18 +55,18 @@ on success, regardless of `response_mode`.
 | Param | Type | Default | Notes |
 |-------|------|---------|-------|
 | `content` | string | - | Inline LaTeX. Exactly one of `content` / `input_path` is required. |
-| `input_path` | string | - | `.tex` file relative to the project root (or absolute inside it / the output dir). Files next to it (`\input` chapters, images, `.bib`) are found automatically. |
+| `input_path` | string | - | `.tex` file relative to the project root (or absolute inside it / the output dir). Files next to it (`\input` chapters, images, `.bib`, `.bst`) are found automatically, except files beside it named `document.*`, which is the name of the build itself. |
 | `output_format` | `pdf` \| `dvi` \| `ps` | `pdf` | Alias: `format`. |
 | `template` | `article` \| `report` \| `book` \| `beamer` \| `custom` | `custom` | Wraps a fragment in that class with amsmath/amssymb/graphicx. Ignored (with a warning) if the content has `\documentclass`. `custom` = verbatim. |
 | `preview_pages` | string | `none` | `none`, `1`, `1,3,5`, `2-4`, `5-`, `all`. PDF only, max 50 pages. Malformed specs are reported as warnings. |
 | `preview_dpi` | integer | 150 | Clamped to 36-600. |
 | `visual_feedback` | boolean | false | Legacy shortcut for `preview_pages: "1"`. |
-| `response_mode` | `minimal` \| `standard` | `standard` | `standard` adds `format`, `compile_time_seconds`, `latex_passes`, `preview_paths`. |
+| `response_mode` | `minimal` \| `standard` | `standard` | `standard` adds `format`, `compile_time_seconds`, `latex_passes`. |
 
 Compilation runs pdflatex (PDF) or latex (DVI; PS additionally runs
 `dvips -R2`). The engine re-runs LaTeX when the log asks for it (cross
-references, hyperref, ...) or when the document has a table of contents/list of
-figures, and runs BibTeX once when the `.aux` file contains `\bibdata`
+references, hyperref, ...) or while the table of contents or a list of
+figures/tables still changes, and runs BibTeX once when the `.aux` file contains `\bibdata`
 (at most 4 LaTeX passes). If LaTeX reported errors but still produced output,
 the result is `success: true` with the errors in `warnings`. When no output is
 produced, `error` contains the `!` error lines with their `l.<n>` source
@@ -92,7 +94,7 @@ context.
 
 | Param | Type | Default | Notes |
 |-------|------|---------|-------|
-| `tikz_code` | string | required | A `tikzpicture` environment, bare TikZ commands (wrapped automatically), or a full document (used verbatim). |
+| `tikz_code` | string | required | A `tikzpicture` environment, bare TikZ commands (wrapped automatically), or a full document (used verbatim; `tikz_libraries` and `packages` are then ignored with a warning). |
 | `output_format` | `pdf` \| `png` \| `svg` | `pdf` | PNG via `pdftoppm`, SVG via `pdf2svg`. |
 | `tikz_libraries` | string[] | - | Added to the always-loaded `arrows.meta, positioning, shapes, calc`. |
 | `packages` | string[] | - | Extra `\usepackage`s, e.g. `["pgfplots"]`. |
@@ -100,7 +102,8 @@ context.
 | `response_mode` | `minimal` \| `standard` | `standard` | `standard` adds `format`, `latex_passes`, and the intermediate `pdf_path` for PNG/SVG. |
 
 Library and package names must match `[A-Za-z0-9][A-Za-z0-9._-]*` so they
-cannot inject preamble code.
+cannot inject preamble code. Each `tikzpicture` becomes its own page; PNG and SVG
+contain page 1 only, with a warning if there are more.
 
 ```json
 {"tikz_code": "\\draw[->] (0,0) -- (2,1) node[right] {$v$};", "output_format": "svg"}
@@ -146,6 +149,7 @@ No parameters. Returns version, directories, timeouts, concurrency limit,
 | Flag | Env var | Default | Purpose |
 |------|---------|---------|---------|
 | `--mode` | - | `standalone` | `standalone` (HTTP), `stdio`, `server`, `client` (from mcp-core) |
+| `--host` | - | `0.0.0.0` | HTTP bind address; use `127.0.0.1` outside a container |
 | `--port` | - | `8000` | HTTP port (compose uses 8011) |
 | `--log-level` | `RUST_LOG` overrides | `info` | Logs go to stderr |
 | `--output-dir` | `MCP_OUTPUT_DIR` | `/app/output` | Generated files: `latex/`, `previews/`, `manim/` |
@@ -161,20 +165,27 @@ In docker compose the repo is mounted read-only at `/app` and
 
 ## Security
 
-LaTeX input is treated as untrusted:
+LaTeX cannot run commands or write outside its build directory, but it is not
+fully confined when reading (see the `\pdfobj` point):
 
 - Each compilation runs in a fresh temporary directory.
 - `-no-shell-escape` and `shell_escape=f` disable `\write18`.
 - kpathsea paranoid mode (`openin_any=p`, `openout_any=p`, `TEXMFOUTPUT`
   unset) blocks reading or writing absolute paths, `..`, and dotfiles, so
   `\input{/etc/passwd}` or `\openout` to arbitrary locations fail.
+- **Known gap:** pdfTeX does not apply that check to
+  `\pdfobj stream file {/path}`, so a hostile document can embed any file the
+  server can read (including `.env` in the mounted repository) in its PDF. Do
+  not compile untrusted LaTeX and then hand the PDF to someone else unless the
+  container mounts nothing sensitive.
 - `dvips -R2` disables backtick shell commands in `\special`.
 - `input_path`/`pdf_path` are canonicalized and must resolve inside the project
   root or output directory (symlinks and `..` cannot escape).
 - TikZ library/package names are validated; DPI and page counts are bounded;
   inline LaTeX is limited to 2 MiB and Manim scripts to 1 MiB.
 - Every subprocess has a deadline, stdin closed, and captured output capped at
-  64 KiB per stream. On Unix the whole process group is killed on timeout.
+  64 KiB per stream. On Unix the whole process group is killed on timeout, when
+  the client cancels the call or disconnects, and after a normal exit.
 
 **Manim scripts are arbitrary Python** and run with the server's privileges.
 The timeout and a temporary working directory are the only protections inside
@@ -199,13 +210,13 @@ sandbox. Do not expose this server to untrusted callers outside a container.
 cd tools/mcp/mcp_content_creation
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test            # offline; external tools are replaced by missing binaries
+cargo test            # offline; external tools are replaced by shell scripts
 cargo build --release
 ```
 
 Unit tests cover argument parsing, path policy, page specs, log parsing, TikZ
-document assembly, Manim scene detection/output discovery, subprocess timeouts
-(Unix), and tool-level error paths. They do not need LaTeX or Manim installed.
+document assembly, Manim scene detection/output discovery, subprocess timeouts and
+cancellation, LaTeX pass handling, and tool-level error paths. They do not need LaTeX or Manim installed.
 
 ### Project structure
 

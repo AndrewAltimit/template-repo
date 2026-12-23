@@ -13,7 +13,7 @@
 //!   `xdotool` uses), and the binding is removed afterwards.
 
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use image::RgbaImage;
 use x11rb::connection::{Connection, RequestConnection};
@@ -23,14 +23,14 @@ use x11rb::protocol::randr::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ClientMessageEvent,
     ConfigureWindowAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder, InputFocus,
-    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MOTION_NOTIFY_EVENT, MapState, StackMode, Window,
-    WindowClass,
+    KEY_PRESS_EVENT, KEY_RELEASE_EVENT, KeyButMask, MOTION_NOTIFY_EVENT, MapState, StackMode,
+    Window, WindowClass,
 };
 use x11rb::protocol::xtest::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 use x11rb::{CURRENT_TIME, NONE};
 
-use super::{DesktopBackend, DesktopError, DesktopResult};
+use super::{CancelFlag, DesktopBackend, DesktopError, DesktopResult};
 use crate::imaging::{PixelLayout, framebuffer_to_rgba};
 use crate::keys::{
     Key, KeyStroke, Keymap, NamedKey, char_to_keysym, key_to_keysym, named_to_keysym,
@@ -52,6 +52,7 @@ x11rb::atom_manager! {
         _NET_CLOSE_WINDOW,
         _NET_MOVERESIZE_WINDOW,
         _NET_WM_PID,
+        _NET_FRAME_EXTENTS,
         WM_CHANGE_STATE,
         WM_PROTOCOLS,
         WM_DELETE_WINDOW,
@@ -63,6 +64,8 @@ x11rb::atom_manager! {
 /// `_NET_WM_STATE` actions.
 const NET_WM_STATE_REMOVE: u32 = 0;
 const NET_WM_STATE_ADD: u32 = 1;
+/// `_NET_MOVERESIZE_WINDOW` gravity: x/y place the frame's top-left corner.
+const NORTH_WEST_GRAVITY: u32 = 1;
 /// EWMH source indication "pager / direct user action": exempt from
 /// focus-stealing prevention.
 const SOURCE_PAGER: u32 = 2;
@@ -70,6 +73,10 @@ const SOURCE_PAGER: u32 = 2;
 const ICONIC_STATE: u32 = 3;
 /// Keysym of Shift_L.
 const SHIFT_KEYSYM: u32 = 0xffe1;
+/// Keysym of Caps_Lock.
+const CAPS_LOCK_KEYSYM: u32 = 0xffe5;
+/// How long the window manager gets to activate a window.
+const FOCUS_TIMEOUT: Duration = Duration::from_secs(1);
 /// Pause after rebinding the scratch keycode so clients process MappingNotify.
 const REMAP_SETTLE: Duration = Duration::from_millis(25);
 
@@ -223,7 +230,12 @@ impl X11Backend {
         reply.value32().map(Iterator::collect)
     }
 
+    /// EWMH features of the running window manager. The property outlives a
+    /// window manager that was killed, so it only counts while one is alive.
     fn supported(&self) -> Vec<Atom> {
+        if self.wm_check_window().is_none() {
+            return Vec::new();
+        }
         self.prop32(self.root, self.atoms._NET_SUPPORTED, AtomEnum::ATOM)
             .unwrap_or_default()
     }
@@ -300,6 +312,24 @@ impl X11Backend {
         }
     }
 
+    /// Sizes of the window manager's decorations: left, right, top, bottom.
+    fn frame_extents(&self, w: Window) -> [u32; 4] {
+        if self.wm_check_window().is_none() {
+            return [0; 4];
+        }
+        self.prop32(w, self.atoms._NET_FRAME_EXTENTS, AtomEnum::CARDINAL)
+            .and_then(|v| v.try_into().ok())
+            .unwrap_or_default()
+    }
+
+    /// The window EWMH reports as active.
+    fn ewmh_active(&self) -> Option<Window> {
+        self.prop32(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)?
+            .first()
+            .copied()
+            .filter(|w| *w != NONE)
+    }
+
     fn window_info(&self, w: Window) -> DesktopResult<WindowInfo> {
         let geom = self
             .conn
@@ -341,17 +371,23 @@ impl X11Backend {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         });
+        let [left, right, top, bottom] = self.frame_extents(w);
+        let offset = |extent: u32| i32::try_from(extent).unwrap_or(0);
         Ok(WindowInfo {
             id: w.to_string(),
             title: self.window_title(w),
             process_name,
             pid,
-            // Report the outer rectangle (including the X border), matching
-            // what ConfigureWindow positions and what xwininfo reports.
-            x: i32::from(pos.dst_x) - i32::from(geom.border_width),
-            y: i32::from(pos.dst_y) - i32::from(geom.border_width),
-            width: u32::from(geom.width) + 2 * u32::from(geom.border_width),
-            height: u32::from(geom.height) + 2 * u32::from(geom.border_width),
+            // Report the outer rectangle (X border and window manager frame),
+            // which is what move_window positions and resize_window sizes.
+            x: i32::from(pos.dst_x) - i32::from(geom.border_width) - offset(left),
+            y: i32::from(pos.dst_y) - i32::from(geom.border_width) - offset(top),
+            width: (u32::from(geom.width) + 2 * u32::from(geom.border_width))
+                .saturating_add(left)
+                .saturating_add(right),
+            height: (u32::from(geom.height) + 2 * u32::from(geom.border_width))
+                .saturating_add(top)
+                .saturating_add(bottom),
             visible: attrs.map_state == MapState::VIEWABLE && !minimized,
             minimized,
             maximized,
@@ -380,7 +416,21 @@ impl X11Backend {
             .collect())
     }
 
-    fn keymap(&self) -> DesktopResult<Keymap> {
+    /// Modifier state and active keyboard layout group (0-based).
+    fn keyboard_state(&self) -> DesktopResult<(KeyButMask, u8)> {
+        let mask = self
+            .conn
+            .query_pointer(self.root)
+            .map_err(conn_err)?
+            .reply()
+            .map_err(reply_err)?
+            .mask;
+        // XKB reports the group in bits 13 and 14 of the core state.
+        let group = (u16::from(mask) >> 13) & 3;
+        Ok((mask, u8::try_from(group).unwrap_or(0)))
+    }
+
+    fn keymap(&self, group: u8) -> DesktopResult<Keymap> {
         let count = self
             .max_keycode
             .saturating_sub(self.min_keycode)
@@ -395,6 +445,7 @@ impl X11Backend {
             self.min_keycode,
             reply.keysyms_per_keycode,
             &reply.keysyms,
+            group,
         ))
     }
 
@@ -515,7 +566,7 @@ impl DesktopBackend for X11Backend {
     fn list_windows(&self) -> DesktopResult<Vec<WindowInfo>> {
         let ids = match self
             .prop32(self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW)
-            .filter(|l| !l.is_empty())
+            .filter(|_| self.wm_check_window().is_some())
         {
             Some(list) => list,
             None => self.fallback_toplevels()?,
@@ -534,11 +585,9 @@ impl DesktopBackend for X11Backend {
     }
 
     fn get_active_window(&self) -> DesktopResult<Option<WindowInfo>> {
-        let mut active = self
-            .prop32(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW)
-            .and_then(|v| v.first().copied())
-            .filter(|w| *w != NONE);
-        if active.is_none() && self.wm_check_window().is_none() {
+        let has_wm = self.wm_check_window().is_some();
+        let mut active = if has_wm { self.ewmh_active() } else { None };
+        if !has_wm {
             // No EWMH WM: use the input focus, climbing to the top-level window.
             let focus = self
                 .conn
@@ -568,13 +617,25 @@ impl DesktopBackend for X11Backend {
 
     fn focus_window(&self, id: &str) -> DesktopResult<()> {
         let w = self.window(id)?;
-        if self.wm_check_window().is_some() {
+        if self.supported().contains(&self.atoms._NET_ACTIVE_WINDOW) {
             // Activation also de-iconifies the window.
             self.send_root_message(
                 w,
                 self.atoms._NET_ACTIVE_WINDOW,
                 [SOURCE_PAGER, CURRENT_TIME, NONE, 0, 0],
-            )
+            )?;
+            // This is only a request. Wait for it, or the caller's next
+            // keystrokes could go to the previously focused window.
+            let deadline = Instant::now() + FOCUS_TIMEOUT;
+            while self.ewmh_active() != Some(w) {
+                if Instant::now() >= deadline {
+                    return Err(DesktopError::OperationFailed(format!(
+                        "the window manager did not activate window {id}"
+                    )));
+                }
+                sleep(Duration::from_millis(10));
+            }
+            self.flush()
         } else {
             self.conn.map_window(w).map_err(conn_err)?;
             self.conn
@@ -595,8 +656,8 @@ impl DesktopBackend for X11Backend {
             .supported()
             .contains(&self.atoms._NET_MOVERESIZE_WINDOW)
         {
-            // Flags: x and y present, window gravity, source = pager.
-            let flags = (1 << 8) | (1 << 9) | (SOURCE_PAGER << 12);
+            // Flags: x and y present, source = pager.
+            let flags = NORTH_WEST_GRAVITY | (1 << 8) | (1 << 9) | (SOURCE_PAGER << 12);
             // Coordinates are signed values carried in CARD32 fields.
             self.send_root_message(
                 w,
@@ -619,8 +680,12 @@ impl DesktopBackend for X11Backend {
             .supported()
             .contains(&self.atoms._NET_MOVERESIZE_WINDOW)
         {
-            // Flags: width and height present, window gravity, source = pager.
-            let flags = (1 << 10) | (1 << 11) | (SOURCE_PAGER << 12);
+            // Flags: width and height present, source = pager.
+            let flags = NORTH_WEST_GRAVITY | (1 << 10) | (1 << 11) | (SOURCE_PAGER << 12);
+            // The message carries the client size, without the frame.
+            let [left, right, top, bottom] = self.frame_extents(w);
+            let width = width.saturating_sub(left.saturating_add(right)).max(1);
+            let height = height.saturating_sub(top.saturating_add(bottom)).max(1);
             self.send_root_message(
                 w,
                 self.atoms._NET_MOVERESIZE_WINDOW,
@@ -879,8 +944,16 @@ impl DesktopBackend for X11Backend {
 
     fn key(&self, key: Key, down: bool) -> DesktopResult<()> {
         self.require_xtest()?;
-        let km = self.keymap()?;
-        let stroke = km.lookup(key_to_keysym(key)).ok_or_else(|| {
+        let (_, group) = self.keyboard_state()?;
+        let km = self.keymap(group)?;
+        let keysym = key_to_keysym(key);
+        // With e.g. a Russian layout active, Ctrl+C is still the key labelled
+        // C on the first layout.
+        let stroke = match km.lookup(keysym) {
+            None if group != 0 => self.keymap(0)?.lookup(keysym),
+            found => found,
+        };
+        let stroke = stroke.ok_or_else(|| {
             DesktopError::InvalidInput(match key {
                 Key::Char(c) => format!(
                     "'{c}' is not on the current keyboard layout; use type_text to enter it"
@@ -908,10 +981,24 @@ impl DesktopBackend for X11Backend {
         self.flush()
     }
 
-    fn type_text(&self, text: &str, interval_ms: u64) -> DesktopResult<TypeReport> {
+    fn type_text(
+        &self,
+        text: &str,
+        interval_ms: u64,
+        cancel: &CancelFlag,
+    ) -> DesktopResult<TypeReport> {
         self.require_xtest()?;
-        let km = self.keymap()?;
+        let (state, group) = self.keyboard_state()?;
+        let km = self.keymap(group)?;
         let shift = km.lookup(SHIFT_KEYSYM).map(|s| s.keycode);
+        // Caps Lock would swap the case of every letter: switch it off while
+        // typing and back on afterwards.
+        let caps = km
+            .lookup(CAPS_LOCK_KEYSYM)
+            .filter(|_| u16::from(state) & u16::from(KeyButMask::LOCK) != 0);
+        if let Some(caps) = caps {
+            self.tap(caps, None)?;
+        }
         let scratch = km.spare_keycode();
         let mut bound: Option<u32> = None;
         let mut report = TypeReport::default();
@@ -920,6 +1007,10 @@ impl DesktopBackend for X11Backend {
         let mut result = Ok(());
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
+            if let Err(e) = cancel.check() {
+                result = Err(e);
+                break;
+            }
             if c == '\r' && chars.peek() == Some(&'\n') {
                 continue;
             }
@@ -968,6 +1059,12 @@ impl DesktopBackend for X11Backend {
         // Always remove the temporary binding.
         if let (Some(kc), Some(_)) = (scratch, bound) {
             let restored = self.bind_keycode(&km, kc, 0);
+            if result.is_ok() {
+                result = restored;
+            }
+        }
+        if let Some(caps) = caps {
+            let restored = self.tap(caps, None);
             if result.is_ok() {
                 result = restored;
             }
@@ -1023,6 +1120,6 @@ mod tests {
             .capture_region(Rect::new(0, 0, desk.width.min(64), desk.height.min(64)))
             .unwrap();
         assert!(img.width() > 0);
-        assert!(b.keymap().unwrap().lookup(0x61).is_some());
+        assert!(b.keymap(0).unwrap().lookup(0x61).is_some());
     }
 }

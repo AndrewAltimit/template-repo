@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::fonts::LoadedFont;
 use crate::render::{
-    self, AreaRect, FONT_SIZE_RANGE, Layout, MAX_TEXT_CHARS, TextStyle, fit_text, layout_at_size,
-    parse_color, sanitize_text, unsupported_chars,
+    self, AreaRect, FONT_SIZE_RANGE, Layout, MAX_TEXT_CHARS, TextStyle, fit_text, has_rtl,
+    layout_at_size, parse_color, sanitize_text, unsupported_chars,
 };
 use crate::templates::{LoadedTemplate, TemplateStore};
 
@@ -253,6 +253,13 @@ impl MemeGenerator {
                 ));
             }
 
+            if has_rtl(&text) {
+                warnings.push(format!(
+                    "'{}' contains right-to-left text, which is drawn left to right and unshaped; it will read wrong",
+                    area.id
+                ));
+            }
+
             let stroke = area.stroke_width.max(0) as f32;
             let (bw, bh) = (area.width as f32, area.height as f32);
             let layout: Layout = if let Some(&size) = req.font_size_override.get(&area.id) {
@@ -283,6 +290,13 @@ impl MemeGenerator {
                     } else {
                         " or enable auto_resize"
                     }
+                ));
+            }
+
+            if layout.split_word {
+                warnings.push(format!(
+                    "A word in '{}' is too long for its {}px wide area and was split across lines",
+                    area.id, area.width
                 ));
             }
 
@@ -339,8 +353,11 @@ impl MemeGenerator {
             // create_new: never clobber an existing file.
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
-                    file.write_all(&encoded.bytes)
-                        .map_err(|e| save_err(&path, e))?;
+                    if let Err(e) = file.write_all(&encoded.bytes) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&path); // e.g. disk full
+                        return Err(save_err(&path, e));
+                    }
                     return Ok(std::path::absolute(&path).unwrap_or(path));
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -440,31 +457,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn renders_every_shipped_template_example() {
+    fn renders_every_shipped_template_example_without_warnings() {
         let g = generator(PathBuf::from("unused"));
         for summary in g.store().summaries() {
             let t = g.store().get(&summary.id).unwrap();
-            let example = t
-                .config
-                .examples
-                .first()
-                .unwrap_or_else(|| panic!("{} has no examples", summary.id));
-            let req = MemeRequest {
-                template: summary.id.clone(),
-                texts: example.texts.clone(),
-                font_size_override: BTreeMap::new(),
-                auto_resize: true,
-            };
-            let meme = g.render(&req).unwrap();
-            assert_eq!(meme.image.dimensions(), (t.width, t.height));
-            assert_eq!(meme.areas.len(), example.texts.len(), "{}", summary.id);
-            assert!(
-                meme.areas.iter().all(|a| a.fits),
-                "{}: {:?} {:?}",
-                summary.id,
-                meme.areas,
-                meme.warnings
-            );
+            assert!(!t.config.examples.is_empty(), "{}", summary.id);
+            for example in &t.config.examples {
+                let req = MemeRequest {
+                    template: summary.id.clone(),
+                    texts: example.texts.clone(),
+                    font_size_override: BTreeMap::new(),
+                    auto_resize: true,
+                };
+                let meme = g.render(&req).unwrap();
+                assert_eq!(meme.image.dimensions(), (t.width, t.height));
+                assert_eq!(meme.areas.len(), example.texts.len(), "{}", summary.id);
+                // Fits, and respects the template's own max_chars.
+                assert!(
+                    meme.warnings.is_empty(),
+                    "{}: {:?} {:?}",
+                    summary.id,
+                    meme.areas,
+                    meme.warnings
+                );
+            }
         }
     }
 
@@ -575,6 +591,21 @@ pub(crate) mod tests {
                 .iter()
                 .any(|w| w.contains("recommends at most"))
         );
+    }
+
+    #[test]
+    fn split_words_and_rtl_text_produce_warnings() {
+        let g = generator(PathBuf::from("unused"));
+        let meme = g
+            .render(&request("ol_reliable", &[("bottom", &"x".repeat(60))]))
+            .unwrap();
+        assert!(meme.warnings.iter().any(|w| w.contains("was split")));
+        // The embedded font has Hebrew glyphs, so nothing else would warn.
+        let meme = g
+            .render(&request("ol_reliable", &[("top", "\u{5E9}\u{5DC}")]))
+            .unwrap();
+        assert_eq!(meme.warnings.len(), 1, "{:?}", meme.warnings);
+        assert!(meme.warnings[0].contains("right-to-left"));
     }
 
     #[test]

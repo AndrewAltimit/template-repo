@@ -259,6 +259,26 @@ async fn semantic_validation_happens_before_blender() {
             "end_frame",
         ),
         (
+            "render_animation",
+            json!({"project": "p", "start_frame": -2, "end_frame": 5}),
+            "start_frame",
+        ),
+        (
+            "bake_simulation",
+            json!({"project": "p", "start_frame": -2, "end_frame": 5}),
+            "start_frame",
+        ),
+        (
+            "create_blender_project",
+            json!({"name": "q", "settings": {"frame_start": 300}}),
+            "end_frame",
+        ),
+        (
+            "setup_physics",
+            json!({"project": "p", "object_name": "C", "physics_type": "fluid", "settings": {"resolution": 100000}}),
+            "settings.resolution",
+        ),
+        (
             "render_image",
             json!({"project": "p", "settings": {"samples": 0}}),
             "samples",
@@ -461,6 +481,8 @@ case "$OP" in
   create_project)
     P=$(field project_path); echo fake > "$P"
     echo 'MCP_RESULT:{"success": true, "template": "basic_scene", "objects": ["Camera"]}'; exit 0;;
+  apply_material|setup_lighting|add_primitives)
+    if grep -q colour "$ARGS"; then echo 'MCP_RESULT:{"success": true, "ignored_settings": ["colour"]}'; exit 0; fi;;
   render_image)
     OUT=$(field output_path)
     if grep -q '"frame":99' "$ARGS"; then
@@ -582,6 +604,91 @@ echo "MCP_RESULT:{\"success\": true, \"operation\": \"$OP\", \"id\": \"$ID\"}"
         assert!(started.elapsed() < Duration::from_secs(15));
     }
 
+    /// Unknown keys used to be dropped by the typed arguments, so a typo such
+    /// as "colour" was accepted without any effect or hint.
+    #[tokio::test]
+    async fn unknown_settings_reach_the_script_and_are_reported() {
+        let tmp = TempDir::new().unwrap();
+        let server = fake_server(&tmp, &[]);
+        make_project(&tmp, "p.blend");
+        for (tool, args) in [
+            (
+                "apply_material",
+                json!({"project": "p", "object_name": "C", "material": {"colour": [1, 0, 0]}}),
+            ),
+            (
+                "setup_lighting",
+                json!({"project": "p", "type": "sun", "settings": {"colour": [1, 0, 0]}}),
+            ),
+            (
+                "add_primitive_objects",
+                json!({"project": "p", "objects": [{"type": "cube", "colour": 1}]}),
+            ),
+        ] {
+            let out = body_of(call(&server, tool, args).await);
+            let notes = if tool == "setup_lighting" {
+                &out["result"]
+            } else {
+                &out
+            };
+            assert_eq!(notes["ignored_settings"], json!(["colour"]), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn edits_of_a_locked_project_give_up_with_a_reason() {
+        let tmp = TempDir::new().unwrap();
+        let server = fake_server(&tmp, &[("BLENDER_JOB_TIMEOUT_SECS", "1".to_string())]);
+        make_project(&tmp, "SLEEPME.blend");
+        let bake = body_of(call(&server, "bake_simulation", json!({"project": "SLEEPME"})).await);
+        let id = bake["job_id"].as_str().unwrap().to_string();
+        for _ in 0..40 {
+            let status = body_of(call(&server, "get_job_status", json!({"job_id": id})).await);
+            if status["status"] == "RUNNING" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let edit = call(
+            &server,
+            "add_uv_map",
+            json!({"project": "SLEEPME", "object_name": "C"}),
+        );
+        let edit = tokio::time::timeout(Duration::from_secs(10), edit)
+            .await
+            .expect("an edit must not wait for the whole bake")
+            .unwrap();
+        assert!(edit.is_error);
+        let msg = body(&edit)["error"].as_str().unwrap().to_string();
+        assert!(msg.contains("locked"), "{msg}");
+        body_of(call(&server, "cancel_job", json!({"job_id": id})).await);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_job_that_waits_for_the_project_frees_its_slot() {
+        let tmp = TempDir::new().unwrap();
+        let server = fake_server(&tmp, &[("MAX_CONCURRENT_JOBS", "2".to_string())]);
+        make_project(&tmp, "SLEEPME.blend");
+        make_project(&tmp, "p.blend");
+        let bake = json!({"project": "SLEEPME"});
+        let first = body_of(call(&server, "bake_simulation", bake.clone()).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let second = body_of(call(&server, "bake_simulation", bake).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        body_of(call(&server, "cancel_job", json!({"job_id": second["job_id"]})).await);
+        let render = body_of(call(&server, "render_image", json!({"project": "p"})).await);
+        let status = body_of(
+            call(
+                &server,
+                "get_job_status",
+                json!({"job_id": render["job_id"], "wait_seconds": 10}),
+            )
+            .await,
+        );
+        assert_eq!(status["status"], "COMPLETED", "{status}");
+        body_of(call(&server, "cancel_job", json!({"job_id": first["job_id"]})).await);
+    }
+
     #[tokio::test]
     async fn render_job_completes_with_output_path() {
         let tmp = TempDir::new().unwrap();
@@ -701,5 +808,330 @@ echo "MCP_RESULT:{\"success\": true, \"operation\": \"$OP\", \"id\": \"$ID\"}"
         body_of(call(&server, "cancel_job", json!({"job_id": first["job_id"]})).await);
         let status = body_of(call(&server, "get_job_status", json!({"job_id": second_id})).await);
         assert_eq!(status["status"], "CANCELLED");
+    }
+}
+
+/// Every enum value offered in a schema must be handled by the script that
+/// receives it (compared as quoted literals, ignoring case because the scripts
+/// normalise some values with `upper()`).
+#[test]
+fn scripts_know_every_enum_value() {
+    use crate::types::*;
+    let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let cases: &[(&str, &[&str])] = &[
+        ("scene_builder.py", ProjectTemplate::ALL),
+        ("scene_builder.py", PrimitiveType::ALL),
+        ("scene_builder.py", LightingType::ALL),
+        ("scene_builder.py", MaterialType::ALL),
+        ("scene_builder.py", TextureType::ALL),
+        ("scene_builder.py", ProjectionType::ALL),
+        ("scene_builder.py", CompositorSetup::ALL),
+        ("scene_builder.py", OptimizationType::ALL),
+        ("scene_builder.py", ImportFormat::ALL),
+        ("scene_builder.py", ExportFormat::ALL),
+        ("render.py", VideoFormat::ALL),
+        ("physics_sim.py", PhysicsType::ALL),
+        ("modifiers.py", ModifierType::ALL),
+        ("particles.py", SmokeType::ALL),
+        ("particles.py", ParticleType::ALL),
+        ("environment.py", EnvironmentType::ALL),
+        ("geometry_nodes.py", GeometryNodeSetup::ALL),
+        ("quick_effects.py", FurDensity::ALL),
+        ("advanced_objects.py", AdvancedPrimitiveType::ALL),
+    ];
+    for (script, values) in cases {
+        let source = std::fs::read_to_string(scripts.join(script))
+            .unwrap()
+            .to_ascii_lowercase();
+        for value in *values {
+            let literal = format!("\"{}\"", value.to_ascii_lowercase());
+            assert!(source.contains(&literal), "{script} lacks {literal}");
+        }
+    }
+}
+
+/// Runs the scripts in a real Blender (4.2+). Not part of the default run:
+///
+/// ```text
+/// BLENDER_PATH=/path/to/blender cargo test real_blender -- --ignored
+/// ```
+///
+/// Uses Cycles only, so no OpenGL/EGL is needed.
+mod real_blender {
+    use super::*;
+    use std::time::Duration;
+
+    fn real_server(tmp: &TempDir) -> BlenderServer {
+        let blender = std::env::var("BLENDER_PATH").expect("set BLENDER_PATH");
+        server_with(tmp, &[("BLENDER_PATH", blender)])
+    }
+
+    async fn ok(server: &BlenderServer, tool: &str, args: Value) -> Value {
+        body_of(call(server, tool, args).await)
+    }
+
+    async fn failure(server: &BlenderServer, tool: &str, args: Value) -> String {
+        let result = call(server, tool, args).await.unwrap();
+        assert!(result.is_error, "{tool} should have failed: {result:?}");
+        body(&result)["error"].as_str().unwrap().to_string()
+    }
+
+    async fn job(server: &BlenderServer, tool: &str, args: Value) -> Value {
+        let started = ok(server, tool, args).await;
+        let id = &started["job_id"];
+        let wait = json!({"job_id": id, "wait_seconds": 240});
+        let status = ok(server, "get_job_status", wait).await;
+        assert_eq!(status["status"], "COMPLETED", "{tool}: {status}");
+        ok(server, "get_job_result", json!({"job_id": id})).await
+    }
+
+    async fn failed_job(server: &BlenderServer, tool: &str, args: Value) -> String {
+        let started = ok(server, tool, args).await;
+        let args = json!({"job_id": started["job_id"], "wait_seconds": 240});
+        let status = ok(server, "get_job_status", args).await;
+        assert_eq!(status["status"], "FAILED", "{tool}: {status}");
+        status["error"].as_str().unwrap().to_string()
+    }
+
+    async fn scene(server: &BlenderServer, name: &str, objects: Value) {
+        let settings = json!({"resolution": [32, 32], "frame_end": 4});
+        let args = json!({"name": name, "template": "basic_scene", "settings": settings});
+        ok(server, "create_blender_project", args).await;
+        let args = json!({"project": name, "objects": objects});
+        ok(server, "add_primitive_objects", args).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs BLENDER_PATH"]
+    async fn fluid_bakes_cover_the_range_per_project_and_can_be_repeated() {
+        let tmp = TempDir::new().unwrap();
+        let server = real_server(&tmp);
+        for project in ["one", "two"] {
+            scene(&server, project, json!([{"type": "cube", "name": "C"}])).await;
+            let args =
+                json!({"project": project, "object_names": ["C", "Nope"], "domain_resolution": 16});
+            let out = ok(&server, "quick_smoke", args).await;
+            assert_eq!(out["result"]["skipped"], json!(["Nope"]));
+        }
+        for (project, start, end) in [("one", 1, 4), ("two", 1, 2), ("one", 1, 3), ("one", 2, 6)] {
+            let args = json!({"project": project, "start_frame": start, "end_frame": end});
+            job(&server, "bake_simulation", args).await;
+            let bakes = fluid_bakes(&tmp, project);
+            assert_eq!(bakes.len(), 1, "{project}: the old bake must go: {bakes:?}");
+            assert_eq!(bakes[0].1, end - start + 1, "{project} {start}-{end}");
+        }
+    }
+
+    /// `(directory, number of baked frames)` of every fluid bake of a project.
+    fn fluid_bakes(tmp: &TempDir, project: &str) -> Vec<(std::path::PathBuf, usize)> {
+        let entries = |dir: &std::path::Path| {
+            std::fs::read_dir(dir)
+                .map(|found| found.map(|e| e.unwrap().path()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        entries(&tmp.path().join("projects/fluid_cache").join(project))
+            .iter()
+            .flat_map(|domain| entries(domain))
+            .filter(|dir| dir.join(".mcp_blender_bake").is_file())
+            .map(|dir| (dir.clone(), entries(&dir.join("data")).len()))
+            .collect()
+    }
+
+    /// Emitters without physics have nothing to bake and Blender never flags
+    /// dynamic hair as baked; both used to fail the whole job. A fluid domain
+    /// that cannot be baked must not cost the other bakes either.
+    #[tokio::test]
+    #[ignore = "needs BLENDER_PATH"]
+    async fn what_can_be_baked_is_saved_and_the_rest_is_a_warning() {
+        let tmp = TempDir::new().unwrap();
+        let server = real_server(&tmp);
+        let names = ["Cloth", "Still", "Hair", "Emitter", "Smoke"];
+        let cubes: Vec<_> = names
+            .iter()
+            .map(|n| json!({"type": "cube", "name": n}))
+            .collect();
+        scene(&server, "b", json!(cubes)).await;
+        let still = json!({"project": "b", "object_name": "Still", "particle_type": "emitter",
+            "settings": {"count": 5, "physics_type": "NO"}});
+        ok(&server, "add_particle_system", still).await;
+        let bake = json!({"project": "b", "end_frame": 3});
+        let error = failed_job(&server, "bake_simulation", bake.clone()).await;
+        assert!(error.contains("Nothing to bake"), "{error}");
+
+        let args = json!({"project": "b", "object_names": ["Smoke"], "domain_resolution": 16});
+        ok(&server, "quick_smoke", args).await;
+        // Nothing can be written below a file.
+        let blocker = tmp.path().join("projects/fluid_cache");
+        std::fs::write(&blocker, b"").unwrap();
+        let error = failed_job(&server, "bake_simulation", bake.clone()).await;
+        assert!(error.contains("Smoke Domain"), "{error}");
+
+        let args = json!({"project": "b", "object_name": "Cloth", "physics_type": "cloth"});
+        ok(&server, "setup_physics", args).await;
+        let hair = json!({"project": "b", "object_name": "Hair", "particle_type": "hair",
+            "settings": {"count": 5, "use_dynamics": true}});
+        ok(&server, "add_particle_system", hair).await;
+        let emitter = json!({"project": "b", "object_name": "Emitter", "particle_type": "emitter",
+            "settings": {"count": 5}});
+        ok(&server, "add_particle_system", emitter).await;
+        let out = job(&server, "bake_simulation", bake.clone()).await;
+        let point_caches = json!(["cloth", "hair", "particles"]);
+        assert_eq!(out["result"]["baked"], point_caches, "{out}");
+        let warning = out["result"]["warning"].as_str().unwrap();
+        assert!(warning.contains("Smoke Domain"), "{warning}");
+
+        std::fs::remove_file(&blocker).unwrap();
+        let out = job(&server, "bake_simulation", bake).await;
+        assert_eq!(
+            out["result"]["baked"],
+            json!(["cloth", "hair", "particles", "fluid:Smoke Domain"])
+        );
+        assert!(out["result"].get("warning").is_none(), "{out}");
+        assert_eq!(fluid_bakes(&tmp, "b")[0].1, 3);
+    }
+
+    /// The saved project refers to the earlier bake until a new one is done.
+    #[tokio::test]
+    #[ignore = "needs BLENDER_PATH"]
+    async fn cancelled_fluid_bake_keeps_the_earlier_one() {
+        let tmp = TempDir::new().unwrap();
+        let server = real_server(&tmp);
+        scene(&server, "c", json!([{"type": "cube", "name": "C"}])).await;
+        let args = json!({"project": "c", "object_names": ["C"], "domain_resolution": 16});
+        ok(&server, "quick_smoke", args).await;
+        let bake = |end: u32| json!({"project": "c", "end_frame": end});
+        job(&server, "bake_simulation", bake(3)).await;
+        let first = fluid_bakes(&tmp, "c");
+        assert_eq!(first.len(), 1);
+        // A directory that only looks like ours has no marker.
+        let foreign = first[0].0.with_file_name("bake_by_hand");
+        std::fs::create_dir(&foreign).unwrap();
+
+        let started = ok(&server, "bake_simulation", bake(5000)).await;
+        let mut partial = false;
+        for _ in 0..600 {
+            partial = fluid_bakes(&tmp, "c")
+                .iter()
+                .any(|b| b.0 != first[0].0 && b.1 > 0);
+            if partial {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(partial, "the second bake never wrote a frame");
+        let id = json!({"job_id": started["job_id"]});
+        ok(&server, "cancel_job", id).await;
+        assert!(fluid_bakes(&tmp, "c").contains(&first[0]));
+
+        job(&server, "bake_simulation", bake(4)).await;
+        let last = fluid_bakes(&tmp, "c");
+        assert_eq!(last.len(), 1, "leftovers must go: {last:?}");
+        assert_ne!(last[0].0, first[0].0);
+        assert_eq!(last[0].1, 4);
+        assert!(foreign.is_dir());
+    }
+
+    /// Names differing only in a space and an underscore used to share a file.
+    #[tokio::test]
+    #[ignore = "needs BLENDER_PATH"]
+    async fn similar_names_do_not_share_files() {
+        let tmp = TempDir::new().unwrap();
+        let server = real_server(&tmp);
+        let cubes = json!([{"type": "cube", "name": "A"}, {"type": "cube", "name": "B"}]);
+        scene(&server, "s", cubes).await;
+        for (object, name) in [("A", "Tank A"), ("B", "Tank_A")] {
+            let args = json!({"project": "s", "object_name": object,
+                "settings": {"domain_name": name, "resolution": 16}});
+            ok(&server, "add_smoke_simulation", args).await;
+        }
+        let args = json!({"project": "s", "end_frame": 2});
+        job(&server, "bake_simulation", args).await;
+        let bakes = fluid_bakes(&tmp, "s");
+        assert_eq!(bakes.len(), 2, "{bakes:?}");
+        assert_ne!(bakes[0].0.parent(), bakes[1].0.parent());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs BLENDER_PATH"]
+    async fn webm_and_batch_renders_write_their_files() {
+        let tmp = TempDir::new().unwrap();
+        let server = real_server(&tmp);
+        scene(&server, "r", json!([{"type": "cube"}])).await;
+        let camera = "../../../esc{a}#";
+        let args = json!({"project": "r", "camera_name": camera});
+        ok(&server, "setup_camera", args).await;
+        let settings = json!({"engine": "CYCLES", "samples": 1, "denoise": false});
+        let mut video = settings.clone();
+        video["format"] = json!("WEBM");
+        let args = json!({"project": "r", "end_frame": 2, "settings": video});
+        let out = job(&server, "render_animation", args).await;
+        assert!(std::path::Path::new(out["output_path"].as_str().unwrap()).is_file());
+
+        // "Tank A" and "Tank_A" used to be written to the same file.
+        let mut cameras = vec![camera, "Camera"];
+        for name in ["Tank A", "Tank_A"] {
+            let args = json!({"project": "r", "camera_name": name});
+            ok(&server, "setup_camera", args).await;
+            cameras.push(name);
+        }
+        let args = json!({"project": "r", "cameras": cameras, "settings": settings});
+        job(&server, "batch_render", args).await;
+        let batch = tmp.path().join("outputs/batch");
+        let job_dir = std::fs::read_dir(&batch).unwrap().next().unwrap().unwrap();
+        assert_eq!(std::fs::read_dir(job_dir.path()).unwrap().count(), 4);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs BLENDER_PATH"]
+    async fn mistakes_are_reported_instead_of_ignored() {
+        let tmp = TempDir::new().unwrap();
+        let server = real_server(&tmp);
+        let cubes = json!([{"type": "cube", "name": "A"}, {"type": "cube", "name": "B"}]);
+        scene(&server, "m", cubes).await;
+
+        let args =
+            json!({"project": "m", "object_name": "A", "material": {"type": "metal", "colour": 1}});
+        let out = ok(&server, "apply_material", args).await;
+        assert_eq!(out["ignored_settings"], json!(["colour"]));
+
+        let args = json!({"project": "m", "object_names": ["A", "Nope"], "target_name": "A"});
+        assert!(
+            failure(&server, "join_objects", args)
+                .await
+                .contains("Nope")
+        );
+        let args = json!({"project": "m", "object_name": "A", "constraint_type": "TRACK_TO", "target_object": "Nope"});
+        assert!(
+            failure(&server, "add_constraint", args)
+                .await
+                .contains("Nope")
+        );
+        let args = json!({"project": "m", "object_name": "A", "node_setup": "proximity_mask"});
+        let error = failure(&server, "create_geometry_nodes", args).await;
+        assert!(error.contains("target_object"), "{error}");
+        let args = json!({"project": "m", "end_frame": 3});
+        let bake = ok(&server, "bake_simulation", args).await;
+        let args = json!({"job_id": bake["job_id"], "wait_seconds": 60});
+        let status = ok(&server, "get_job_status", args).await;
+        assert!(
+            status["error"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing to bake")
+        );
+
+        // A and B have the same shape but not the same material.
+        let args = json!({"project": "m", "optimization_type": "INSTANCE_OPTIMIZATION"});
+        let out = ok(&server, "optimize_scene", args).await;
+        assert_eq!(out["result"]["objects_instanced"], json!([]));
+
+        let args = json!({"project": "m", "parent_name": "A", "children": ["B"]});
+        ok(&server, "parent_objects", args).await;
+        let args = json!({"project": "m", "parent_name": "B", "children": ["A"]});
+        assert!(
+            failure(&server, "parent_objects", args)
+                .await
+                .contains("loop")
+        );
     }
 }

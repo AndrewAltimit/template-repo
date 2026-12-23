@@ -2,7 +2,7 @@
 //! frames, animated GIF, and texture atlas (PNG + JSON metadata).
 //!
 //! Every tool writes its files into the server's output directory (plain
-//! file names only) and, unless `inline=false` or the image is larger than
+//! file names only) and, unless `inline=false` or the images exceed
 //! [`MAX_INLINE_BYTES`], also returns the image inline as base64.
 //! Compositing happens under a read lock; encoding and file I/O run after the
 //! lock is released, with encoding on the blocking thread pool.
@@ -21,7 +21,7 @@ use crate::persist;
 use crate::render;
 use crate::types::{LoopMode, OverlayOptions};
 
-/// Images larger than this (encoded) are written to disk but not inlined.
+/// Encoded image bytes one call may return inline; the rest is only on disk.
 pub const MAX_INLINE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Encode on the blocking pool.
@@ -41,18 +41,28 @@ async fn write(ctx: &Ctx, filename: &str, bytes: Vec<u8>) -> Result<String> {
 }
 
 /// Build a result: JSON metadata text plus optional inline images.
-fn result(meta: Value, images: Vec<(Vec<u8>, &str)>, inline: bool) -> Result<ToolResult> {
-    let mut content = vec![Content::json(&meta)?];
+///
+/// Images are inlined in order until [`MAX_INLINE_BYTES`] in total is used up;
+/// `inline_omitted` counts the ones left out.
+fn result(mut meta: Value, images: Vec<(Vec<u8>, &str)>, inline: bool) -> Result<ToolResult> {
+    let mut content = Vec::new();
     if inline {
+        let mut budget = MAX_INLINE_BYTES;
+        let total = images.len();
         for (bytes, mime) in images {
-            if bytes.len() <= MAX_INLINE_BYTES {
+            if let Some(left) = budget.checked_sub(bytes.len()) {
+                budget = left;
                 content.push(Content::Image {
                     data: render::to_base64(&bytes),
                     mime_type: mime.to_string(),
                 });
             }
         }
+        if content.len() < total {
+            meta["inline_omitted"] = json!(total - content.len());
+        }
     }
+    content.insert(0, Content::json(&meta)?);
     Ok(ToolResult::with_content(content))
 }
 
@@ -236,11 +246,19 @@ fn animation_frames(
     anim_key: &str,
     scale: u32,
 ) -> std::result::Result<(crate::types::AnimationDef, Vec<FrameImage>), String> {
+    if scale == 0 || scale > render::MAX_SCALE {
+        return Err(format!("scale must be between 1 and {}", render::MAX_SCALE));
+    }
     let ai = engine::resolve_animation(p, anim_key)?;
     let anim = p.animations[ai].clone();
     if anim.frames.is_empty() {
         return Err(format!("Animation '{}' has no frames", anim.name));
     }
+    render::check_total_pixels(anim.frames.iter().filter_map(|f| {
+        let s = p.sprites.iter().find(|s| s.id == f.sprite_id)?;
+        let (_, _, w, h) = engine::sprite_pixel_bounds(p, s);
+        Some((w.saturating_mul(scale), h.saturating_mul(scale)))
+    }))?;
     let sheet = render::composite(p);
     let mut out = Vec::with_capacity(anim.frames.len());
     for (i, f) in anim.frames.iter().enumerate() {
@@ -395,15 +413,17 @@ sprite_tool! {
             let fname = files::output_name(a.filename.as_deref(), &format!("{}_{}", a.name, anim.name), "gif")
                 .map_err(invalid)?;
             let mut seq: Vec<(RgbaImage, u32)> =
-                frames.iter().map(|f| (f.img.clone(), f.duration_ms)).collect();
-            if anim.loop_mode == LoopMode::PingPong && seq.len() > 2 {
-                let back: Vec<(RgbaImage, u32)> = seq[1..seq.len() - 1].iter().rev().cloned().collect();
-                seq.extend(back);
-            }
-            let frame_count = seq.len();
+                frames.into_iter().map(|f| (f.img, f.duration_ms)).collect();
             // GIF frames must share one size; pad smaller frames (top-left aligned).
             let w = seq.iter().map(|f| f.0.width()).max().unwrap_or(1);
             let h = seq.iter().map(|f| f.0.height()).max().unwrap_or(1);
+            let ping_pong = anim.loop_mode == LoopMode::PingPong && seq.len() > 2;
+            let gif_frames = if ping_pong { 2 * seq.len() - 2 } else { seq.len() };
+            render::check_total_pixels(std::iter::repeat_n((w, h), gif_frames)).map_err(invalid)?;
+            if ping_pong {
+                let back: Vec<(RgbaImage, u32)> = seq[1..seq.len() - 1].iter().rev().cloned().collect();
+                seq.extend(back);
+            }
             let seq: Vec<(RgbaImage, u32)> = seq
                 .into_iter()
                 .map(|(img, ms)| {
@@ -425,7 +445,7 @@ sprite_tool! {
                     "file": file,
                     "animation": anim.name,
                     "loop_mode": anim.loop_mode,
-                    "gif_frames": frame_count,
+                    "gif_frames": gif_frames,
                     "width": w,
                     "height": h,
                     "bytes": gif.len()

@@ -28,9 +28,13 @@ Input handling:
 - **Files** must be inside an allowed directory: `outputs/`, `/tmp`, the OS
   temp directory, or directories listed in `VIRTUAL_CHARACTER_AUDIO_DIRS`
   (OS path-list syntax). Paths are canonicalized, so `..` and symlinks cannot
-  escape. The ElevenLabs container path `/tmp/elevenlabs_audio/<file>` is
+  escape. Windows network shares (`\\host\share`) work only when listed in
+  that variable. The ElevenLabs container path `/tmp/elevenlabs_audio/<file>` is
   mapped to `outputs/elevenlabs_speech/<file>`.
-- **URLs** are downloaded with a 30 s timeout; HTML responses are rejected.
+- **URLs** are downloaded with a 30 s timeout and at most 5 redirects; HTML
+  responses are rejected. Servers on this machine or the LAN are allowed, but
+  a redirect from a public server to one is not. Link-local addresses (cloud
+  metadata services) are always refused.
 - **All sources** are limited to 50 MB and validated (not HTML, recognizable
   audio or large enough to be raw PCM).
 
@@ -40,11 +44,15 @@ VRCEmote 4 (cheer). An emote that is already showing is not toggled off.
 
 Playback (VRChat backend):
 
-- `audio_playback=local` (default when `remote_host` is loopback): the clip
-  is played with VLC (device `VoiceMeeter Input` by default), ffplay, or
+- `audio_playback=local` (default when `remote_host` is loopback): the clip is
+  played with VLC (device `VoiceMeeter Input` by default), ffplay, or
   PowerShell `SoundPlayer` (WAV only) on Windows; ffplay, paplay or aplay on
-  Linux. The call returns as soon as playback starts; the player is killed if
-  it runs longer than 1.5 x duration + 5 s (10 min if unknown).
+  Linux (paplay first when `audio_device` is set). `notes` says when the clip
+  is not on the requested device. The call returns as soon as playback starts;
+  the player is killed if it runs longer than 1.5 x duration + 5 s (10 min if
+  unknown).
+- `reset`, `panic_reset`, `stop_sequence` (also after the sequence has ended)
+  and disconnecting stop clips that are playing.
 - `/avatar/parameters/AudioPlaying` is set to 1 and back to 0 when playback
   ends (or after `duration`, or 10 s when unknown and not played locally).
 - The response reports what actually happened:
@@ -93,12 +101,11 @@ tool returns immediately.
 | `movement` | `movement_params` | Movement / `avatar_params` (validated when added) |
 | `audio` | `audio_data` (+ `audio_format`, `text`, `expression_tags`, `sample_rate`) | Same as `play_audio`. Audio is loaded and validated when the event is added; `duration` defaults to the clip length. |
 | `wait` | `wait_duration` | Timeline marker: extends the sequence to `timestamp + wait_duration`. Other events are absolutely timed and are **not** shifted. |
-| `parallel` | `parallel_events` (list of events) | Children fire together at the parent's timestamp (nesting depth <= 3, <= 32 children). |
+| `parallel` | `parallel_events` (list of events) | Children fire together at the parent's timestamp and cannot have their own (nesting depth <= 3, <= 32 children). |
 
-Validation happens in `add_sequence_event`: unknown emotions/gestures,
-wrong types, negative timestamps and missing required fields are rejected
-with a message instead of being silently dropped. A sequence holds at most
-1000 events.
+Validation happens in `add_sequence_event`: unknown emotions/gestures, unknown
+or missing fields, wrong types, and times that are negative or above 86400 s
+are rejected with a message. A sequence holds at most 1000 events.
 
 ### Playback behavior
 
@@ -106,9 +113,11 @@ with a message instead of being silently dropped. A sequence holds at most
 - `start_time` skips events before that offset.
 - `loop: true` repeats until stopped; each pass lasts at least 0.1 s.
 - `pause_sequence` freezes the sequence clock (including in-progress waits);
-  `resume_sequence` continues from the same position.
-- `stop_sequence` stops playback but keeps the sequence for replay;
-  `panic_reset` stops and discards it and resets the avatar.
+  `resume_sequence` continues from the same position. A clip that is already
+  playing is not paused.
+- `stop_sequence` stops playback and audio but keeps the sequence for replay
+  and leaves the avatar as it is; `panic_reset` stops and discards it and
+  resets the avatar.
 - `create_sequence` with `interrupt_current: true` (default) stops current
   playback. Editing the sequence during playback does not affect the running
   pass (playback uses a snapshot).

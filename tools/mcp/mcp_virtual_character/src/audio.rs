@@ -4,12 +4,13 @@
 //! - Resolve `play_audio` input (file path, http(s) URL, data URL, raw base64)
 //!   into bytes, with size limits, timeouts and path allow-listing.
 //! - Detect/validate the audio container from magic bytes and estimate its
-//!   duration (WAV header, CBR MP3 frame header).
+//!   duration (WAV header, first MP3 frame including its Xing/Info tag).
 //! - Play audio on the local machine through an external player (VLC,
 //!   ffplay, PowerShell `SoundPlayer`, paplay/aplay) without blocking the
 //!   caller: playback runs in a background task that enforces a maximum
-//!   runtime and removes the temporary file afterwards.
+//!   runtime, can be stopped, and removes the temporary file afterwards.
 
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -28,6 +29,9 @@ pub const MAX_AUDIO_SIZE: usize = 50 * 1024 * 1024;
 
 /// Total timeout for downloading audio from a URL.
 pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Redirects followed while downloading audio.
+const MAX_REDIRECTS: usize = 5;
 
 /// Playback is killed after this long if no duration hint is available.
 pub const DEFAULT_MAX_PLAYBACK: Duration = Duration::from_secs(600);
@@ -176,13 +180,14 @@ impl AudioValidator {
 
     /// Estimate the duration of an audio payload in seconds.
     ///
-    /// Supports WAV (exact, from the header) and MP3 (assumes constant
-    /// bitrate from the first frame header, which matches ElevenLabs output).
+    /// Supports WAV (exact, from the header) and MP3 (exact with a Xing/Info
+    /// tag, else assuming the first frame's bitrate is constant, which matches
+    /// ElevenLabs output).
     /// Returns `None` if the duration cannot be determined.
     pub fn estimate_duration(data: &[u8], format: AudioFormat) -> Option<f64> {
         match format {
             AudioFormat::Wav => wav_duration(data),
-            AudioFormat::Mp3 => mp3_cbr_duration(data),
+            AudioFormat::Mp3 => mp3_duration(data),
             _ => None,
         }
     }
@@ -220,8 +225,31 @@ fn wav_duration(data: &[u8]) -> Option<f64> {
     None
 }
 
-/// Duration of an MP3 payload assuming a constant bitrate.
-fn mp3_cbr_duration(data: &[u8]) -> Option<f64> {
+/// Duration from the frame count that VBR encoders store in a Xing/Info tag
+/// inside the first frame. `frame` starts at the frame header.
+fn xing_duration(frame: &[u8], mpeg1: bool, version_bits: u8) -> Option<f64> {
+    let mono = frame.get(3)? >> 6 == 3;
+    let side_info = match (mpeg1, mono) {
+        (true, false) => 32,
+        (true, true) | (false, false) => 17,
+        (false, true) => 9,
+    };
+    let tag = frame.get(4 + side_info..4 + side_info + 12)?;
+    if !(tag.starts_with(b"Xing") || tag.starts_with(b"Info")) || tag[7] & 1 == 0 {
+        return None;
+    }
+    let frames = u32::from_be_bytes(tag[8..12].try_into().ok()?);
+    let base_rate = [44_100u32, 48_000, 32_000].get((frame[2] as usize >> 2) & 3)?;
+    let (rate, samples) = match version_bits {
+        3 => (*base_rate, 1152.0),
+        2 => (base_rate / 2, 576.0),
+        _ => (base_rate / 4, 576.0),
+    };
+    (frames > 0).then(|| frames as f64 * samples / rate as f64)
+}
+
+/// Duration of an MP3 payload.
+fn mp3_duration(data: &[u8]) -> Option<f64> {
     let mut offset = 0usize;
     if data.len() >= 10 && data.starts_with(b"ID3") {
         // Syncsafe 28-bit size, excluding the 10-byte header.
@@ -250,6 +278,9 @@ fn mp3_cbr_duration(data: &[u8]) -> Option<f64> {
                 } else {
                     V2_L3[bitrate_index]
                 };
+                if let Some(d) = xing_duration(&data[i..], version_bits == 3, version_bits) {
+                    return Some(d);
+                }
                 let audio_bytes = data.len() - i;
                 return Some(audio_bytes as f64 * 8.0 / (kbps as f64 * 1000.0));
             }
@@ -297,6 +328,16 @@ pub enum AudioInputKind {
     Base64,
 }
 
+/// Whether Windows would contact another machine to open `path`
+/// (`\\\\host\\share\\...`, also spelled `//host/share/...`).
+fn is_network_path(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    match p.strip_prefix("//?/") {
+        Some(verbatim) => verbatim.to_ascii_lowercase().starts_with("unc/"),
+        None => p.starts_with("//"),
+    }
+}
+
 /// Classify a `play_audio` input string.
 ///
 /// Base64 may legitimately start with `/` (an MPEG frame sync `0xFFFx`
@@ -320,7 +361,10 @@ pub fn classify_audio_input(input: &str) -> AudioInputKind {
             .unwrap_or(false);
         let windows_like = s.contains('\\')
             || (s.len() > 2 && s.as_bytes()[1] == b':' && s.as_bytes()[0].is_ascii_alphabetic());
-        if has_audio_ext || windows_like || s.starts_with("./") || Path::new(s).is_file() {
+        // Base64 of an MPEG frame starts with "//", which on Windows names a
+        // network host: do not probe for it.
+        let exists = || !(cfg!(windows) && is_network_path(s)) && Path::new(s).is_file();
+        if has_audio_ext || windows_like || s.starts_with("./") || exists() {
             return AudioInputKind::FilePath;
         }
     }
@@ -393,6 +437,15 @@ impl AudioPathValidator {
             .any(|root| resolved.starts_with(root))
     }
 
+    /// Whether `path` is on a network share that no allowed directory names.
+    ///
+    /// Decided from the text alone: merely checking that such a file exists
+    /// makes Windows log in to the named host with the user's credentials.
+    fn is_foreign_share(&self, path: &Path) -> bool {
+        is_network_path(&path.to_string_lossy())
+            && !self.allowed_paths.iter().any(|root| path.starts_with(root))
+    }
+
     /// Resolve an audio path (applying container path mappings) to an
     /// existing, allowed file.
     pub fn resolve_audio_path(&self, audio_path: &str) -> Result<PathBuf, String> {
@@ -402,6 +455,9 @@ impl AudioPathValidator {
             if let Some(idx) = normalized.find(container_path) {
                 let rest = &normalized[idx + container_path.len()..];
                 let candidate = PathBuf::from(host_path).join(rest);
+                if cfg!(windows) && self.is_foreign_share(&candidate) {
+                    continue;
+                }
                 if candidate.is_file() && self.is_path_allowed(&candidate) {
                     return Ok(candidate);
                 }
@@ -409,6 +465,12 @@ impl AudioPathValidator {
         }
 
         let file_path = PathBuf::from(audio_path);
+        if cfg!(windows) && self.is_foreign_share(&file_path) {
+            return Err(format!(
+                "Path not in allowed directories: {audio_path} is on a network share (add its \
+                 directory to {AUDIO_DIRS_ENV} to allow it)"
+            ));
+        }
         if !file_path.exists() {
             return Err(format!("Audio file not found: {}", audio_path));
         }
@@ -431,33 +493,130 @@ impl AudioPathValidator {
     }
 }
 
-/// Download audio from URLs with validation, timeouts and a size cap.
-pub struct AudioDownloader {
-    client: reqwest::Client,
-}
-
-impl Default for AudioDownloader {
-    fn default() -> Self {
-        Self::new()
+/// Addresses audio is never downloaded from: link-local (cloud metadata
+/// services live there), unspecified, multicast and broadcast.
+fn is_forbidden_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()
+        },
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.segments()[0] & 0xffc0 == 0xfe80
+                // The IPv6 address of the AWS metadata service.
+                || v6.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+        },
     }
 }
+
+/// Whether an address belongs to this machine or a private network.
+fn is_internal_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            // 100.64.0.0/10 is shared address space (carrier NAT, VPNs).
+            v4.is_loopback() || v4.is_private() || (a == 100 && b & 0xc0 == 64)
+        },
+        IpAddr::V6(v6) => v6.is_loopback() || v6.segments()[0] & 0xfe00 == 0xfc00,
+    }
+}
+
+/// Check the addresses of one download hop. `from_public` tells whether an
+/// earlier hop was a public host; returns the value for the next hop.
+///
+/// The caller may name a server on this machine or the LAN, but a public
+/// server must not be able to redirect the download to one.
+fn check_hop(host: &str, addrs: &[SocketAddr], from_public: bool) -> Result<bool, String> {
+    if addrs.is_empty() {
+        return Err(format!("no address for {host}"));
+    }
+    if addrs.iter().any(|a| is_forbidden_ip(a.ip())) {
+        return Err(format!(
+            "refusing to download from {host} (link-local or reserved address)"
+        ));
+    }
+    let internal = addrs.iter().any(|a| is_internal_ip(a.ip()));
+    if internal && from_public {
+        return Err(format!(
+            "refusing a redirect from a public server to {host} (internal address)"
+        ));
+    }
+    Ok(from_public || !internal)
+}
+
+/// Client for one hop: follows no redirects and connects only to `addrs`, so
+/// the host cannot resolve to something else after it was checked.
+fn hop_client(host: &str, addrs: &[SocketAddr]) -> reqwest::Result<reqwest::Client> {
+    let builder = || {
+        reqwest::Client::builder()
+            .timeout(DOWNLOAD_TIMEOUT)
+            .connect_timeout(mcp_core::http::DEFAULT_CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(host, addrs)
+    };
+    // Building fails without CA certificates (slim containers); http:// URLs
+    // still work then.
+    builder()
+        .build()
+        .or_else(|_| builder().tls_certs_only([]).build())
+}
+
+/// Download audio from URLs with validation, timeouts and a size cap.
+#[derive(Debug, Default)]
+pub struct AudioDownloader;
 
 impl AudioDownloader {
     /// Create a new audio downloader (30 s total timeout, 10 s connect).
     pub fn new() -> Self {
-        let client = mcp_core::http::build_client_or_default(DOWNLOAD_TIMEOUT);
-        Self { client }
+        Self
     }
 
     /// Download audio from URL with validation.
     pub async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
-        let mut response = self
-            .client
-            .get(url)
-            .send()
+        tokio::time::timeout(DOWNLOAD_TIMEOUT, Self::fetch(url))
             .await
-            .map_err(|e| format!("Download error: {}", e))?;
+            .map_err(|_| {
+                format!(
+                    "Download error: timed out after {} s",
+                    DOWNLOAD_TIMEOUT.as_secs()
+                )
+            })?
+    }
 
+    async fn fetch(url: &str) -> Result<Vec<u8>, String> {
+        let fail = |e: &dyn std::fmt::Display| format!("Download error: {e}");
+        let mut url = reqwest::Url::parse(url).map_err(|e| fail(&e))?;
+        let mut from_public = false;
+        for _ in 0..=MAX_REDIRECTS {
+            let host = url.host_str().unwrap_or_default().to_string();
+            let target = url.clone();
+            let addrs = tokio::task::spawn_blocking(move || target.socket_addrs(|| None))
+                .await
+                .map_err(|e| fail(&e))?
+                .map_err(|e| fail(&format!("cannot resolve {host}: {e}")))?;
+            from_public = check_hop(&host, &addrs, from_public).map_err(|e| fail(&e))?;
+            let response = hop_client(&host, &addrs)
+                .map_err(|e| fail(&e))?
+                .get(url.clone())
+                .send()
+                .await
+                .map_err(|e| fail(&e))?;
+            if !response.status().is_redirection() {
+                return Self::read_body(response).await;
+            }
+            url = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|location| url.join(location).ok())
+                .filter(|u| matches!(u.scheme(), "http" | "https"))
+                .ok_or_else(|| format!("HTTP {} without a usable Location", response.status()))?;
+        }
+        Err(fail(&format!("more than {MAX_REDIRECTS} redirects")))
+    }
+
+    async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
         if !response.status().is_success() {
             return Err(format!("HTTP {} downloading audio", response.status()));
         }
@@ -517,8 +676,101 @@ fn ps_single_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// A Windows wave output device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WaveDevice {
+    /// Name, cut to 31 characters by the API.
+    name: String,
+    mid: u16,
+    pid: u16,
+}
+
+/// List the wave output devices the way VLC's `waveout` module does.
+#[cfg(windows)]
+fn wave_devices() -> Vec<WaveDevice> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct WaveOutCapsW {
+        mid: u16,
+        pid: u16,
+        driver_version: u32,
+        name: [u16; 32],
+        formats: u32,
+        channels: u16,
+        reserved: u16,
+        support: u32,
+    }
+    #[link(name = "winmm")]
+    extern "system" {
+        fn waveOutGetNumDevs() -> u32;
+        fn waveOutGetDevCapsW(device: usize, caps: *mut WaveOutCapsW, size: u32) -> u32;
+    }
+    // SAFETY: takes no arguments and only returns a count.
+    let count = unsafe { waveOutGetNumDevs() };
+    (0..count as usize)
+        .filter_map(|device| {
+            let mut caps = WaveOutCapsW::default();
+            // SAFETY: `caps` is a valid WAVEOUTCAPSW and its size is passed
+            // along; unknown device numbers are reported as an error.
+            let status = unsafe {
+                waveOutGetDevCapsW(
+                    device,
+                    &mut caps,
+                    std::mem::size_of::<WaveOutCapsW>() as u32,
+                )
+            };
+            let len = caps.name.iter().position(|c| *c == 0).unwrap_or(32);
+            (status == 0).then(|| WaveDevice {
+                name: String::from_utf16_lossy(&caps.name[..len]),
+                mid: caps.mid,
+                pid: caps.pid,
+            })
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn wave_devices() -> Vec<WaveDevice> {
+    Vec::new()
+}
+
+/// VLC's `--waveout-audio-device` value for the device whose name is, or
+/// starts with, `wanted` (case-insensitive).
+///
+/// VLC only accepts its own `name ($mid,$pid)` spelling and silently plays on
+/// the default device for anything else.
+fn vlc_wave_device(wanted: &str, devices: &[WaveDevice]) -> Option<String> {
+    let wanted: String = wanted.trim().to_lowercase().chars().take(31).collect();
+    let name = |d: &WaveDevice| d.name.to_lowercase();
+    let found = devices
+        .iter()
+        .find(|d| name(d) == wanted)
+        .or_else(|| devices.iter().find(|d| name(d).starts_with(&wanted)))?;
+    Some(format!(
+        "{} (${:x},${:x})",
+        found.name, found.mid, found.pid
+    ))
+}
+
+/// Explain when a clip did not go to the requested device. `selected` tells
+/// whether that device was passed to players that can target one.
+fn device_note(requested: Option<&str>, method: &str, selected: bool) -> Option<String> {
+    let device = requested.filter(|d| !d.is_empty())?;
+    match method {
+        "vlc" | "paplay" if selected => None,
+        "vlc" => Some(format!(
+            "output device '{device}' not found; playing on the default device"
+        )),
+        _ => Some(format!(
+            "{method} cannot select an output device; playing on the default device instead of \
+             '{device}'"
+        )),
+    }
+}
+
 /// Candidate player commands, in preference order, for a file on the given
-/// platform. Pure function so the selection logic is testable.
+/// platform. `device` is a `vlc_wave_device` value on Windows and a PulseAudio
+/// sink elsewhere. Pure function so the selection logic is testable.
 pub fn player_candidates(
     path: &Path,
     format: AudioFormat,
@@ -583,6 +835,7 @@ pub fn player_candidates(
             });
         }
     } else {
+        let device = device.filter(|d| !d.is_empty());
         out.push(PlayerCommand {
             name: "ffplay",
             program: "ffplay".to_string(),
@@ -599,15 +852,17 @@ pub fn player_candidates(
             AudioFormat::Wav | AudioFormat::Pcm | AudioFormat::Ogg | AudioFormat::Flac
         ) {
             let mut args = Vec::new();
-            if let Some(dev) = device.filter(|d| !d.is_empty()) {
+            if let Some(dev) = device {
                 args.push(format!("--device={}", dev));
             }
             args.push(p.clone());
-            out.push(PlayerCommand {
+            let paplay = PlayerCommand {
                 name: "paplay",
                 program: "paplay".to_string(),
                 args,
-            });
+            };
+            // Only paplay can target a device, so it goes first when one is set.
+            out.insert(if device.is_some() { 0 } else { 1 }, paplay);
         }
         if format == AudioFormat::Wav || format == AudioFormat::Pcm {
             out.push(PlayerCommand {
@@ -620,13 +875,18 @@ pub fn player_candidates(
     out
 }
 
-/// Handle to a playback started by [`AudioPlayer::play`].
+/// Handle to a playback started by [`AudioPlayer::play`]. Dropping `stop`
+/// ends the playback.
 #[derive(Debug)]
 pub struct Playback {
     /// Which player is used (e.g. `"vlc"`, `"ffplay"`).
     pub method: String,
     /// Resolves when playback has finished (or was killed / failed).
     pub done: oneshot::Receiver<()>,
+    /// Kills the player when dropped (or sent to); closed once playback ended.
+    pub stop: oneshot::Sender<()>,
+    /// Set if the clip is not playing on the requested device.
+    pub note: Option<String>,
 }
 
 /// Plays audio on the machine running this server via external players.
@@ -658,20 +918,27 @@ impl AudioPlayer {
         max_duration: Duration,
     ) -> Result<Playback, String> {
         let device = device.or(self.default_device.as_deref());
-        let tmp_path = write_temp_file(audio_bytes, format)
+        let tmp_file = write_temp_file(audio_bytes, format)
             .await
             .map_err(|e| format!("Failed to create temp audio file: {}", e))?;
 
-        let candidates = player_candidates(&tmp_path, format, device, cfg!(windows));
-        play_candidates(tmp_path, candidates, max_duration).await
+        let target = if cfg!(windows) {
+            device.and_then(|d| vlc_wave_device(d, &wave_devices()))
+        } else {
+            device.map(str::to_string)
+        };
+        let candidates = player_candidates(&tmp_file.0, format, target.as_deref(), cfg!(windows));
+        let mut playback = play_candidates(tmp_file, candidates, max_duration).await?;
+        playback.note = device_note(device, &playback.method, target.is_some());
+        Ok(playback)
     }
 }
 
 /// Try each candidate player in order; the first one that starts (and does
-/// not fail within [`PLAYER_STARTUP_GRACE`]) wins. Owns `tmp_path` and
-/// removes it once playback ends or every candidate failed.
+/// not fail within [`PLAYER_STARTUP_GRACE`]) wins. Owns `tmp_file`, which is
+/// removed once playback ends or every candidate failed.
 async fn play_candidates(
-    tmp_path: PathBuf,
+    tmp_file: TempAudio,
     candidates: Vec<PlayerCommand>,
     max_duration: Duration,
 ) -> Result<Playback, String> {
@@ -708,20 +975,22 @@ async fn play_candidates(
         }
 
         let (tx, rx) = oneshot::channel();
-        let path = tmp_path.clone();
+        let (stop, stopped) = oneshot::channel::<()>();
         let name = cand.name;
         tokio::spawn(async move {
-            match tokio::time::timeout(max_duration, child.wait()).await {
-                Ok(_) => debug!("Audio playback via {} finished", name),
-                Err(_) => {
-                    warn!(
+            tokio::select! {
+                finished = tokio::time::timeout(max_duration, child.wait()) => match finished {
+                    Ok(_) => debug!("Audio playback via {} finished", name),
+                    Err(_) => warn!(
                         "Audio playback via {} exceeded {:?}; killing player",
                         name, max_duration
-                    );
-                    let _ = child.kill().await;
+                    ),
                 },
+                _ = stopped => debug!("Audio playback via {} stopped", name),
             }
-            remove_temp_file(&path).await;
+            // Fails harmlessly if the player has already exited.
+            let _ = child.kill().await;
+            tmp_file.remove().await;
             let _ = tx.send(());
         });
 
@@ -729,23 +998,42 @@ async fn play_candidates(
         return Ok(Playback {
             method: cand.name.to_string(),
             done: rx,
+            stop,
+            note: None,
         });
     }
 
-    remove_temp_file(&tmp_path).await;
+    tmp_file.remove().await;
     Err(format!(
         "No audio player could play the file. Install VLC or ffmpeg (ffplay). Attempts: {}",
         failures.join("; ")
     ))
 }
 
-async fn write_temp_file(data: &[u8], format: AudioFormat) -> std::io::Result<PathBuf> {
+/// Temporary audio file. [`TempAudio::remove`] is the normal way to delete it;
+/// dropping it covers cancelled requests and write errors.
+#[derive(Debug)]
+struct TempAudio(PathBuf);
+
+impl TempAudio {
+    async fn remove(self) {
+        remove_temp_file(&self.0).await;
+    }
+}
+
+impl Drop for TempAudio {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn write_temp_file(data: &[u8], format: AudioFormat) -> std::io::Result<TempAudio> {
     let filename = format!("vc_audio_{}.{}", uuid::Uuid::new_v4(), format.extension());
-    let tmp_path = std::env::temp_dir().join(filename);
-    let mut file = tokio::fs::File::create(&tmp_path).await?;
+    let tmp_file = TempAudio(std::env::temp_dir().join(filename));
+    let mut file = tokio::fs::File::create(&tmp_file.0).await?;
     file.write_all(data).await?;
     file.flush().await?;
-    Ok(tmp_path)
+    Ok(tmp_file)
 }
 
 async fn remove_temp_file(path: &Path) {
@@ -908,6 +1196,122 @@ mod tests {
     }
 
     #[test]
+    fn test_mp3_vbr_duration_from_xing_tag() {
+        // First frame says 32 kbps, but the tag counts 383 frames of 1152
+        // samples at 44.1 kHz (10 s).
+        let mut mp3 = vec![0xff, 0xfb, 0x10, 0x64];
+        mp3.extend([0u8; 32]);
+        mp3.extend(b"Xing\x00\x00\x00\x01");
+        mp3.extend(383u32.to_be_bytes());
+        mp3.extend(vec![0u8; 160_000]);
+        let d = AudioValidator::estimate_duration(&mp3, AudioFormat::Mp3).unwrap();
+        assert!((d - 10.0).abs() < 0.01, "got {d}");
+    }
+
+    #[test]
+    fn test_network_paths_are_refused_without_touching_them() {
+        for p in [
+            r"\\host\share\a.wav",
+            "//host/share/a.wav",
+            r"\\?\UNC\host\share\a.wav",
+            r"\\.\pipe\x",
+        ] {
+            assert!(is_network_path(p), "{p}");
+        }
+        for p in [r"\\?\C:\a.wav", "/tmp/a.wav", r"C:\a.wav", "outputs/a.wav"] {
+            assert!(!is_network_path(p), "{p}");
+        }
+        let v = AudioPathValidator::with_paths(vec!["//nas/voice".into()]);
+        assert!(v.is_foreign_share(Path::new("//host/share/a.wav")));
+        assert!(!v.is_foreign_share(Path::new("//nas/voice/a.wav")));
+        #[cfg(windows)]
+        assert!(v
+            .resolve_audio_path(r"\\host.invalid\share\a.wav")
+            .unwrap_err()
+            .contains("network share"));
+    }
+
+    fn addrs(ips: &[&str]) -> Vec<SocketAddr> {
+        ips.iter()
+            .map(|ip| SocketAddr::new(ip.parse().unwrap(), 80))
+            .collect()
+    }
+
+    #[test]
+    fn test_download_hop_policy() {
+        for ip in [
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "fe80::1",
+            "fd00:ec2::254",
+            "0.0.0.0",
+            "224.0.0.1",
+        ] {
+            assert!(check_hop("h", &addrs(&[ip]), false).is_err(), "{ip}");
+        }
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.1.9",
+            "100.64.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "fd12::1",
+        ] {
+            // Fine when the caller names it, not when a public server does.
+            assert_eq!(check_hop("h", &addrs(&[ip]), false), Ok(false), "{ip}");
+            assert!(check_hop("h", &addrs(&[ip]), true).is_err(), "{ip}");
+        }
+        assert_eq!(check_hop("h", &addrs(&["8.8.8.8"]), false), Ok(true));
+        assert!(check_hop("h", &addrs(&["8.8.8.8", "127.0.0.1"]), true).is_err());
+        assert!(check_hop("h", &[], false).is_err());
+    }
+
+    /// Serve one canned HTTP response per connection.
+    async fn serve(responses: Vec<Vec<u8>>) -> String {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for response in responses {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let _ = conn.read(&mut [0u8; 4096]).await;
+                let _ = conn.write_all(&response).await;
+            }
+        });
+        base
+    }
+
+    fn redirect(to: &str) -> Vec<u8> {
+        format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn test_download_follows_only_safe_redirects() {
+        let wav = silent_wav(0.1);
+        let mut ok = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            wav.len()
+        )
+        .into_bytes();
+        ok.extend(&wav);
+        let base = serve(vec![redirect("/b.wav"), ok]).await;
+        let d = AudioDownloader::new();
+        assert_eq!(d.download(&format!("{base}/a.wav")).await.unwrap(), wav);
+
+        let base = serve(vec![redirect("http://169.254.169.254/latest/meta-data")]).await;
+        let err = d.download(&base).await.unwrap_err();
+        assert!(err.contains("refusing"), "{err}");
+
+        let base = serve(vec![redirect("file:///etc/passwd")]).await;
+        assert!(d.download(&base).await.unwrap_err().contains("Location"));
+
+        let base = serve(vec![redirect("/again"); MAX_REDIRECTS + 1]).await;
+        assert!(d.download(&base).await.unwrap_err().contains("redirects"));
+    }
+
+    #[test]
     fn test_classify_audio_input() {
         assert_eq!(
             classify_audio_input("data:audio/mp3;base64,AAAA"),
@@ -1013,6 +1417,40 @@ mod tests {
         let unix_wav = player_candidates(path, AudioFormat::Wav, None, false);
         let names: Vec<_> = unix_wav.iter().map(|c| c.name).collect();
         assert_eq!(names, vec!["ffplay", "paplay", "aplay"]);
+        let with_device = player_candidates(path, AudioFormat::Wav, Some("sink1"), false);
+        assert_eq!(with_device[0].name, "paplay");
+        assert_eq!(with_device[0].args[0], "--device=sink1");
+    }
+
+    #[test]
+    fn test_vlc_device_selection() {
+        let dev = |name: &str| WaveDevice {
+            name: name.into(),
+            mid: 0xffff,
+            pid: 0x1a,
+        };
+        let devices = [
+            dev("Speakers (Realtek(R) Audio)"),
+            dev("Voicemeeter AUX Input (VB-Audio"),
+            dev("Voicemeeter Input (VB-Audio Voi"),
+        ];
+        let expected = Some("Voicemeeter Input (VB-Audio Voi ($ffff,$1a)".to_string());
+        assert_eq!(vlc_wave_device("VoiceMeeter Input", &devices), expected);
+        // The full name from the Windows sound panel is longer than the API's.
+        assert_eq!(
+            vlc_wave_device("VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)", &devices),
+            expected
+        );
+        assert_eq!(vlc_wave_device("CABLE Input", &devices), None);
+
+        assert_eq!(device_note(Some("X"), "vlc", true), None);
+        assert_eq!(device_note(None, "ffplay", false), None);
+        assert!(device_note(Some("X"), "vlc", false)
+            .unwrap()
+            .contains("not found"));
+        assert!(device_note(Some("X"), "ffplay", true)
+            .unwrap()
+            .contains("cannot select"));
     }
 
     #[test]
@@ -1041,15 +1479,50 @@ mod tests {
         }
     }
 
-    async fn temp_audio() -> PathBuf {
-        write_temp_file(&silent_wav(0.05), AudioFormat::Wav)
+    async fn temp_audio() -> (TempAudio, PathBuf) {
+        let file = write_temp_file(&silent_wav(0.05), AudioFormat::Wav)
             .await
-            .unwrap()
+            .unwrap();
+        let path = file.0.clone();
+        (file, path)
+    }
+
+    fn slow_player() -> PlayerCommand {
+        if cfg!(windows) {
+            shell("slow", "ping -n 30 127.0.0.1 >NUL")
+        } else {
+            shell("slow", "exec sleep 30")
+        }
+    }
+
+    #[tokio::test]
+    async fn test_dropping_stop_kills_the_player() {
+        let (file, path) = temp_audio().await;
+        let playback = play_candidates(file, vec![slow_player()], Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(path.exists() && !playback.stop.is_closed());
+        drop(playback.stop);
+        tokio::time::timeout(Duration::from_secs(5), playback.done)
+            .await
+            .expect("player was not stopped")
+            .unwrap();
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_cancelled_start_removes_the_temp_file() {
+        let (file, path) = temp_audio().await;
+        let start = play_candidates(file, vec![slow_player()], Duration::from_secs(60));
+        assert!(tokio::time::timeout(Duration::from_millis(100), start)
+            .await
+            .is_err());
+        assert!(!path.exists());
     }
 
     #[tokio::test]
     async fn test_player_fallback_and_cleanup() {
-        let path = temp_audio().await;
+        let (file, path) = temp_audio().await;
         let candidates = vec![
             PlayerCommand {
                 name: "missing",
@@ -1059,7 +1532,7 @@ mod tests {
             shell("fails", "exit 3"),
             shell("works", "exit 0"),
         ];
-        let playback = play_candidates(path.clone(), candidates, Duration::from_secs(10))
+        let playback = play_candidates(file, candidates, Duration::from_secs(10))
             .await
             .unwrap();
         assert_eq!(playback.method, "works");
@@ -1072,27 +1545,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_player_all_fail_reports_attempts() {
-        let path = temp_audio().await;
-        let err = play_candidates(
-            path.clone(),
-            vec![shell("fails", "exit 2")],
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap_err();
+        let (file, path) = temp_audio().await;
+        let err = play_candidates(file, vec![shell("fails", "exit 2")], Duration::from_secs(5))
+            .await
+            .unwrap_err();
         assert!(err.contains("fails"), "{err}");
         assert!(!path.exists());
     }
 
     #[tokio::test]
     async fn test_player_killed_after_max_duration() {
-        let path = temp_audio().await;
-        let long = if cfg!(windows) {
-            shell("slow", "ping -n 30 127.0.0.1 >NUL")
-        } else {
-            shell("slow", "sleep 30")
-        };
-        let playback = play_candidates(path.clone(), vec![long], Duration::from_millis(800))
+        let (file, path) = temp_audio().await;
+        let playback = play_candidates(file, vec![slow_player()], Duration::from_millis(800))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(10), playback.done)

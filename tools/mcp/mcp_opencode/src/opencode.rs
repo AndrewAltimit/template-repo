@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tracing::{debug, info, warn};
 
-use crate::config::OpenCodeConfig;
+use crate::config::{MAX_MAX_TOKENS, OpenCodeConfig};
 use crate::consult::{
     ConsultBackend, ConsultJob, ConsultOutcome, ConsultRequest, ConsultState, string_prop,
 };
@@ -27,8 +27,8 @@ const HISTORY_RESPONSE_CHARS: usize = 4_000;
 const MIN_CONTEXT_CHARS: usize = 64;
 /// Upper bound on a server-provided `Retry-After`.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
-/// Maximum characters of an upstream error body echoed back to the client.
-const MAX_ERROR_BODY_CHARS: usize = 500;
+/// Maximum characters of an error message returned to the client.
+const MAX_ERROR_CHARS: usize = 1_000;
 
 const APP_REFERER: &str = "https://github.com/AndrewAltimit/template-repo";
 const APP_TITLE: &str = "MCP OpenCode Server";
@@ -137,10 +137,12 @@ pub fn build_user_message(query: &str, context: &str, max_chars: usize) -> (Stri
 
 /// Extract a human-readable message from an OpenRouter/OpenAI error payload.
 fn error_message(value: &Value) -> Option<String> {
-    let err = value.get("error")?;
+    // Several OpenAI-compatible servers send `"error": null` on success.
+    let err = value.get("error").filter(|e| !e.is_null())?;
     let message = err
         .get("message")
-        .and_then(Value::as_str)
+        .unwrap_or(err)
+        .as_str()
         .map(str::to_string)
         .unwrap_or_else(|| err.to_string());
     // OpenRouter nests provider details in error.metadata.raw.
@@ -156,10 +158,8 @@ fn error_message(value: &Value) -> Option<String> {
 
 /// Parse a chat-completions response body. Never panics on malformed input.
 pub fn parse_completion(body: &str) -> Result<Completion, String> {
-    let value: Value = serde_json::from_str(body).map_err(|e| {
-        let (snippet, _) = truncate_chars(body, 200);
-        format!("Invalid JSON from OpenRouter ({e}): {snippet}")
-    })?;
+    let value: Value = serde_json::from_str(body)
+        .map_err(|e| format!("Invalid JSON from OpenRouter ({e}): {}", body.trim()))?;
 
     // OpenRouter can report errors with HTTP 200 (e.g. mid-stream provider errors).
     if let Some(msg) = error_message(&value) {
@@ -180,6 +180,12 @@ pub fn parse_completion(body: &str) -> Result<Completion, String> {
         .get("finish_reason")
         .and_then(Value::as_str)
         .map(str::to_string);
+
+    // OpenRouter's normalized reason for a generation that failed part-way:
+    // whatever text came with it is not an answer.
+    if finish_reason.as_deref() == Some("error") {
+        return Err("The provider failed while generating (finish_reason=error)".to_string());
+    }
 
     let content = match choice.get("message").and_then(|m| m.get("content")) {
         Some(Value::String(s)) => s.clone(),
@@ -239,7 +245,25 @@ pub struct OpenRouterJob {
     input_truncated: bool,
 }
 
+/// An error with its causes: reqwest's own message stops at "error sending
+/// request", without saying whether DNS, the connection or TLS failed.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    message
+}
+
 impl OpenRouterJob {
+    /// Client-safe failure: secrets removed first, then bounded in length.
+    fn failed(&self, message: &str) -> CallError {
+        let redacted = redact_secrets(message, &self.api_key);
+        CallError::Failed(truncate_chars(&redacted, MAX_ERROR_CHARS).0)
+    }
+
     async fn call(&self) -> Result<Completion, CallError> {
         let mut attempt: u32 = 0;
         loop {
@@ -267,10 +291,9 @@ impl OpenRouterJob {
                     continue;
                 },
                 Err(e) => {
-                    return Err(CallError::Failed(redact_secrets(
-                        &format!("Failed to reach OpenRouter: {e}"),
-                        &self.api_key,
-                    )));
+                    return Err(
+                        self.failed(&format!("Failed to reach OpenRouter: {}", with_causes(&e)))
+                    );
                 },
             };
 
@@ -285,15 +308,15 @@ impl OpenRouterJob {
                 Ok(b) => b,
                 Err(e) if e.is_timeout() => return Err(CallError::Timeout),
                 Err(e) => {
-                    return Err(CallError::Failed(format!(
-                        "Failed to read OpenRouter response: {e}"
+                    return Err(self.failed(&format!(
+                        "Failed to read OpenRouter response: {}",
+                        with_causes(&e)
                     )));
                 },
             };
 
             if status.is_success() {
-                return parse_completion(&body)
-                    .map_err(|e| CallError::Failed(redact_secrets(&e, &self.api_key)));
+                return parse_completion(&body).map_err(|e| self.failed(&e));
             }
 
             if is_retryable(status) && attempt < self.max_retries {
@@ -311,13 +334,10 @@ impl OpenRouterJob {
             let detail = serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|v| error_message(&v))
-                .unwrap_or_else(|| truncate_chars(body.trim(), MAX_ERROR_BODY_CHARS).0);
-            return Err(CallError::Failed(redact_secrets(
-                &format!(
-                    "OpenRouter API error ({status}){}: {detail}",
-                    status_hint(status)
-                ),
-                &self.api_key,
+                .unwrap_or_else(|| body.trim().to_string());
+            return Err(self.failed(&format!(
+                "OpenRouter API error ({status}){}: {detail}",
+                status_hint(status)
             )));
         }
     }
@@ -346,11 +366,17 @@ impl ConsultJob for OpenRouterJob {
                 let mut o = ConsultOutcome::success(c.content, elapsed)
                     .with_meta("model", c.model.unwrap_or(requested_model));
                 if let Some(reason) = c.finish_reason {
-                    if reason == "length" {
-                        o = o.with_meta(
-                            "warning",
+                    let warning = match reason.as_str() {
+                        "length" => Some(
                             "Response was cut off at max_tokens; increase max_tokens for the full answer",
-                        );
+                        ),
+                        "content_filter" => {
+                            Some("Response was cut off by the provider's content filter")
+                        },
+                        _ => None,
+                    };
+                    if let Some(warning) = warning {
+                        o = o.with_meta("warning", warning);
                     }
                     o = o.with_meta("finish_reason", reason);
                 }
@@ -409,7 +435,8 @@ impl OpenCodeIntegration {
         query: &str,
         outcome: ConsultOutcome,
     ) -> Result<OpenRouterJob, ConsultOutcome> {
-        self.state.finish(query, &outcome);
+        self.state
+            .finish(query, &outcome, self.state.history_epoch());
         Err(outcome)
     }
 
@@ -465,8 +492,12 @@ fn parse_overrides(
     let max_tokens = match extra.get("max_tokens") {
         None | Some(Value::Null) => config.max_tokens,
         Some(v) => match v.as_u64() {
-            Some(n) if (1..=1_000_000).contains(&n) => n as u32,
-            _ => return Err("'max_tokens' must be an integer between 1 and 1000000".into()),
+            Some(n) if (1..=u64::from(MAX_MAX_TOKENS)).contains(&n) => n as u32,
+            _ => {
+                return Err(format!(
+                    "'max_tokens' must be an integer between 1 and {MAX_MAX_TOKENS}"
+                ));
+            },
         },
     };
     Ok((model, temperature, max_tokens))
@@ -498,7 +529,7 @@ impl ConsultBackend for OpenCodeIntegration {
         );
         m.insert(
             "max_tokens".into(),
-            json!({"type": "integer", "minimum": 1,
+            json!({"type": "integer", "minimum": 1, "maximum": MAX_MAX_TOKENS,
                    "description": "Maximum completion tokens for this call"}),
         );
         m
@@ -541,8 +572,12 @@ impl ConsultBackend for OpenCodeIntegration {
         })
     }
 
-    fn record(&mut self, query: &str, outcome: &ConsultOutcome) {
-        self.state.finish(query, outcome);
+    fn history_epoch(&self) -> u64 {
+        self.state.history_epoch()
+    }
+
+    fn record(&mut self, query: &str, outcome: &ConsultOutcome, epoch: u64) {
+        self.state.finish(query, outcome, epoch);
         if self.config.log_consultations {
             info!(
                 id = %outcome.result.consultation_id,
@@ -642,11 +677,12 @@ mod tests {
 
     async fn run(integration: &mut OpenCodeIntegration, args: Value) -> ConsultOutcome {
         let request = parse_request(&args, OpenCodeIntegration::MODES).unwrap();
+        let epoch = integration.history_epoch();
         match integration.prepare(&request) {
             Err(o) => o,
             Ok(job) => {
                 let o = job.run().await;
-                integration.record(&request.query, &o);
+                integration.record(&request.query, &o, epoch);
                 o
             },
         }
@@ -703,6 +739,80 @@ mod tests {
                 .unwrap_err()
                 .contains("no choices")
         );
+    }
+
+    #[test]
+    fn null_and_string_error_fields() {
+        // Strict OpenAI clones include `"error": null` in successful bodies.
+        let mut body: Value = serde_json::from_str(&ok_body("fine")).unwrap();
+        body["error"] = Value::Null;
+        body["choices"][0]["error"] = Value::Null;
+        assert_eq!(parse_completion(&body.to_string()).unwrap().content, "fine");
+
+        let err = parse_completion(r#"{"error": "no such model"}"#).unwrap_err();
+        assert_eq!(err, "OpenRouter error: no such model");
+    }
+
+    #[test]
+    fn failed_generation_is_not_an_answer() {
+        let body =
+            json!({"choices": [{"message": {"content": "partial"}, "finish_reason": "error"}]});
+        let err = parse_completion(&body.to_string()).unwrap_err();
+        assert!(err.contains("finish_reason=error"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn filtered_answer_carries_a_warning() {
+        let body = json!({"choices": [{"message": {"content": "partial"}, "finish_reason": "content_filter"}]});
+        let server = MockServer::start(vec![MockResponse::ok(body.to_string())]).await;
+        let mut integration = OpenCodeIntegration::new(config_for(&server, &[]));
+        let outcome = run(&mut integration, json!({"query": "q"})).await;
+        assert!(outcome.is_success());
+        let warning = outcome.meta["warning"].as_str().unwrap();
+        assert!(warning.contains("content filter"), "{warning}");
+    }
+
+    #[tokio::test]
+    async fn upstream_errors_are_bounded_and_never_cut_a_key_in_half() {
+        // The key straddles the length limit; a partial key must not survive.
+        let key = "gateway-key-0123456789abcdef";
+        let prefix = "OpenRouter API error (400 Bad Request): ".len();
+        let raw = format!(
+            "{}{key}{}",
+            "x".repeat(MAX_ERROR_CHARS - prefix - 12),
+            "y".repeat(50_000)
+        );
+        let server = MockServer::start(vec![MockResponse::status(400, raw)]).await;
+        let mut config = config_for(&server, &[]);
+        config.api_key = key.into();
+        let mut integration = OpenCodeIntegration::new(config);
+        let err = run(&mut integration, json!({"query": "q"}))
+            .await
+            .result
+            .error
+            .unwrap();
+        assert!(err.chars().count() < MAX_ERROR_CHARS + 50, "{}", err.len());
+        assert!(!err.contains("gateway"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn connection_errors_name_the_cause() {
+        let server = MockServer::start(vec![]).await;
+        let mut config = config_for(&server, &[("OPENCODE_MAX_RETRIES", "0")]);
+        // Bind and drop a listener to get a port nobody listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        config.base_url = format!("http://127.0.0.1:{port}");
+        let mut integration = OpenCodeIntegration::new(config);
+        let err = run(&mut integration, json!({"query": "q"}))
+            .await
+            .result
+            .error
+            .unwrap();
+        assert!(err.to_lowercase().contains("refused"), "{err}");
     }
 
     #[test]

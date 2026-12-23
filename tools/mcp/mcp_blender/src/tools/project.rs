@@ -2,11 +2,12 @@
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::paths;
 use crate::server::{
-    BlenderTool, Ctx, ToolError, ToolOutput, check_range, check_resolution, enum_prop,
+    BlenderTool, Ctx, ToolError, ToolOutput, check_frame_range, check_range, check_resolution,
+    enum_prop,
 };
 use crate::types::{ProjectTemplate, RenderEngine};
 
@@ -23,6 +24,9 @@ pub struct ProjectSettings {
     frame_start: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     frame_end: Option<i32>,
+    /// Unknown keys, forwarded so the script can report them as ignored.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 /// `create_blender_project` arguments.
@@ -72,8 +76,8 @@ Fails if the project exists unless overwrite=true. Returns the project name to p
                         "resolution": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2, "default": [1920, 1080] },
                         "fps": { "type": "integer", "minimum": 1, "maximum": 240, "default": 24 },
                         "engine": enum_prop(RenderEngine::ALL, None, "Render engine (template default when omitted; EEVEE/Workbench need an OpenGL-capable host)"),
-                        "frame_start": { "type": "integer", "description": "First frame (animation/physics templates)" },
-                        "frame_end": { "type": "integer", "description": "Last frame (animation/physics templates)" }
+                        "frame_start": { "type": "integer", "minimum": 0, "default": 1, "description": "First frame of the scene" },
+                        "frame_end": { "type": "integer", "minimum": 0, "default": 250, "description": "Last frame of the scene" }
                     }
                 },
                 "overwrite": { "type": "boolean", "default": false, "description": "Replace an existing project with the same name" }
@@ -95,6 +99,10 @@ Fails if the project exists unless overwrite=true. Returns the project name to p
         if let Some(fps) = args.settings.fps {
             check_range("settings.fps", fps, 1, 240)?;
         }
+        check_frame_range(
+            args.settings.frame_start.unwrap_or(1).into(),
+            args.settings.frame_end.unwrap_or(250).into(),
+        )?;
 
         let file_name = format!("{stem}.blend");
         let project_path = paths::resolve_under(&ctx.config.projects_dir, &file_name)?;

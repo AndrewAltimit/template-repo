@@ -369,7 +369,10 @@ pub fn controlnet(
                 "positive": g.positive,
                 "negative": g.negative,
                 "control_net": ["12", 0],
-                "image": ["13", 0]
+                "image": ["13", 0],
+                // FLUX ControlNets work on latents and fail without a VAE;
+                // SDXL ones ignore it.
+                "vae": ["1", 2]
             }
         }),
     );

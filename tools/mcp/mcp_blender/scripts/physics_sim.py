@@ -2,7 +2,10 @@
 """Blender physics simulation script."""
 
 import os
+from pathlib import Path
+import shutil
 import sys
+import uuid
 
 import bpy
 
@@ -10,12 +13,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mcp_common import (  # noqa: E402  pylint: disable=wrong-import-position
     ScriptError,
+    fluid_cache_directory,
+    fluid_cache_root,
     open_project,
     require_object,
     run,
     save_project,
+    set_fluid_cache,
     update_status,
 )
+
+# Every fluid bake gets its own directory, marked so that only these are deleted.
+BAKE_PREFIX = "bake_"
+BAKE_MARKER = ".mcp_blender_bake"
 
 
 def setup_physics(args, _job_id):  # noqa: C901
@@ -79,7 +89,11 @@ def setup_physics(args, _job_id):  # noqa: C901
 
         domain_name = settings.get("domain", "FluidDomain")
         domain = bpy.data.objects.get(domain_name)
-        if domain is None:
+        if domain is not None:
+            existing = _domain_settings(domain)
+            if existing is None or existing.domain_type != "LIQUID":
+                raise ScriptError(f"'{domain_name}' exists but is not a liquid domain")
+        else:
             bpy.ops.mesh.primitive_cube_add(size=10, location=(0, 0, 0))
             domain = bpy.context.active_object
             domain.name = domain_name
@@ -90,6 +104,7 @@ def setup_physics(args, _job_id):  # noqa: C901
             domain_settings.domain_type = "LIQUID"
             domain_settings.resolution_max = int(settings.get("resolution", 64))
             domain_settings.use_adaptive_timesteps = True
+            set_fluid_cache(domain, domain_settings)
         result["domain"] = domain.name
 
     else:
@@ -99,25 +114,125 @@ def setup_physics(args, _job_id):  # noqa: C901
     return result
 
 
-def _detect_physics_types(scene):
-    """Detect which physics types are present in the scene."""
-    physics = {"rigid_body": False, "soft_body": False, "cloth": False, "fluid": False}
+def _domain_settings(obj):
+    """Fluid domain settings of ``obj``, or None when it is not a domain."""
+    for modifier in obj.modifiers:
+        if modifier.type == "FLUID" and modifier.fluid_type == "DOMAIN":
+            return modifier.domain_settings
+    return None
+
+
+def _remove_stale_bakes():
+    """Delete fluid bakes of this project that the saved .blend does not use.
+
+    Those are replaced bakes and what failed, cancelled or killed ones left.
+    Call this only while the open file matches the one on disk. Only directories
+    carrying our marker are touched, never a bake made by hand in Blender.
+    """
+    used = set()
+    for obj in bpy.data.objects:
+        settings = _domain_settings(obj)
+        if settings is not None:
+            used.add(os.path.realpath(bpy.path.abspath(settings.cache_directory, library=obj.library)))
+    root = Path(bpy.path.abspath(fluid_cache_root()))
+    for marker in list(root.glob(f"*/{BAKE_PREFIX}*/{BAKE_MARKER}")):
+        directory = marker.parent
+        if not directory.is_symlink() and os.path.realpath(directory) not in used:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+def _use_new_fluid_cache(domain, settings):
+    """Point a domain at a new, empty cache directory and forget its earlier bake.
+
+    The earlier files stay until the project is saved with the new ones: the
+    .blend on disk still refers to them if this bake does not finish.
+    ``bpy.ops.fluid.free_all`` is not usable here: it returns while a thread is
+    still freeing the cache, and baking meanwhile crashes Blender at random.
+    """
+    cache = f"{fluid_cache_directory(domain)}/{BAKE_PREFIX}{uuid.uuid4().hex[:12]}"
+    directory = Path(bpy.path.abspath(cache))
+    directory.mkdir(parents=True)
+    (directory / BAKE_MARKER).touch()
+    # Directory first: assigning the type deletes the files in the current one.
+    settings.cache_directory = cache
+    settings.cache_type = "REPLAY"  # switching the type clears the "baked" flags
+    settings.cache_type = "ALL"
+    if settings.has_cache_baked_any:
+        raise ScriptError("could not discard the earlier bake")
+
+
+def _bake_fluid_domain(name, start, end):
+    """Bake one fluid domain and save the project."""
+    scene = bpy.context.scene
+    scene.frame_start = start
+    scene.frame_end = end
+    domain = bpy.data.objects[name]
+    settings = _domain_settings(domain)
+    _use_new_fluid_cache(domain, settings)
+    settings.cache_frame_start = start
+    settings.cache_frame_end = end
+    with bpy.context.temp_override(object=domain, active_object=domain):
+        bpy.ops.fluid.bake_all()
+    if not settings.has_cache_baked_data:
+        raise ScriptError("Blender did not bake it")
+    save_project()
+
+
+def _point_caches(scene):
+    """``(label, object name, owner of the point cache)`` for everything ``ptcache.bake_all`` simulates."""
+    caches = []
+    if scene.rigidbody_world is not None and any(obj.rigid_body for obj in scene.objects):
+        caches.append(("rigid_body", "scene", scene.rigidbody_world))
     for obj in scene.objects:
-        if obj.rigid_body:
-            physics["rigid_body"] = True
-        if obj.soft_body:
-            physics["soft_body"] = True
         for modifier in obj.modifiers:
-            if modifier.type == "CLOTH":
-                physics["cloth"] = True
-            elif modifier.type == "FLUID":
-                physics["fluid"] = True
-    return physics
+            if modifier.type in ("CLOTH", "SOFT_BODY"):
+                caches.append((modifier.type.lower(), obj.name, modifier))
+        for psys in obj.particle_systems:
+            if psys.settings.type == "HAIR":
+                if psys.use_hair_dynamics:
+                    caches.append(("hair", obj.name, psys))
+            elif psys.settings.physics_type not in ("NO", "KEYED"):  # those have nothing to simulate
+                caches.append(("particles", obj.name, psys))
+    return caches
+
+
+def _is_cached(label, cache):
+    """True if ``ptcache.bake_all`` stored this simulation.
+
+    It stores the frames of dynamic hair, and they are saved with the project,
+    but never flags them as baked. (Baking hair on its own sets the flag, but
+    then Blender stops drawing the strands.)
+    """
+    if label == "hair":
+        return not cache.info.startswith("0 ")
+    return cache.is_baked
+
+
+def _bake_point_caches(caches, start, end):
+    """Bake ``caches``; returns ``(baked labels, descriptions of those that failed)``."""
+    bpy.ops.ptcache.free_bake_all()
+    for _, _, owner in caches:
+        owner.point_cache.frame_start = start
+        owner.point_cache.frame_end = end
+    bpy.ops.ptcache.bake_all(bake=True)
+    baked, failed = set(), []
+    for label, name, owner in caches:
+        if _is_cached(label, owner.point_cache):
+            baked.add(label)
+        else:
+            failed.append(f"{label} of '{name}'")
+    return sorted(baked), failed
 
 
 def bake_simulation(args, job_id):
-    """Bake every point cache (rigid/soft body, cloth, particles) and fluid domain."""
-    open_project(args.get("project"))
+    """Bake every point cache (rigid/soft body, cloth, particles, hair) and fluid domain.
+
+    The project is saved after the point caches and after each fluid domain, so
+    a later failure or cancellation does not lose them. What could not be baked
+    is reported as a warning, or as an error when nothing was baked.
+    """
+    project = args.get("project")
+    open_project(project)
     scene = bpy.context.scene
     start = int(args.get("start_frame", scene.frame_start))
     end = int(args.get("end_frame", scene.frame_end))
@@ -125,139 +240,37 @@ def bake_simulation(args, job_id):
         raise ScriptError(f"end_frame ({end}) must be >= start_frame ({start})")
     scene.frame_start = start
     scene.frame_end = end
-    if scene.rigidbody_world is not None:
-        scene.rigidbody_world.point_cache.frame_start = start
-        scene.rigidbody_world.point_cache.frame_end = end
 
-    physics = _detect_physics_types(scene)
-    if not any(physics.values()):
-        raise ScriptError("Nothing to bake: no rigid body, soft body, cloth or fluid objects in the scene")
+    caches = _point_caches(scene)
+    domains = [obj.name for obj in scene.objects if _domain_settings(obj) is not None]
+    if not caches and not domains:
+        raise ScriptError("Nothing to bake: no rigid body, soft body, cloth, simulated particles or fluid domain in the scene")
+    _remove_stale_bakes()
 
-    update_status(job_id, "RUNNING", 10, "Baking point caches")
-    baked = []
-    if physics["rigid_body"] or physics["soft_body"] or physics["cloth"]:
-        bpy.ops.ptcache.free_bake_all()
-        bpy.ops.ptcache.bake_all(bake=True)
-        baked.extend(k for k in ("rigid_body", "soft_body", "cloth") if physics[k])
+    baked, failed = [], []
+    if caches:
+        update_status(job_id, "RUNNING", 10, "Baking point caches")
+        baked, failed = _bake_point_caches(caches, start, end)
+        if baked:
+            save_project()
 
-    domains = _fluid_domains(scene)
-    for index, domain in enumerate(domains):
-        update_status(job_id, "RUNNING", 50 + int(40 * index / max(1, len(domains))), f"Baking fluid domain {domain.name}")
-        settings = domain.modifiers["Fluid"].domain_settings
-        settings.cache_frame_start = start
-        settings.cache_frame_end = end
-        with bpy.context.temp_override(object=domain, active_object=domain):
-            bpy.ops.fluid.bake_all()
-        baked.append(f"fluid:{domain.name}")
+    for index, name in enumerate(domains):
+        update_status(job_id, "RUNNING", 50 + int(40 * index / len(domains)), f"Baking fluid domain {name}")
+        try:
+            _bake_fluid_domain(name, start, end)
+            baked.append(f"fluid:{name}")
+        except (OSError, RuntimeError, ScriptError) as exc:
+            failed.append(f"fluid domain '{name}' ({str(exc).strip()})")
+            open_project(project)  # back to the last save, which has the domain's earlier bake
+        _remove_stale_bakes()
 
-    save_project()
+    if not baked:
+        raise ScriptError(f"Blender did not bake: {', '.join(failed)}")
     update_status(job_id, "COMPLETED", 100, "Simulation baked")
-    return {"success": True, "baked": baked, "frame_range": [start, end]}
-
-
-def setup_collision(args, _job_id):
-    """Setup collision for physics objects."""
-    try:
-        # Load project
-        if "project" in args:
-            bpy.ops.wm.open_mainfile(filepath=args["project"])
-
-        object_name = args.get("object_name")
-
-        obj = bpy.data.objects.get(object_name)
-        if not obj:
-            return False
-
-        # Add collision modifier
-        modifier = obj.modifiers.new(name="Collision", type="COLLISION")
-
-        # Configure collision settings
-        collision = modifier.settings
-        collision.use_particle_kill = False
-        collision.damping = 0.5
-        collision.friction = 0.5
-
-        # For cloth collision
-        collision.cloth_friction = 5.0
-        collision.thickness_outer = 0.02
-        collision.thickness_inner = 0.02
-
-        # Save project
-        if "project" in args:
-            bpy.ops.wm.save_mainfile()
-
-        return True
-
-    except Exception as e:
-        print(f"Error setting up collision: {e}")
-        return False
-
-
-def create_particle_system(args, _job_id):
-    """Create particle system for object."""
-    try:
-        # Load project
-        if "project" in args:
-            bpy.ops.wm.open_mainfile(filepath=args["project"])
-
-        object_name = args.get("object_name")
-        particle_type = args.get("particle_type", "hair")
-        settings = args.get("settings", {})
-
-        obj = bpy.data.objects.get(object_name)
-        if not obj:
-            return False
-
-        # Add particle system
-        bpy.context.view_layer.objects.active = obj
-        bpy.ops.object.particle_system_add()
-
-        # Get particle settings
-        psys = obj.particle_systems[-1]
-        pset = psys.settings
-
-        # Configure particle type
-        pset.type = particle_type.upper()  # 'HAIR' or 'EMITTER'
-
-        if particle_type == "hair":
-            pset.count = settings.get("count", 1000)
-            pset.hair_length = settings.get("length", 2.0)
-            pset.hair_step = settings.get("segments", 5)
-            pset.use_hair_dynamics = settings.get("dynamics", False)
-
-        elif particle_type == "emitter":
-            pset.count = settings.get("count", 1000)
-            pset.frame_start = settings.get("start_frame", 1)
-            pset.frame_end = settings.get("end_frame", 200)
-            pset.lifetime = settings.get("lifetime", 50)
-
-            # Physics settings
-            pset.physics_type = "NEWTON"
-            pset.mass = settings.get("mass", 1.0)
-            pset.use_multiply_size_mass = True
-
-            # Velocity
-            pset.normal_factor = settings.get("velocity", 1.0)
-            pset.factor_random = settings.get("randomness", 0.1)
-
-        # Save project
-        if "project" in args:
-            bpy.ops.wm.save_mainfile()
-
-        return True
-
-    except Exception as e:
-        print(f"Error creating particle system: {e}")
-        return False
-
-
-def _fluid_domains(scene):
-    return [
-        obj
-        for obj in scene.objects
-        for modifier in obj.modifiers
-        if modifier.type == "FLUID" and modifier.fluid_type == "DOMAIN"
-    ]
+    result = {"baked": baked, "frame_range": [start, end]}
+    if failed:
+        result["warning"] = f"Not baked: {', '.join(failed)}"
+    return result
 
 
 def main():
@@ -266,8 +279,6 @@ def main():
         {
             "setup_physics": setup_physics,
             "bake_simulation": bake_simulation,
-            "setup_collision": setup_collision,
-            "create_particle_system": create_particle_system,
         }
     )
 

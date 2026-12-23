@@ -59,9 +59,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PWSTR};
 
-use super::{DesktopBackend, DesktopError, DesktopResult};
+use super::{CancelFlag, DesktopBackend, DesktopError, DesktopResult};
 use crate::imaging::{PixelLayout, framebuffer_to_rgba};
-use crate::keys::{Key, NamedKey, is_extended_vk, named_to_vk};
+use crate::keys::{Key, NamedKey, decode_vk_scan, is_extended_vk, named_to_vk};
 use crate::types::{MouseButton, Rect, ScreenInfo, ScrollDirection, TypeReport, WindowInfo};
 
 /// Wheel delta for one notch.
@@ -341,13 +341,12 @@ fn char_vk(c: char) -> DesktopResult<(u16, bool)> {
     }
     // SAFETY: pure layout lookup.
     let res = unsafe { VkKeyScanW(units[0]) };
-    if res == -1 {
-        return Err(DesktopError::InvalidInput(format!(
-            "'{c}' has no key on the current keyboard layout; use type_text instead"
-        )));
-    }
-    let res = res as u16;
-    Ok((res & 0xff, res & 0x100 != 0))
+    decode_vk_scan(res).ok_or_else(|| {
+        DesktopError::InvalidInput(format!(
+            "'{c}' has no key on the current keyboard layout (or needs AltGr); use type_text \
+             instead"
+        ))
+    })
 }
 
 impl WindowsBackend {
@@ -853,11 +852,17 @@ impl DesktopBackend for WindowsBackend {
         }
     }
 
-    fn type_text(&self, text: &str, interval_ms: u64) -> DesktopResult<TypeReport> {
+    fn type_text(
+        &self,
+        text: &str,
+        interval_ms: u64,
+        cancel: &CancelFlag,
+    ) -> DesktopResult<TypeReport> {
         let mut report = TypeReport::default();
         let delay = Duration::from_millis(interval_ms);
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
+            cancel.check()?;
             let events: Vec<INPUT> = match c {
                 // "\r\n" is one Enter.
                 '\r' if chars.peek() == Some(&'\n') => continue,

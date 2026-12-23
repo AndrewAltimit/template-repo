@@ -40,6 +40,10 @@ chrono = { version = "0.4", features = ["serde"] }
 # Environment variables
 dotenvy = "0.15"
 
+# killpg(), so crush's whole process group is terminated, not just crush
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 lto = true
 codegen-units = 1

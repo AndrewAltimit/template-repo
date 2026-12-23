@@ -8,9 +8,10 @@
 //! SIGKILL after a grace period.
 //!
 //! The job registry is persisted as JSON so history and log locations survive
-//! a server restart. Jobs that were still running when the server stopped are
-//! reloaded with status [`JobStatus::Unknown`], since their outcome can no
-//! longer be observed.
+//! a server restart. Training outlives the server, so a job that was running is
+//! re-attached on reload if its process (same pid and start time) still exists:
+//! it stays [`JobStatus::Running`], blocks other jobs and can be stopped. Its
+//! exit code cannot be observed, so it ends as [`JobStatus::Unknown`].
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -18,12 +19,19 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use tracing::{info, warn};
 
 /// Maximum number of finished jobs kept in the registry.
 const MAX_FINISHED_JOBS: usize = 200;
+
+/// How often a re-attached process is checked while it is being stopped.
+const DETACHED_POLL: Duration = Duration::from_millis(100);
+
+/// How long to wait for a re-attached process to disappear after SIGKILL.
+const DETACHED_KILL_WAIT: Duration = Duration::from_secs(10);
 
 /// Training job status.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -34,7 +42,7 @@ pub enum JobStatus {
     Completed,
     Failed,
     Stopped,
-    /// The server restarted while the job was running; outcome unknown.
+    /// The job ended while no server was supervising it; outcome unknown.
     Unknown,
 }
 
@@ -76,6 +84,42 @@ pub struct TrainingJob {
     /// `train.steps` from the config, used to pick the right progress bar.
     #[serde(default)]
     pub total_steps: Option<u32>,
+    /// Start time of `pid` (seconds since the epoch), which tells the training
+    /// process apart from a later one that got the same pid.
+    #[serde(default)]
+    pub process_start: Option<u64>,
+    /// Re-attached after a server restart: no monitor task owns the process.
+    #[serde(skip)]
+    pub detached: bool,
+}
+
+impl TrainingJob {
+    /// Whether the recorded process is still running.
+    fn process_alive(&self) -> bool {
+        let (Some(pid), Some(recorded)) = (self.pid, self.process_start) else {
+            return false;
+        };
+        // The start time is derived from the boot time, which can shift by a
+        // second between readings.
+        process_state(pid).is_some_and(|(start, alive)| alive && start.abs_diff(recorded) <= 2)
+    }
+}
+
+/// Start time of a process, and whether it is still running (not a zombie).
+fn process_state(pid: u32) -> Option<(u64, bool)> {
+    let pid = Pid::from_u32(pid);
+    let mut sys = System::new().ok()?;
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let process = sys.process(pid)?;
+    let alive = !matches!(
+        process.status(),
+        ProcessStatus::Zombie | ProcessStatus::Dead
+    );
+    Some((process.start_time(), alive))
 }
 
 /// Everything needed to launch a training process.
@@ -91,6 +135,8 @@ pub struct LaunchSpec {
     pub total_steps: Option<u32>,
     /// Extra environment variables for the child.
     pub env: Vec<(String, String)>,
+    /// Refuse to start while another job is active.
+    pub exclusive: bool,
 }
 
 /// Result of a stop request.
@@ -115,6 +161,8 @@ pub struct JobManager {
     state_file: Option<PathBuf>,
     /// Serializes state-file writes.
     persist_lock: Mutex<()>,
+    /// Makes "no other job is active" and registering the new job one step.
+    start_lock: Mutex<()>,
 }
 
 impl JobManager {
@@ -127,7 +175,12 @@ impl JobManager {
                     Ok(list) => {
                         for mut job in list {
                             if job.status.is_active() {
-                                job.status = JobStatus::Unknown;
+                                if job.process_alive() {
+                                    info!("Re-attached to running job {}", job.job_id);
+                                    job.detached = true;
+                                } else {
+                                    job.status = JobStatus::Unknown;
+                                }
                             }
                             jobs.insert(job.job_id.clone(), job);
                         }
@@ -148,16 +201,42 @@ impl JobManager {
             controls: Mutex::new(HashMap::new()),
             state_file,
             persist_lock: Mutex::new(()),
+            start_lock: Mutex::new(()),
         }
+    }
+
+    /// Notice re-attached jobs whose process has ended since the last look.
+    async fn refresh(&self) {
+        let ended: Vec<String> = self
+            .jobs
+            .read()
+            .await
+            .values()
+            .filter(|j| j.detached && j.status.is_active() && !j.process_alive())
+            .map(|j| j.job_id.clone())
+            .collect();
+        if ended.is_empty() {
+            return;
+        }
+        for id in &ended {
+            if let Some(job) = self.jobs.write().await.get_mut(id)
+                && job.status.is_active()
+            {
+                job.status = JobStatus::Unknown;
+            }
+        }
+        self.persist().await;
     }
 
     /// Snapshot of one job.
     pub async fn get(&self, job_id: &str) -> Option<TrainingJob> {
+        self.refresh().await;
         self.jobs.read().await.get(job_id).cloned()
     }
 
     /// Snapshot of all jobs, newest first.
     pub async fn list(&self) -> Vec<TrainingJob> {
+        self.refresh().await;
         let mut v: Vec<_> = self.jobs.read().await.values().cloned().collect();
         v.sort_by(|a, b| b.started_at.cmp(&a.started_at));
         v
@@ -165,6 +244,7 @@ impl JobManager {
 
     /// Jobs that are pending or running.
     pub async fn active(&self) -> Vec<TrainingJob> {
+        self.refresh().await;
         self.jobs
             .read()
             .await
@@ -176,6 +256,30 @@ impl JobManager {
 
     /// Spawn a training process and start monitoring it.
     pub async fn start(self: &Arc<Self>, spec: LaunchSpec) -> Result<TrainingJob, String> {
+        // Runs as its own task: a caller that goes away (client disconnect)
+        // must not leave a spawned process without a monitor.
+        let manager = Arc::clone(self);
+        tokio::spawn(async move { manager.launch(spec).await })
+            .await
+            .map_err(|e| format!("Internal task failed: {e}"))?
+    }
+
+    async fn launch(self: Arc<Self>, spec: LaunchSpec) -> Result<TrainingJob, String> {
+        let _starting = self.start_lock.lock().await;
+        if spec.exclusive {
+            let active = self.active().await;
+            if !active.is_empty() {
+                let ids: Vec<_> = active
+                    .iter()
+                    .map(|j| format!("{} ({})", j.job_id, j.config_name))
+                    .collect();
+                return Err(format!(
+                    "Another training job is running: {}. Stop it first or pass allow_concurrent: true",
+                    ids.join(", ")
+                ));
+            }
+        }
+
         let job_id = uuid::Uuid::new_v4().to_string();
         tokio::fs::create_dir_all(&spec.log_dir)
             .await
@@ -220,6 +324,8 @@ impl JobManager {
             finished_at: None,
             output_folder: spec.output_folder.as_ref().map(|p| p.display().to_string()),
             total_steps: spec.total_steps,
+            process_start: child.id().and_then(process_state).map(|(start, _)| start),
+            detached: false,
         };
 
         let (tx, rx) = mpsc::channel(4);
@@ -227,8 +333,7 @@ impl JobManager {
         self.controls.lock().await.insert(job_id.clone(), tx);
         self.persist().await;
 
-        let manager = Arc::clone(self);
-        tokio::spawn(async move { manager.monitor(job_id, child, rx).await });
+        tokio::spawn(Arc::clone(&self).monitor(job_id, child, rx));
 
         info!("Started training job {} ({})", job.job_id, job.config_name);
         Ok(job)
@@ -240,7 +345,9 @@ impl JobManager {
         mut child: Child,
         mut rx: mpsc::Receiver<StopRequest>,
     ) {
+        // Biased: a job that already exited keeps its own outcome.
         let (status, code, reply, forced) = tokio::select! {
+            biased;
             res = child.wait() => {
                 match res {
                     Ok(s) if s.success() => (JobStatus::Completed, s.code(), None, false),
@@ -278,10 +385,20 @@ impl JobManager {
     }
 
     /// Stop a running job, waiting up to `grace` before force-killing it.
-    pub async fn stop(&self, job_id: &str, grace: Duration) -> Result<StopOutcome, String> {
+    pub async fn stop(
+        self: &Arc<Self>,
+        job_id: &str,
+        grace: Duration,
+    ) -> Result<StopOutcome, String> {
         let tx = self.controls.lock().await.get(job_id).cloned();
         let Some(tx) = tx else {
             return match self.get(job_id).await {
+                Some(job) if job.detached && job.status.is_active() => {
+                    let manager = Arc::clone(self);
+                    tokio::spawn(async move { manager.stop_detached(job, grace).await })
+                        .await
+                        .map_err(|e| format!("Internal task failed: {e}"))?
+                },
                 Some(job) => Err(format!(
                     "Job {job_id} is not running (status: {})",
                     job.status
@@ -311,6 +428,64 @@ impl JobManager {
             job_id: job_id.to_string(),
             status,
             exit_code,
+            forced,
+        })
+    }
+
+    /// Stop a re-attached job, which is not a child of this server.
+    async fn stop_detached(
+        &self,
+        job: TrainingJob,
+        grace: Duration,
+    ) -> Result<StopOutcome, String> {
+        let ended_within = async |limit: Duration| {
+            let deadline = tokio::time::Instant::now() + limit;
+            while job.process_alive() {
+                if tokio::time::Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(DETACHED_POLL).await;
+            }
+            true
+        };
+        let pid = job.pid.unwrap_or_default();
+        #[cfg(unix)]
+        let forced = {
+            if !grace.is_zero() {
+                signal_group(pid, libc::SIGTERM);
+            }
+            let forced = grace.is_zero() || !ended_within(grace).await;
+            signal_group(pid, libc::SIGKILL);
+            forced
+        };
+        #[cfg(not(unix))]
+        let forced = {
+            let _ = grace;
+            let target = Pid::from_u32(pid);
+            if let Ok(mut sys) = System::new() {
+                sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
+                if let Some(process) = sys.process(target) {
+                    process.kill();
+                }
+            }
+            true
+        };
+        if !ended_within(DETACHED_KILL_WAIT).await {
+            return Err(format!(
+                "Job {} (pid {pid}) is still running after a kill signal",
+                job.job_id
+            ));
+        }
+
+        if let Some(job) = self.jobs.write().await.get_mut(&job.job_id) {
+            job.status = JobStatus::Stopped;
+            job.finished_at = Some(chrono::Utc::now().to_rfc3339());
+        }
+        self.persist().await;
+        Ok(StopOutcome {
+            job_id: job.job_id,
+            status: JobStatus::Stopped,
+            exit_code: None,
             forced,
         })
     }
@@ -352,26 +527,37 @@ fn prune(jobs: &mut HashMap<String, TrainingJob>) {
     }
 }
 
+/// Send `signal` to the process group led by `pid`. Jobs are spawned with
+/// `process_group(0)`, so their pgid equals their pid.
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: libc::c_int) {
+    // 0 and 1 would address our own group and every process.
+    if let Ok(pgid) = i32::try_from(pid)
+        && pgid > 1
+    {
+        // SAFETY: kill(2) has no memory-safety preconditions.
+        unsafe {
+            libc::kill(-pgid, signal);
+        }
+    }
+}
+
 /// Terminate a child: SIGTERM its process group, then SIGKILL after `grace`.
+/// Group members that outlive the child (dataloader workers) are killed too.
 /// Returns the exit code (if any) and whether a forced kill was needed.
 async fn terminate(child: &mut Child, grace: Duration) -> (Option<i32>, bool) {
     #[cfg(unix)]
-    if let Some(pid) = child.id()
-        && !grace.is_zero()
-        && let Ok(pgid) = i32::try_from(pid)
-    {
-        // SAFETY: kill(2) with a negative pid signals the process group we
-        // created at spawn (process_group(0) makes pgid == pid). It has no
-        // memory-safety preconditions.
-        unsafe {
-            libc::kill(-pgid, libc::SIGTERM);
+    if let Some(pid) = child.id() {
+        let mut exited = None;
+        if !grace.is_zero() {
+            signal_group(pid, libc::SIGTERM);
+            if let Ok(Ok(status)) = tokio::time::timeout(grace, child.wait()).await {
+                exited = Some(status.code());
+            }
         }
-        if let Ok(Ok(status)) = tokio::time::timeout(grace, child.wait()).await {
-            return (status.code(), false);
-        }
-        // SAFETY: as above; escalate to SIGKILL for the whole group.
-        unsafe {
-            libc::kill(-pgid, libc::SIGKILL);
+        signal_group(pid, libc::SIGKILL);
+        if let Some(code) = exited {
+            return (code, false);
         }
     }
     #[cfg(not(unix))]
@@ -410,8 +596,20 @@ mod tests {
             output_folder: None,
             total_steps: Some(10),
             env: vec![],
+            exclusive: false,
         }
     }
+
+    /// What a server started later sees: the persisted registry only.
+    fn restarted(state: &Path) -> Arc<JobManager> {
+        Arc::new(JobManager::new(Some(state.to_path_buf())))
+    }
+
+    const LONG_JOB: &str = if cfg!(windows) {
+        "ping -n 30 127.0.0.1 >NUL"
+    } else {
+        "sleep 30"
+    };
 
     async fn wait_until_finished(m: &JobManager, id: &str) -> TrainingJob {
         for _ in 0..200 {
@@ -443,12 +641,17 @@ mod tests {
         let log = std::fs::read_to_string(done.log_file.as_ref().unwrap()).unwrap();
         assert!(log.contains("hello") && log.contains("oops"), "{log}");
 
-        // Persisted and reloadable
-        let reloaded = JobManager::new(Some(state));
-        assert_eq!(
-            reloaded.get(&job.job_id).await.unwrap().status,
-            JobStatus::Completed
-        );
+        // Persisted (just after the status changes in memory) and reloadable
+        let mut reloaded = None;
+        for _ in 0..200 {
+            let manager = JobManager::new(Some(state.clone()));
+            reloaded = manager.get(&job.job_id).await.map(|j| j.status);
+            if reloaded == Some(JobStatus::Completed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(reloaded, Some(JobStatus::Completed));
         // Stopping a finished job is a clean error
         let err = m
             .stop(&job.job_id, Duration::from_secs(1))
@@ -477,17 +680,126 @@ mod tests {
     async fn stop_running_job() {
         let tmp = tempfile::tempdir().unwrap();
         let m = Arc::new(JobManager::new(None));
-        let script = if cfg!(windows) {
-            "ping -n 30 127.0.0.1 >NUL"
-        } else {
-            "sleep 30"
-        };
-        let job = m.start(spec(tmp.path(), script)).await.unwrap();
+        let job = m.start(spec(tmp.path(), LONG_JOB)).await.unwrap();
         assert_eq!(m.active().await.len(), 1);
         let out = m.stop(&job.job_id, Duration::from_secs(5)).await.unwrap();
         assert_eq!(out.status, JobStatus::Stopped);
         assert!(m.active().await.is_empty());
         assert_eq!(m.get(&job.job_id).await.unwrap().status, JobStatus::Stopped);
+    }
+
+    #[tokio::test]
+    async fn exclusive_starts_do_not_race() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Arc::new(JobManager::new(None));
+        let mut s = spec(tmp.path(), LONG_JOB);
+        s.exclusive = true;
+        let (a, b, c) = tokio::join!(m.start(s.clone()), m.start(s.clone()), m.start(s));
+        let results = [a, b, c];
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        for r in results {
+            match r {
+                Ok(job) => drop(m.stop(&job.job_id, Duration::ZERO).await.unwrap()),
+                Err(e) => assert!(e.contains("Another training job is running"), "{e}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_start_is_still_monitored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Arc::new(JobManager::new(None));
+        // One poll gets the launch going; then the caller disappears.
+        let start = m.start(spec(tmp.path(), "exit 0"));
+        assert!(tokio::time::timeout(Duration::ZERO, start).await.is_err());
+        for _ in 0..200 {
+            if let [job] = m.list().await.as_slice()
+                && job.status == JobStatus::Completed
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("job was left without a monitor: {:?}", m.list().await);
+    }
+
+    #[tokio::test]
+    async fn restarted_server_keeps_guarding_and_can_stop_a_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state.json");
+        let first = restarted(&state);
+        let job = first.start(spec(tmp.path(), LONG_JOB)).await.unwrap();
+
+        let second = restarted(&state);
+        assert_eq!(
+            second.get(&job.job_id).await.unwrap().status,
+            JobStatus::Running
+        );
+        let mut s = spec(tmp.path(), LONG_JOB);
+        s.exclusive = true;
+        assert!(
+            second
+                .start(s)
+                .await
+                .unwrap_err()
+                .contains("Another training")
+        );
+
+        let out = second
+            .stop(&job.job_id, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(out.status, JobStatus::Stopped);
+        assert!(second.active().await.is_empty());
+        // The process really ended: its first owner sees the exit.
+        wait_until_finished(&first, &job.job_id).await;
+    }
+
+    #[tokio::test]
+    async fn job_that_ends_after_a_restart_becomes_unknown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state.json");
+        let first = restarted(&state);
+        let job = first.start(spec(tmp.path(), LONG_JOB)).await.unwrap();
+        let second = restarted(&state);
+        assert_eq!(second.active().await.len(), 1);
+        first.stop(&job.job_id, Duration::ZERO).await.unwrap();
+        let ended = wait_until_finished(&second, &job.job_id).await;
+        assert_eq!(ended.status, JobStatus::Unknown);
+    }
+
+    /// `force` must reach the workers, not only the leader, and so must a
+    /// graceful stop when a worker ignores SIGTERM.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_kills_the_whole_process_group() {
+        for grace in [Duration::ZERO, Duration::from_secs(5)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let m = Arc::new(JobManager::new(None));
+            let script =
+                "(trap '' TERM; echo ready; while :; do sleep 0.1; done) & echo $! > worker; wait";
+            let job = m.start(spec(tmp.path(), script)).await.unwrap();
+            let log = PathBuf::from(job.log_file.unwrap());
+            while !std::fs::read_to_string(&log).unwrap().contains("ready") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let worker: u32 = std::fs::read_to_string(tmp.path().join("worker"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(process_state(worker).is_some_and(|(_, alive)| alive));
+            m.stop(&job.job_id, grace).await.unwrap();
+            let mut alive = true;
+            for _ in 0..100 {
+                alive = process_state(worker).is_some_and(|(_, alive)| alive);
+                if !alive {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(!alive, "worker survived a stop with grace {grace:?}");
+        }
     }
 
     #[tokio::test]
@@ -502,7 +814,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reload_marks_running_jobs_unknown_and_ignores_corrupt_state() {
+    async fn reload_marks_dead_jobs_unknown_and_ignores_corrupt_state() {
         let tmp = tempfile::tempdir().unwrap();
         let state = tmp.path().join("state.json");
         let job = TrainingJob {
@@ -510,12 +822,15 @@ mod tests {
             status: JobStatus::Running,
             config_name: "c".into(),
             log_file: None,
-            pid: Some(1),
+            pid: Some(std::process::id()),
             exit_code: None,
             started_at: None,
             finished_at: None,
             output_folder: None,
             total_steps: None,
+            // Our own pid, but not our start time: the pid was reused.
+            process_start: Some(1),
+            detached: false,
         };
         std::fs::write(&state, serde_json::to_string(&vec![job]).unwrap()).unwrap();
         let m = JobManager::new(Some(state.clone()));
@@ -543,6 +858,8 @@ mod tests {
                     finished_at: None,
                     output_folder: None,
                     total_steps: None,
+                    process_start: None,
+                    detached: false,
                 },
             );
         }

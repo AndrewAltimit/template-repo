@@ -115,6 +115,7 @@ struct Progress {
 
 struct Playback {
     name: String,
+    backend: SharedBackend,
     task: JoinHandle<()>,
     control: watch::Sender<PlayState>,
     progress: Arc<Progress>,
@@ -231,9 +232,16 @@ impl SequenceHandler {
         });
         let (tx, rx) = watch::channel(PlayState::Playing);
         let name = seq.name.clone();
-        let task = tokio::spawn(run_sequence(seq, backend, progress.clone(), rx, start_time));
+        let task = tokio::spawn(run_sequence(
+            seq,
+            backend.clone(),
+            progress.clone(),
+            rx,
+            start_time,
+        ));
         *playback = Some(Playback {
             name: name.clone(),
+            backend,
             task,
             control: tx,
             progress,
@@ -275,11 +283,7 @@ impl SequenceHandler {
     pub async fn stop(&self) -> bool {
         let old = self.playback.lock().await.take();
         match old {
-            Some(pb) => {
-                let was_running = !pb.task.is_finished();
-                Self::shutdown(pb).await;
-                was_running
-            },
+            Some(pb) => Self::shutdown(pb).await,
             None => false,
         }
     }
@@ -290,10 +294,21 @@ impl SequenceHandler {
         *self.sequence.write().await = None;
     }
 
-    async fn shutdown(pb: Playback) {
+    /// End a playback and the audio it started. Returns true if it was still
+    /// running.
+    async fn shutdown(pb: Playback) -> bool {
+        let was_running = !pb.task.is_finished();
         let _ = pb.control.send(PlayState::Stopped);
         pb.task.abort();
         let _ = pb.task.await;
+        if was_running {
+            if let Some(b) = pb.backend.write().await.as_mut() {
+                if let Err(e) = b.stop_audio().await {
+                    warn!("Could not stop sequence audio: {}", e);
+                }
+            }
+        }
+        was_running
     }
 
     /// Current status.

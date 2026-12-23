@@ -31,6 +31,8 @@ pub struct MemoryCache {
     entries: HashMap<CacheKey, CacheEntry>,
     hits: u64,
     misses: u64,
+    /// Bumped by every invalidation, see [`MemoryCache::set_if_current`].
+    generation: u64,
 }
 
 impl MemoryCache {
@@ -43,6 +45,7 @@ impl MemoryCache {
             entries: HashMap::new(),
             hits: 0,
             misses: 0,
+            generation: 0,
         }
     }
 
@@ -86,6 +89,28 @@ impl MemoryCache {
         }
     }
 
+    /// Token to take before querying the store and to pass to
+    /// [`MemoryCache::set_if_current`] afterwards.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// [`MemoryCache::set`], unless something was invalidated since
+    /// `generation` was taken: the results may then predate that write, and
+    /// caching them would serve stale data for a whole TTL.
+    pub fn set_if_current(
+        &mut self,
+        generation: u64,
+        query: &str,
+        namespace: &str,
+        top_k: u32,
+        results: Vec<Value>,
+    ) {
+        if generation == self.generation {
+            self.set(query, namespace, top_k, results);
+        }
+    }
+
     /// Store results, evicting expired entries and then the least recently
     /// used one if the cache is full.
     pub fn set(&mut self, query: &str, namespace: &str, top_k: u32, results: Vec<Value>) {
@@ -120,6 +145,7 @@ impl MemoryCache {
     /// is a separate collection, so writing to `a/b` cannot change `a`), or
     /// everything when `namespace` is `None`. Returns the number removed.
     pub fn invalidate(&mut self, namespace: Option<&str>) -> usize {
+        self.generation += 1;
         let before = self.entries.len();
         match namespace {
             None => self.entries.clear(),
@@ -226,6 +252,17 @@ mod tests {
         assert_eq!(c.invalidate(Some("codebase/patterns")), 1);
         assert!(c.get("q", "codebase", 5).is_some());
         assert_eq!(c.invalidate(None), 1);
+    }
+
+    #[test]
+    fn results_older_than_an_invalidation_are_not_cached() {
+        let mut c = MemoryCache::new(10, Duration::from_secs(60));
+        let before = c.generation();
+        c.invalidate(Some("ns"));
+        c.set_if_current(before, "q", "ns", 5, vals(1));
+        assert!(c.get("q", "ns", 5).is_none());
+        c.set_if_current(c.generation(), "q", "ns", 5, vals(1));
+        assert!(c.get("q", "ns", 5).is_some());
     }
 
     #[test]

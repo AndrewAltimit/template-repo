@@ -41,6 +41,42 @@ pub fn parse_id(value: &Value) -> Result<i32, String> {
     Ok(id as i32)
 }
 
+/// Reject keys that would otherwise be dropped without a trace (typos such as
+/// `propertys` or `to_prt`).
+fn check_keys(obj: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+    match obj.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(k) => Err(format!("unknown key '{k}' (expected one of {allowed:?})")),
+        None => Ok(()),
+    }
+}
+
+const NODE_KEYS: &[&str] = &[
+    "id",
+    "type",
+    "node_type",
+    "name",
+    "position",
+    "properties",
+    "ports",
+    "modifiers",
+    "save_definition",
+    "node_size",
+    "is_maskable",
+];
+
+const CONNECTION_KEYS: &[&str] = &[
+    "from_node",
+    "from",
+    "source",
+    "to_node",
+    "to",
+    "target",
+    "from_port",
+    "source_port",
+    "to_port",
+    "target_port",
+];
+
 /// Parse an array of node definitions.
 ///
 /// Accepted keys per node: `id` (optional, int or numeric string), `type`
@@ -63,6 +99,7 @@ pub fn parse_nodes(nodes_json: &[Value]) -> Result<Vec<Node>, String> {
         let obj = node_val
             .as_object()
             .ok_or_else(|| ctx(format!("expected an object, got {node_val}")))?;
+        check_keys(obj, NODE_KEYS).map_err(ctx)?;
 
         let node_type = match obj.get("type").or_else(|| obj.get("node_type")) {
             Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
@@ -179,6 +216,7 @@ pub fn parse_connections(connections_json: &[Value]) -> Result<Vec<Connection>, 
         let ctx = |msg: String| format!("connections[{i}]: {msg}");
         let conn = match conn_val {
             Value::Object(obj) => {
+                check_keys(obj, CONNECTION_KEYS).map_err(ctx)?;
                 let pick = |keys: &[&str]| keys.iter().find_map(|k| obj.get(*k));
                 let from_node = pick(&["from_node", "from", "source"])
                     .ok_or_else(|| ctx("missing 'from_node'".to_string()))
@@ -270,6 +308,8 @@ mod tests {
         assert!(parse_nodes(&[json!("Mountain")]).is_err());
         assert!(parse_nodes(&[json!({"type": "Mountain", "properties": [1]})]).is_err());
         assert!(parse_nodes(&[json!({"type": "Mountain", "position": 5})]).is_err());
+        let err = parse_nodes(&[json!({"type": "Mountain", "propertys": {}})]).unwrap_err();
+        assert!(err.contains("propertys"), "{err}");
     }
 
     #[test]
@@ -318,5 +358,6 @@ mod tests {
         assert!(parse_connections(&[json!(["a", 2])]).is_err());
         assert!(parse_connections(&[json!({"from": 1, "to": 2, "to_port": 3})]).is_err());
         assert!(parse_connections(&[json!(42)]).is_err());
+        assert!(parse_connections(&[json!({"from": 1, "to": 2, "to_prt": "Mask"})]).is_err());
     }
 }

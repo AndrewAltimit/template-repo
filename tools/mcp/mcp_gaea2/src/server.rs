@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::sync::RwLock;
 
-use crate::analysis::{analyze, optimize, recommended_resolution};
+use crate::analysis::{analyze, optimize, recommended_resolution, WORKFLOW_TYPES};
 use crate::cli::{check_arg_value, Gaea2CLI, RunOptions};
 use crate::config::{Gaea2Config, PathKind};
 use crate::generation::{build_project, write_project, ProjectOptions};
@@ -62,11 +62,12 @@ struct ServerRefs {
 
 impl Gaea2Server {
     /// Create a new Gaea2 server instance.
-    pub fn new(config: Gaea2Config, max_concurrent_builds: usize) -> Self {
-        let cli = config
-            .gaea_path
-            .clone()
-            .map(|p| Arc::new(Gaea2CLI::new(p, max_concurrent_builds)));
+    pub fn new(config: Gaea2Config, max_concurrent_builds: usize, inherit_console: bool) -> Self {
+        let cli = config.gaea_path.clone().map(|p| {
+            Arc::new(
+                Gaea2CLI::new(p, max_concurrent_builds).with_inherited_console(inherit_console),
+            )
+        });
         Self {
             refs: ServerRefs {
                 config: Arc::new(config),
@@ -130,6 +131,35 @@ fn invalid(msg: impl Into<String>) -> MCPError {
 /// A structured failure result (`isError: true`) with a JSON body.
 fn error_json(value: &Value) -> ToolResult {
     ToolResult::error(serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string()))
+}
+
+/// A JSON result that is flagged as an error unless `ok`.
+fn json_result(ok: bool, value: &Value) -> Result<ToolResult> {
+    if ok {
+        ToolResult::json(value)
+    } else {
+        Ok(error_json(value))
+    }
+}
+
+/// Removes a temporary build directory, also when the call is cancelled.
+struct WorkDir(PathBuf);
+
+impl WorkDir {
+    fn new(config: &Gaea2Config) -> Self {
+        Self(
+            config
+                .output_dir
+                .join(".runtime_validation")
+                .join(uuid::Uuid::new_v4().simple().to_string()),
+        )
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn workflow_from(nodes: &[Value], connections: Option<&[Value]>) -> Result<Workflow> {
@@ -272,7 +302,7 @@ fn node_items_schema() -> Value {
             "modifiers": {"type": "array", "description": "Node modifiers: [{type, properties?, order?, has_ui?}]", "items": {"type": "object"}},
             "save_definition": {
                 "type": "object",
-                "description": "For Export nodes: {filename, format (PNG16, PNG64, EXR, RAW16, TIFF...), enabled?, disabled_profiles?}"
+                "description": "For Export nodes: {filename, format (default PNG64; also PNG8, PNG16, TIFF16, TIFF32, EXR, UshortRaw16, FloatRaw32, ...), enabled?, disabled_profiles?}"
             },
             "node_size": {"type": "string"},
             "is_maskable": {"type": "boolean"}
@@ -522,8 +552,8 @@ impl Tool for ValidateWorkflowTool {
     }
 
     fn description(&self) -> &str {
-        "Validate a Gaea2 workflow (node types, ports, connections, cycles, property types and \
-         ranges) and return the auto-fixed workflow. 'errors' are blocking problems that remain \
+        "Validate a Gaea2 workflow (node types, ports, connections, cycles, property types \
+         and options) and return the auto-fixed workflow. 'errors' are blocking problems that remain \
          after fixing; 'warnings' are non-blocking."
     }
 
@@ -601,12 +631,8 @@ async fn runtime_validate_workflow(
     workflow: &Workflow,
     timeout: Duration,
 ) -> ExecutionResult {
-    let work = refs
-        .config
-        .output_dir
-        .join(".runtime_validation")
-        .join(uuid::Uuid::new_v4().simple().to_string());
-    let project_path = work.join("validation.terrain");
+    let work = WorkDir::new(&refs.config);
+    let project_path = work.0.join("validation.terrain");
     let project = match build_project(
         "runtime_validation",
         workflow,
@@ -621,13 +647,12 @@ async fn runtime_validate_workflow(
     }
     let opts = RunOptions {
         resolution: 512,
-        build_path: work.join("build"),
+        build_path: work.0.join("build"),
         timeout,
+        allow_no_output: true,
         ..Default::default()
     };
-    let result = cli.run_project(&project_path, &opts).await;
-    let _ = tokio::fs::remove_dir_all(&work).await;
-    result
+    cli.run_project(&project_path, &opts).await
 }
 
 // =============================================================================
@@ -716,7 +741,7 @@ impl Tool for OptimizePropertiesTool {
     }
 
     fn description(&self) -> &str {
-        "Tune the build-cost-driving properties (erosion/snow durations, thermal/flow iterations) \
+        "Tune the build-cost-driving properties (erosion and snow durations) \
          for fast previews (performance), final renders (quality), or fill in sensible defaults \
          (balanced). Returns the modified nodes and every change made."
     }
@@ -811,7 +836,7 @@ impl Tool for AnalyzeWorkflowTool {
                 "workflow_type": {
                     "type": "string",
                     "description": "Expected terrain type for context-specific suggestions",
-                    "enum": ["mountain", "alpine", "volcanic", "canyon", "coastal", "arctic", "desert", "river", "general"]
+                    "enum": WORKFLOW_TYPES
                 }
             },
             "required": ["nodes"]
@@ -845,7 +870,7 @@ struct RunArgs {
     #[serde(default)]
     profile: Option<String>,
     #[serde(default)]
-    seed: Option<u64>,
+    seed: Option<i32>,
     #[serde(default)]
     region: Option<String>,
     #[serde(default)]
@@ -875,8 +900,9 @@ impl Tool for RunProjectTool {
     }
 
     fn description(&self) -> &str {
-        "Build a .terrain project with Gaea.Swarm.exe and list the generated files (requires the \
-         Windows host with Gaea2; the process is killed if it exceeds the timeout)."
+        "Build a .terrain project with Gaea.Swarm.exe and list the files it wrote (requires the \
+         Windows host with Gaea2). A build that exits with an error, writes no output file or \
+         exceeds the timeout (its processes are killed) is reported as an error."
     }
 
     fn schema(&self) -> Value {
@@ -892,7 +918,7 @@ impl Tool for RunProjectTool {
                 },
                 "build_path": {"type": "string", "description": "Output directory (default: output_<project> next to the project)"},
                 "profile": {"type": "string", "description": "Build profile name"},
-                "seed": {"type": "integer", "minimum": 0, "description": "Mutation seed for variations"},
+                "seed": {"type": "integer", "minimum": 0, "maximum": i32::MAX, "description": "Mutation seed for variations"},
                 "region": {"type": "string", "description": "Region to build (for tiled builds)"},
                 "target_node": {"type": "string", "description": "Specific node to build (by ID or name)"},
                 "variables": {
@@ -963,6 +989,10 @@ impl Tool for RunProjectTool {
             variables.insert(k, value);
         }
 
+        if a.seed.is_some_and(|s| s < 0) {
+            return Err(invalid("seed must not be negative"));
+        }
+
         let opts = RunOptions {
             resolution,
             build_path,
@@ -974,10 +1004,11 @@ impl Tool for RunProjectTool {
             ignore_cache: a.ignore_cache,
             verbose: a.verbose,
             timeout: timeout_from(a.timeout)?,
+            allow_no_output: false,
         };
         let result = cli.run_project(&project, &opts).await;
         record_history(&self.refs, &project, &result).await;
-        ToolResult::json(&result)
+        json_result(result.success, &json!(result))
     }
 }
 
@@ -1344,10 +1375,10 @@ impl Tool for RepairProjectTool {
 
     fn description(&self) -> &str {
         "Analyze a .terrain file and repair structural problems in place: invalid or dangling \
-         connection records, mismatched node keys/ids, misspelled node types, duplicate $id \
-         values and broken parent references. Unfixable problems (cycles, unknown types) are \
-         reported. Use dry_run=true to only analyze. The file is only rewritten when repairs \
-         were made."
+         connection records, mismatched node keys/ids, node types in the wrong case, duplicate \
+         $id values and broken parent references. Unfixable problems (cycles, unknown types) are \
+         listed in 'unresolved' and make 'success' false. Use dry_run=true to only analyze. The \
+         file is only rewritten when repairs were made."
     }
 
     fn schema(&self) -> Value {
@@ -1399,7 +1430,7 @@ impl Tool for RepairProjectTool {
             if a.create_backup {
                 let backup = path.with_extension(format!(
                     "terrain.{}.bak",
-                    Utc::now().format("%Y%m%d_%H%M%S")
+                    Utc::now().format("%Y%m%d_%H%M%S_%6f")
                 ));
                 tokio::fs::copy(&path, &backup).await.map_err(|e| {
                     MCPError::ToolExecutionFailed(format!("Failed to create backup: {e}"))
@@ -1476,34 +1507,32 @@ impl Tool for ValidateRuntimeTool {
             .config
             .resolve_path(&a.project_path, PathKind::ExistingFile)
             .map_err(invalid)?;
-        let work = self
-            .refs
-            .config
-            .output_dir
-            .join(".runtime_validation")
-            .join(uuid::Uuid::new_v4().simple().to_string());
+        let work = WorkDir::new(&self.refs.config);
         let opts = RunOptions {
             resolution: 512,
-            build_path: work.clone(),
+            build_path: work.0.clone(),
             timeout: timeout_from(a.timeout)?,
+            allow_no_output: true,
             ..Default::default()
         };
         let result = cli.run_project(&path, &opts).await;
-        let _ = tokio::fs::remove_dir_all(&work).await;
         record_history(&self.refs, &path, &result).await;
 
-        ToolResult::json(&json!({
-            "success": result.success,
-            "project_path": path.display().to_string(),
-            "validation_type": "runtime",
-            "execution_time": result.execution_time,
-            "timed_out": result.timed_out,
-            "exit_code": result.exit_code,
-            "error": result.error,
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-            "output_file_count": result.file_count
-        }))
+        json_result(
+            result.success,
+            &json!({
+                "success": result.success,
+                "project_path": path.display().to_string(),
+                "validation_type": "runtime",
+                "execution_time": result.execution_time,
+                "timed_out": result.timed_out,
+                "exit_code": result.exit_code,
+                "error": result.error,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "output_file_count": result.file_count
+            }),
+        )
     }
 }
 
@@ -1530,7 +1559,8 @@ impl Tool for ListNodesTool {
 
     fn description(&self) -> &str {
         "List valid Gaea2 node types by category, or describe one node type: its category, \
-         default input/output ports, and known properties with types, ranges and options."
+         default input/output ports, and known properties with types, options and the value \
+         ranges seen in reference projects (typical values, not limits)."
     }
 
     fn schema(&self) -> Value {
@@ -1654,6 +1684,7 @@ mod tests {
         Gaea2Server::new(
             Gaea2Config::new(None, dir.to_string_lossy().to_string(), None),
             1,
+            false,
         )
     }
 
@@ -1708,7 +1739,7 @@ mod tests {
                 "project_name": "../my terrain",
                 "nodes": [
                     {"id": "1", "type": "mountain"},
-                    {"id": 2, "type": "Erosion2", "properties": {"Duration": 9}},
+                    {"id": 2, "type": "Erosion2", "properties": {"Duration": "9"}},
                     {"id": 3, "type": "Export", "save_definition": {"filename": "h", "format": "PNG16"}}
                 ],
                 "connections": [[1, 2], {"from": 2, "to": 3}]
@@ -1732,7 +1763,7 @@ mod tests {
             nodes["1"]["$type"],
             "QuadSpinner.Gaea.Nodes.Mountain, Gaea.Nodes"
         );
-        assert_eq!(nodes["2"]["Duration"], 2.0);
+        assert_eq!(nodes["2"]["Duration"], 9.0);
     }
 
     #[tokio::test]
@@ -1919,6 +1950,47 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(v["valid"], false);
+    }
+
+    /// Failed builds must be flagged with `isError`, not just `success: false`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_builds_are_tool_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("swarm.sh");
+        std::fs::write(&exe, "#!/bin/sh\nexit 7\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = dir.path().join("out");
+        let s = Gaea2Server::new(
+            Gaea2Config::new(
+                // Quotes as left behind by `set GAEA2_PATH="..."` in cmd.exe.
+                Some(format!("\"{}\"", exe.display())),
+                out.to_string_lossy().to_string(),
+                None,
+            ),
+            1,
+            false,
+        );
+        std::fs::write(out.join("x.terrain"), "{}").unwrap();
+        for name in ["run_gaea2_project", "validate_gaea2_runtime"] {
+            let r = tool(&s, name)
+                .execute(json!({"project_path": "x.terrain"}))
+                .await
+                .unwrap();
+            assert!(r.is_error, "{name}");
+            assert_eq!(body(&r)["exit_code"], 7, "{name}");
+        }
+        assert_eq!(
+            std::fs::read_dir(out.join(".runtime_validation"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(tool(&s, "run_gaea2_project")
+            .execute(json!({"project_path": "x.terrain", "seed": 4294967296u64}))
+            .await
+            .is_err());
     }
 
     #[tokio::test]

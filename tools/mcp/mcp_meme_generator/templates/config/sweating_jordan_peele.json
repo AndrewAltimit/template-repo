@@ -37,7 +37,7 @@
       "text_color": "white",
       "stroke_color": "black",
       "stroke_width": 3,
-      "max_chars": 45,
+      "max_chars": 80,
       "recommended_text": "When [stressful situation]",
       "usage": "Primary caption describing the stressful/awkward situation"
     }

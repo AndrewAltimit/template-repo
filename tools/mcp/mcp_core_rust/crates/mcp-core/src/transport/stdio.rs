@@ -22,23 +22,38 @@
 //! - On EOF the transport stops reading, waits up to
 //!   [`SHUTDOWN_GRACE_PERIOD`] for in-flight requests to finish (so their
 //!   responses are still delivered), then returns.
+//! - On SIGTERM/Ctrl-C [`StdioTransport::run`] cancels in-flight requests and
+//!   exits the process. Without this, a server running as PID 1 in a container
+//!   ignores SIGTERM and `docker stop` hangs until it resorts to SIGKILL.
 
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tracing::{debug, error, info, warn};
 
-use crate::context::Notifier;
+use crate::context::ClientChannel;
 use crate::jsonrpc::LATEST_PROTOCOL_VERSION;
+use crate::server::shutdown_signal;
 use crate::transport::handler::MCPHandler;
 
 /// How long to wait for in-flight requests after stdin closes before
 /// aborting them.
 pub const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(30);
+
+/// How long cancelled requests get to unwind (killing their child processes)
+/// after a termination signal.
+const SIGNAL_GRACE_PERIOD: Duration = Duration::from_secs(2);
+
+/// Why [`StdioTransport::serve_until`] stopped reading.
+#[derive(Debug, PartialEq, Eq)]
+enum Stopped {
+    InputClosed,
+    Requested,
+}
 
 /// In-flight requests keyed by the JSON text of their id (so `1` and `"1"`
 /// stay distinct). The sequence number guards against a finished task
@@ -55,7 +70,9 @@ impl StdioTransport {
     /// Run the STDIO transport loop with the given handler.
     ///
     /// This function returns once stdin is closed and in-flight requests have
-    /// drained. All tracing/log output goes to stderr (see
+    /// drained. On SIGTERM or Ctrl-C it exits the process instead: a pending
+    /// stdin read cannot be cancelled and would block the runtime's shutdown.
+    /// All tracing/log output goes to stderr (see
     /// [`init_logging`](crate::server::init_logging)), keeping stdout
     /// exclusively for JSON-RPC protocol messages.
     pub async fn run(handler: Arc<MCPHandler>) -> crate::error::Result<()> {
@@ -67,7 +84,17 @@ impl StdioTransport {
         for name in handler.tools.names() {
             debug!("  - {}", name);
         }
-        Self::serve(handler, tokio::io::stdin(), tokio::io::stdout()).await
+        let stopped = Self::serve_until(
+            handler,
+            tokio::io::stdin(),
+            tokio::io::stdout(),
+            shutdown_signal(),
+        )
+        .await?;
+        if stopped == Stopped::Requested {
+            std::process::exit(0);
+        }
+        Ok(())
     }
 
     /// Run the transport over arbitrary byte streams.
@@ -83,6 +110,23 @@ impl StdioTransport {
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::serve_until(handler, reader, writer, std::future::pending())
+            .await
+            .map(|_| ())
+    }
+
+    /// [`serve`](Self::serve), also stopping (without draining) once `stop`
+    /// resolves.
+    async fn serve_until<R, W>(
+        handler: Arc<MCPHandler>,
+        reader: R,
+        writer: W,
+        stop: impl Future<Output = ()>,
+    ) -> crate::error::Result<Stopped>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         // One implicit session per STDIO connection; `initialize` fills in the
         // negotiated version and client info.
         let session_id: Arc<str> = handler
@@ -94,24 +138,34 @@ impl StdioTransport {
         let (tx, rx) = mpsc::unbounded_channel::<String>();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
         let writer_task = tokio::spawn(write_loop(writer, rx, stop_rx));
+        let (closing_tx, closing) = watch::channel(false);
+        let channel = ClientChannel {
+            notifier: tx.clone(),
+            closing,
+        };
 
         let inflight: InFlight = Arc::default();
         let mut tasks: JoinSet<()> = JoinSet::new();
         let mut seq: u64 = 0;
         let mut reader = BufReader::new(reader);
         let mut buf = Vec::new();
+        tokio::pin!(stop);
 
-        loop {
+        let stopped = loop {
             buf.clear();
-            match reader.read_until(b'\n', &mut buf).await {
+            let read = tokio::select! {
+                read = reader.read_until(b'\n', &mut buf) => read,
+                () = &mut stop => break Stopped::Requested,
+            };
+            match read {
                 Ok(0) => {
                     info!("Stdin closed, shutting down");
-                    break;
+                    break Stopped::InputClosed;
                 },
                 Ok(_) => {},
                 Err(e) => {
                     error!("Error reading from stdin: {}", e);
-                    break;
+                    break Stopped::InputClosed;
                 },
             }
             // Reap finished tasks so the set does not grow without bound.
@@ -119,7 +173,7 @@ impl StdioTransport {
 
             if tx.is_closed() {
                 error!("Output stream closed, shutting down");
-                break;
+                break Stopped::InputClosed;
             }
 
             let line = buf.trim_ascii();
@@ -159,7 +213,7 @@ impl StdioTransport {
                 // cheap; handle them inline so ordering relative to later
                 // requests is preserved (e.g. `notifications/initialized`).
                 if let Some(resp) = handler
-                    .handle_message_with(message, Some(&session_id), Some(&tx))
+                    .handle_message_with(message, Some(&session_id), Some(&channel))
                     .await
                 {
                     let _ = tx.send(resp.to_string());
@@ -171,13 +225,13 @@ impl StdioTransport {
             let my_seq = seq;
             let task = {
                 let handler = Arc::clone(&handler);
-                let tx: Notifier = tx.clone();
+                let channel = channel.clone();
                 let session_id = Arc::clone(&session_id);
                 let inflight = Arc::clone(&inflight);
                 let key = request_key.clone();
                 async move {
                     let resp = handler
-                        .handle_message_with(message, Some(&session_id), Some(&tx))
+                        .handle_message_with(message, Some(&session_id), Some(&channel))
                         .await;
                     if let Some(key) = key {
                         let mut map = inflight.lock().unwrap_or_else(PoisonError::into_inner);
@@ -186,7 +240,7 @@ impl StdioTransport {
                         }
                     }
                     if let Some(resp) = resp {
-                        let _ = tx.send(resp.to_string());
+                        let _ = channel.notifier.send(resp.to_string());
                     }
                 }
             };
@@ -203,29 +257,42 @@ impl StdioTransport {
                     tasks.spawn(task);
                 },
             }
-        }
+        };
 
-        // Drain in-flight requests so their responses are still delivered.
+        // End subscriptions, then drain in-flight requests so their responses
+        // are still delivered; on a termination signal cancel them instead.
+        closing_tx.send_replace(true);
+        let grace = match stopped {
+            Stopped::InputClosed => SHUTDOWN_GRACE_PERIOD,
+            Stopped::Requested => {
+                tasks.abort_all();
+                SIGNAL_GRACE_PERIOD
+            },
+        };
         let drain = async { while tasks.join_next().await.is_some() {} };
-        if tokio::time::timeout(SHUTDOWN_GRACE_PERIOD, drain)
-            .await
-            .is_err()
-        {
+        if tokio::time::timeout(grace, drain).await.is_err() {
             warn!(
                 "{} request(s) still running after {:?}; aborting",
                 tasks.len(),
-                SHUTDOWN_GRACE_PERIOD
+                grace
             );
             tasks.abort_all();
         }
 
         let _ = stop_tx.send(());
-        match writer_task.await {
+        let written = match stopped {
+            Stopped::InputClosed => writer_task.await,
+            // The client may have stopped reading; do not wait for it forever.
+            Stopped::Requested => tokio::time::timeout(SIGNAL_GRACE_PERIOD, writer_task)
+                .await
+                .unwrap_or(Ok(Ok(()))),
+        };
+        match written {
             Ok(Ok(())) => {},
             Ok(Err(e)) => error!("Failed to write to stdout: {}", e),
             Err(e) => error!("Stdout writer task failed: {}", e),
         }
-        Ok(())
+        Ok(stopped)
     }
 }
 
@@ -539,6 +606,82 @@ mod tests {
             .unwrap();
         assert!(stdout.next_line().await.unwrap().is_none());
         assert!(cancelled.load(Ordering::SeqCst), "tool future was dropped");
+    }
+
+    #[tokio::test]
+    async fn stop_request_cancels_in_flight_work_and_returns() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let handler = make_handler(Arc::clone(&cancelled));
+        let (mut stdin, server_in) = tokio::io::duplex(1 << 16);
+        let (server_out, _stdout) = tokio::io::duplex(1 << 16);
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(StdioTransport::serve_until(
+            handler,
+            server_in,
+            server_out,
+            async {
+                let _ = stop_rx.await;
+            },
+        ));
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"sleep\",\"arguments\":{\"ms\":60000}}}\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // stdin stays open, as it does when `docker stop` signals the server.
+        stop_tx.send(()).unwrap();
+        // Shorter than the grace period: the tool is cancelled, not waited for.
+        let stopped = tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .expect("must not wait for the running tool")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped, Stopped::Requested);
+        assert!(cancelled.load(Ordering::SeqCst), "tool future was dropped");
+    }
+
+    fn listen_request(id: i64) -> Vec<u8> {
+        let mut line =
+            json!({"jsonrpc": "2.0", "id": id, "method": "subscriptions/listen", "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                },
+                "notifications": {"toolsListChanged": true}
+            }})
+            .to_string();
+        line.push('\n');
+        line.into_bytes()
+    }
+
+    #[tokio::test]
+    async fn subscriptions_are_acknowledged_cancellable_and_end_with_the_stream() {
+        let (mut stdin, mut stdout, server) = interactive(make_handler(Arc::default()));
+        for id in [1, 2] {
+            stdin.write_all(&listen_request(id)).await.unwrap();
+            let ack = next_json(&mut stdout).await;
+            assert_eq!(ack["method"], "notifications/subscriptions/acknowledged");
+            assert_eq!(ack["params"]["notifications"], json!({}));
+            assert_eq!(
+                ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+                id
+            );
+        }
+        stdin
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n")
+            .await
+            .unwrap();
+        // EOF ends the remaining subscription promptly and gracefully.
+        drop(stdin);
+        let end = next_json(&mut stdout).await;
+        assert_eq!(end["id"], 2);
+        assert_eq!(end["result"]["resultType"], "complete");
+        assert_eq!(
+            end["result"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+            2
+        );
+        assert!(stdout.next_line().await.unwrap().is_none());
+        server.await.unwrap().unwrap();
     }
 
     #[tokio::test]

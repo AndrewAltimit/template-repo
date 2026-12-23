@@ -26,12 +26,25 @@ struct Collection {
 pub struct InMemoryStore {
     collections: Mutex<BTreeMap<String, Collection>>,
     offline: AtomicBool,
+    damaged: Mutex<Option<String>>,
 }
 
 impl InMemoryStore {
     /// Simulate the database going away (every call fails as unavailable).
     pub fn set_offline(&self, offline: bool) {
         self.offline.store(offline, Ordering::SeqCst);
+    }
+
+    /// Make counting one collection fail with a server error.
+    pub fn set_damaged(&self, collection: &str) {
+        *self.damaged.lock().unwrap() = Some(collection.to_string());
+    }
+
+    /// Remove a record behind the service's back.
+    pub fn remove_raw(&self, collection: &str, id: &str) {
+        if let Some(c) = self.lock().get_mut(collection) {
+            c.records.remove(id);
+        }
     }
 
     fn check(&self) -> Result<(), StoreError> {
@@ -227,6 +240,12 @@ impl VectorStore for InMemoryStore {
 
     async fn count(&self, collection: &str) -> Result<usize, StoreError> {
         self.check()?;
+        if self.damaged.lock().unwrap().as_deref() == Some(collection) {
+            return Err(StoreError::Api {
+                status: 500,
+                message: "compaction failed (simulated)".into(),
+            });
+        }
         Ok(self.lock().get(collection).map_or(0, |c| c.records.len()))
     }
 }

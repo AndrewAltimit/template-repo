@@ -183,7 +183,7 @@ For servers running on remote machines:
 
 #### 1. Single Endpoint
 
-The server MUST provide a single MCP endpoint (e.g., `/messages`) for POST requests. GET on that endpoint opens an optional server-to-client SSE stream; a server that does not offer one returns `405 Method Not Allowed` (as `mcp-core` does, since it answers with JSON only). `mcp-core` also accepts `DELETE` with `Mcp-Session-Id` to end a session.
+The server MUST provide a single MCP endpoint (e.g., `/messages`) for POST requests. GET on that endpoint opens an optional server-to-client SSE stream; a server that does not offer one returns `405 Method Not Allowed` (as `mcp-core` does, since it offers no standalone stream). `mcp-core` also accepts `DELETE` with `Mcp-Session-Id` to end a session.
 
 #### 2. OAuth Discovery (Optional but Recommended)
 
@@ -220,7 +220,7 @@ headers = {
 
 #### 4. Protocol Version Handling
 
-Echo back the client's requested protocol version if the server supports it; otherwise respond with the latest version it supports (the client then decides whether to continue). `mcp-core` supports `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`:
+Echo back the client's requested protocol version if the server supports it; otherwise respond with the latest version it supports (the client then decides whether to continue). `mcp-core` supports `2026-07-28` (stateless, no `initialize`), `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`:
 
 ```python
 return {

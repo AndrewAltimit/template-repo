@@ -9,6 +9,8 @@
 //! - `GET /tools` - List available tools
 //! - `POST /tools/{name}/call` - Execute a specific tool
 //! - `POST /execute` - Execute tool (alternative endpoint)
+//!
+//! All of them are subject to [`HttpOptions`].
 
 use axum::{
     Router,
@@ -20,11 +22,11 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tower_http::cors::{Any, CorsLayer};
 use tracing::info;
 
 use crate::error::MCPError;
 use crate::tool::ToolRegistry;
+use crate::transport::options::HttpOptions;
 
 /// Shared state for REST handlers
 pub struct RestState {
@@ -40,22 +42,23 @@ pub struct RestState {
 pub struct RestTransport;
 
 impl RestTransport {
-    /// Create an Axum router with REST-only endpoints
+    /// Create an Axum router with REST-only endpoints and
+    /// [`HttpOptions::from_env`]
     pub fn router(state: Arc<RestState>) -> Router {
-        let cors = CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods(Any)
-            .allow_headers(Any);
+        Self::router_with(state, HttpOptions::from_env())
+    }
 
-        Router::new()
+    /// Create an Axum router with REST-only endpoints and explicit options
+    pub fn router_with(state: Arc<RestState>, options: HttpOptions) -> Router {
+        let router = Router::new()
             // Health check
             .route("/health", get(health_handler))
             // Tool operations
             .route("/tools", get(list_tools_handler))
             .route("/tools/{name}/call", post(call_tool_handler))
             .route("/execute", post(execute_handler))
-            .with_state(state)
-            .layer(cors)
+            .with_state(state);
+        options.apply(router)
     }
 }
 
@@ -329,6 +332,21 @@ mod tests {
 
         let body: Value = response.json();
         assert!(body["success"].as_bool().unwrap());
+    }
+
+    #[tokio::test]
+    async fn foreign_origins_cannot_call_tools() {
+        let state = Arc::new(RestState {
+            name: "test-server".to_string(),
+            version: "1.0.0".to_string(),
+            tools: ToolRegistry::new(),
+        });
+        let app = RestTransport::router_with(state, HttpOptions::default());
+        axum_test::TestServer::new(app)
+            .get("/tools")
+            .add_header("origin", "https://evil.example")
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

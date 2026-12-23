@@ -8,7 +8,33 @@ use crate::engine::{self, EResult};
 use crate::types::*;
 
 /// Maximum size of a project file accepted by `sprite_load_project`.
-pub const MAX_PROJECT_FILE_BYTES: u64 = 256 * 1024 * 1024;
+///
+/// Large enough for a project at [`MAX_PROJECT_PIXELS`]: compact JSON takes at
+/// most 16 bytes per pixel.
+pub const MAX_PROJECT_FILE_BYTES: u64 = 320 * 1024 * 1024;
+
+/// Largest project (stored pixels) returned inline by `sprite_save_project`.
+pub const MAX_INLINE_PIXELS: usize = 500_000;
+
+/// Serialize a project to compact JSON for a file. Indenting would put every
+/// coordinate on its own line and grow the file more than fourfold.
+pub fn to_file_bytes(p: &SpriteProject) -> EResult<Vec<u8>> {
+    serde_json::to_vec(p).map_err(|e| format!("Serialize error: {e}"))
+}
+
+/// Parse a project file without building an intermediate [`Value`].
+pub fn from_file_bytes(bytes: &[u8], rename: Option<&str>) -> EResult<(SpriteProject, LoadReport)> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let p: SpriteProject = serde_path_to_error::deserialize(&mut de).map_err(|e| {
+        if e.inner().is_data() {
+            format!("Invalid project data at '{}': {}", e.path(), e.inner())
+        } else {
+            format!("not valid JSON: {}", e.inner())
+        }
+    })?;
+    de.end().map_err(|e| format!("not valid JSON: {e}"))?;
+    validate_loaded(p, rename)
+}
 
 /// Serialize a project to its persisted JSON form (current format version).
 pub fn to_json(p: &SpriteProject) -> EResult<Value> {
@@ -24,15 +50,24 @@ pub struct LoadReport {
     pub warnings: Vec<String>,
 }
 
-/// Parse and validate project JSON, repairing recoverable problems.
+/// Parse and validate inline project JSON (see [`validate_loaded`]).
+pub fn from_json(data: Value, rename: Option<&str>) -> EResult<(SpriteProject, LoadReport)> {
+    let p: SpriteProject = serde_path_to_error::deserialize(data)
+        .map_err(|e| format!("Invalid project data at '{}': {}", e.path(), e.inner()))?;
+    validate_loaded(p, rename)
+}
+
+/// Validate a parsed project, repairing recoverable problems.
 ///
-/// Fatal: unsupported (newer) version, invalid canvas/grid/palette.
+/// Fatal: unsupported (newer) version, invalid canvas/grid/palette, too many
+/// layers or pixels.
 /// Repaired with a warning: pixels outside the canvas, duplicate layer IDs,
 /// duplicate sprite/animation IDs, animation frames referencing missing
 /// sprites.
-pub fn from_json(data: Value, rename: Option<&str>) -> EResult<(SpriteProject, LoadReport)> {
-    let mut p: SpriteProject = serde_path_to_error::deserialize(data)
-        .map_err(|e| format!("Invalid project data at '{}': {}", e.path(), e.inner()))?;
+fn validate_loaded(
+    mut p: SpriteProject,
+    rename: Option<&str>,
+) -> EResult<(SpriteProject, LoadReport)> {
     let mut report = LoadReport {
         source_version: p.format_version,
         warnings: Vec::new(),
@@ -50,6 +85,7 @@ pub fn from_json(data: Value, rename: Option<&str>) -> EResult<(SpriteProject, L
     engine::validate_canvas(p.canvas.width, p.canvas.height)?;
     engine::validate_grid(&p.grid)?;
     engine::validate_palette(&p.palette)?;
+    engine::check_project_size(&p)?;
 
     let (cw, ch) = (p.canvas.width, p.canvas.height);
     let mut layer_ids = HashSet::new();
@@ -126,6 +162,9 @@ pub fn from_json(data: Value, rename: Option<&str>) -> EResult<(SpriteProject, L
 /// Coordinates are in output-image pixels (multiplied by `scale`).
 pub fn atlas_json(p: &SpriteProject, image_file: &str, scale: u32) -> Value {
     let s = scale.max(1);
+    // u64: anchors and hitboxes are not bounded by the canvas, so `v * s` can
+    // exceed u32.
+    let px = |v: u32| u64::from(v) * u64::from(s);
     let by_id: std::collections::HashMap<&str, &str> = p
         .sprites
         .iter()
@@ -139,8 +178,8 @@ pub fn atlas_json(p: &SpriteProject, image_file: &str, scale: u32) -> Value {
             let mut f = json!({
                 "id": sp.id,
                 "name": sp.name,
-                "frame": { "x": x * s, "y": y * s, "w": w * s, "h": h * s },
-                "anchor": { "x": sp.anchor_x * s, "y": sp.anchor_y * s },
+                "frame": { "x": px(x), "y": px(y), "w": px(w), "h": px(h) },
+                "anchor": { "x": px(sp.anchor_x), "y": px(sp.anchor_y) },
                 "pivot": {
                     "x": if w > 0 { f64::from(sp.anchor_x) / f64::from(w) } else { 0.0 },
                     "y": if h > 0 { f64::from(sp.anchor_y) / f64::from(h) } else { 0.0 }
@@ -149,7 +188,7 @@ pub fn atlas_json(p: &SpriteProject, image_file: &str, scale: u32) -> Value {
             });
             if let Some(hb) = &sp.hitbox {
                 f["hitbox"] = json!({
-                    "x": hb.x * s, "y": hb.y * s, "w": hb.width * s, "h": hb.height * s
+                    "x": px(hb.x), "y": px(hb.y), "w": px(hb.width), "h": px(hb.height)
                 });
             }
             f
@@ -179,7 +218,7 @@ pub fn atlas_json(p: &SpriteProject, image_file: &str, scale: u32) -> Value {
             "version": env!("CARGO_PKG_VERSION"),
             "project": p.name,
             "image": image_file,
-            "size": { "w": p.canvas.width * s, "h": p.canvas.height * s },
+            "size": { "w": px(p.canvas.width), "h": px(p.canvas.height) },
             "scale": s,
             "grid": {
                 "cell_width": p.grid.cell_width,
@@ -291,6 +330,59 @@ mod tests {
         bad["layers"][0]["opacity"] = json!("lots");
         let e = from_json(bad, None).unwrap_err();
         assert!(e.contains("layers[0].opacity"), "{e}");
+    }
+
+    #[test]
+    fn file_bytes_roundtrip_and_reject_corruption() {
+        let p = project();
+        let bytes = to_file_bytes(&p).unwrap();
+        let (back, rep) = from_file_bytes(&bytes, Some("again")).unwrap();
+        assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
+        assert_eq!(back.name, "again");
+        assert_eq!(*back.layers[0].pixels, *p.layers[0].pixels);
+
+        let e = from_file_bytes(&bytes[..bytes.len() / 2], None).unwrap_err();
+        assert!(e.contains("not valid JSON"), "{e}");
+        let mut trailing = bytes.clone();
+        trailing.extend_from_slice(b"{}");
+        assert!(from_file_bytes(&trailing, None).is_err());
+        let e = from_file_bytes(b"{\"name\": 5}", None).unwrap_err();
+        assert!(e.contains("'name'"), "{e}");
+    }
+
+    #[test]
+    fn full_canvas_layer_fits_the_file_limit() {
+        // Files used to be indented (about 66 bytes per pixel), so one fully
+        // painted 2048x2048 layer saved fine but was too large to load.
+        let grid = Grid {
+            cell_width: 8,
+            cell_height: 8,
+            padding: 0,
+            margin: 0,
+        };
+        let mut p = engine::create_project("p", 2048, 2048, grid, [0; 4], None).unwrap();
+        let id = engine::add_layer(&mut p, "l", None);
+        engine::flood_fill(&mut p, &id, 0, 0, 255, true).unwrap();
+        let bytes = to_file_bytes(&p).unwrap();
+        let layers_allowed = MAX_PROJECT_PIXELS / engine::total_pixels(&p);
+        assert!((bytes.len() * layers_allowed) as u64 <= MAX_PROJECT_FILE_BYTES);
+        assert_eq!(from_file_bytes(&bytes, None).unwrap().1.warnings.len(), 0);
+    }
+
+    #[test]
+    fn atlas_scales_huge_hitboxes_without_overflow() {
+        let mut p = project();
+        p.sprites[0].hitbox = Some(HitboxRect {
+            x: u32::MAX,
+            y: 0,
+            width: 1,
+            height: 1,
+        });
+        let a = atlas_json(&p, "p.png", 64);
+        assert_eq!(
+            a["frames"][0]["hitbox"]["x"],
+            json!(u64::from(u32::MAX) * 64)
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! ```no_run
 //! # async fn demo() {
 //! // Report progress; a no-op when the client did not ask for progress or the
-//! // transport cannot push notifications (plain HTTP JSON responses).
+//! // response cannot carry notifications (HTTP without an event stream).
 //! for step in 0..10u32 {
 //!     mcp_core::context::report_progress(f64::from(step), Some(10.0), Some("rendering"));
 //!     // ... do work ...
@@ -20,8 +20,12 @@
 //! `tokio::spawn`ed tasks does not inherit it; capture it first with
 //! [`current`] and move the [`RequestContext`] into the task.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use crate::jsonrpc::{JSONRPC_VERSION, ProgressParams};
 
@@ -32,12 +36,33 @@ tokio::task_local! {
 /// Sink for server-to-client messages (already-serialized JSON-RPC lines).
 pub(crate) type Notifier = UnboundedSender<String>;
 
+/// What a transport that can push messages hands to the protocol handler.
+#[derive(Debug, Clone)]
+pub(crate) struct ClientChannel {
+    pub(crate) notifier: Notifier,
+    /// Turns `true` when the transport is going away, which ends
+    /// subscriptions.
+    pub(crate) closing: watch::Receiver<bool>,
+}
+
+/// Marks a request as finished when dropped (completion, cancellation, panic).
+struct FinishOnDrop(Arc<AtomicBool>);
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// Metadata and client channel for the request currently being handled.
 #[derive(Debug, Clone)]
 pub struct RequestContext {
     request_id: Value,
     progress_token: Option<Value>,
     notifier: Option<Notifier>,
+    /// Set once the request is answered or cancelled: MCP forbids further
+    /// notifications for it, even from detached tasks holding this context.
+    finished: Arc<AtomicBool>,
 }
 
 impl RequestContext {
@@ -51,11 +76,13 @@ impl RequestContext {
             request_id,
             progress_token,
             notifier,
+            finished: Arc::default(),
         }
     }
 
     /// Run `fut` with this context installed as the current one.
     pub(crate) async fn scope<F: Future>(self, fut: F) -> F::Output {
+        let _finish = FinishOnDrop(Arc::clone(&self.finished));
         CONTEXT.scope(self, fut).await
     }
 
@@ -69,9 +96,10 @@ impl RequestContext {
         self.progress_token.as_ref()
     }
 
-    /// Whether this transport can push notifications to the client.
+    /// Whether notifications for this request can still reach the client.
     pub fn can_notify(&self) -> bool {
-        self.notifier.as_ref().is_some_and(|n| !n.is_closed())
+        !self.finished.load(Ordering::Acquire)
+            && self.notifier.as_ref().is_some_and(|n| !n.is_closed())
     }
 
     /// Send a `notifications/progress` for this request.
@@ -103,9 +131,10 @@ impl RequestContext {
 
     /// Send an arbitrary JSON-RPC notification to the client.
     ///
-    /// Returns `false` when the transport cannot deliver notifications.
+    /// Returns `false` when the transport cannot deliver notifications or the
+    /// request has already finished.
     pub fn notify(&self, method: &str, params: Value) -> bool {
-        let Some(notifier) = &self.notifier else {
+        let Some(notifier) = self.notifier.as_ref().filter(|_| self.can_notify()) else {
             return false;
         };
         let msg = json!({"jsonrpc": JSONRPC_VERSION, "method": method, "params": params});
@@ -160,6 +189,17 @@ mod tests {
         let no_token = RequestContext::new(json!(8), &json!({}), Some(tx));
         assert!(!no_token.report_progress(1.0, None, None));
         assert!(no_token.can_notify());
+    }
+
+    #[tokio::test]
+    async fn detached_work_cannot_notify_after_the_request_finished() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let params = json!({"_meta": {"progressToken": 1}});
+        let ctx = RequestContext::new(json!(1), &params, Some(tx));
+        let escaped = ctx.scope(async { current().unwrap() }).await;
+        assert!(!escaped.report_progress(1.0, None, None));
+        assert!(!escaped.can_notify());
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

@@ -7,7 +7,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use tracing::error;
+use std::time::Duration;
+use tracing::{error, warn};
 
 use crate::error::{MCPError, Result};
 
@@ -231,8 +232,9 @@ impl ToolAnnotations {
 ///
 /// # Cancellation
 ///
-/// Over STDIO, a client `notifications/cancelled` drops the `execute` future at
-/// its next `.await`. Tools that spawn detached work should not assume they run
+/// A cancelled request drops the `execute` future at its next `.await`: over
+/// STDIO on `notifications/cancelled`, over HTTP when the client disconnects.
+/// Set `kill_on_drop` on child processes so they do not outlive it. Tools that spawn detached work should not assume they run
 /// to completion.
 #[async_trait]
 pub trait Tool: Send + Sync {
@@ -278,6 +280,7 @@ pub type BoxedTool = Arc<dyn Tool>;
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, BoxedTool>,
+    call_timeout: Option<Duration>,
 }
 
 impl std::fmt::Debug for ToolRegistry {
@@ -348,24 +351,50 @@ impl ToolRegistry {
         self.tools.is_empty()
     }
 
+    /// Bound every [`call`](Self::call) by `timeout` (`None`: unbounded, the
+    /// default).
+    pub fn set_call_timeout(&mut self, timeout: Option<Duration>) {
+        self.call_timeout = timeout;
+    }
+
+    /// The limit set with [`set_call_timeout`](Self::set_call_timeout).
+    pub fn call_timeout(&self) -> Option<Duration> {
+        self.call_timeout
+    }
+
     /// Execute a tool by name inside a panic boundary.
     ///
     /// - Unknown name: `Err(MCPError::ToolNotFound)`.
     /// - The tool returns `Err`: that error is passed through unchanged.
     /// - The tool panics: the panic is caught, logged, and turned into an
     ///   `Ok` error result (`is_error: true`) so the caller keeps running.
+    /// - The tool exceeds the [`call_timeout`](Self::call_timeout): it is
+    ///   dropped (cancelled at its current `.await`) and an `Ok` error result
+    ///   is returned.
     ///
     /// Every transport (JSON-RPC, simple HTTP API, REST) goes through this.
     pub async fn call(&self, name: &str, args: Value) -> Result<ToolResult> {
         let tool = self
             .get(name)
             .ok_or_else(|| MCPError::ToolNotFound(name.to_string()))?;
-        call_guarded(tool.as_ref(), args).await
+        let execution = call_guarded(tool.as_ref(), args);
+        let Some(limit) = self.call_timeout else {
+            return execution.await;
+        };
+        tokio::time::timeout(limit, execution)
+            .await
+            .unwrap_or_else(|_| {
+                warn!("Tool '{}' timed out after {:?}", name, limit);
+                Ok(ToolResult::error(format!(
+                    "Tool '{name}' timed out after {:.1}s",
+                    limit.as_secs_f64()
+                )))
+            })
     }
 }
 
 /// Run `tool.execute(args)`, converting a panic into an error [`ToolResult`].
-pub(crate) async fn call_guarded(tool: &dyn Tool, args: Value) -> Result<ToolResult> {
+async fn call_guarded(tool: &dyn Tool, args: Value) -> Result<ToolResult> {
     // A buggy tool that panics on malformed/untrusted arguments must not take
     // down the whole server (or the connection task). The panic is converted
     // into an MCP tool error result (`isError: true`), which is the

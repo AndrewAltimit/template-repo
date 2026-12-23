@@ -9,7 +9,9 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mcp_common import (  # noqa: E402  pylint: disable=wrong-import-position
+    ScriptError,
     project_operation,
+    require_object,
     run,
 )
 
@@ -37,7 +39,7 @@ def setup_camera(args):
 
     camera_obj = bpy.data.objects.get(camera_name)
     if camera_obj is not None and camera_obj.type != "CAMERA":
-        return {"success": False, "error": f"'{camera_name}' exists but is a {camera_obj.type}, not a camera"}
+        raise ScriptError(f"'{camera_name}' exists but is a {camera_obj.type}, not a camera")
     created = camera_obj is None
     if created:
         camera_data = bpy.data.cameras.new(name=camera_name)
@@ -46,20 +48,19 @@ def setup_camera(args):
     camera = camera_obj.data
 
     camera_obj.location = location
+    if camera_obj.rotation_mode in ("QUATERNION", "AXIS_ANGLE"):
+        camera_obj.rotation_mode = "XYZ"
     camera_obj.rotation_euler = rotation
     camera.lens = focal_length
     camera.sensor_fit = "HORIZONTAL"
     camera.sensor_width = sensor_width
 
+    # Validated and stored even with dof off; cleared when omitted, because a
+    # focus object left over from an earlier call would override focus_distance.
+    camera.dof.focus_object = require_object(focus_object) if focus_object else None
     camera.dof.use_dof = bool(dof.get("enabled", False))
-    if camera.dof.use_dof:
-        camera.dof.focus_distance = float(dof.get("focus_distance", 10))
-        camera.dof.aperture_fstop = float(dof.get("f_stop", 2.8))
-        if focus_object:
-            target = bpy.data.objects.get(focus_object)
-            if target is None:
-                return {"success": False, "error": f"focus_object '{focus_object}' not found"}
-            camera.dof.focus_object = target
+    camera.dof.focus_distance = float(dof.get("focus_distance", 10))
+    camera.dof.aperture_fstop = float(dof.get("f_stop", 2.8))
 
     if args.get("set_active", True):
         bpy.context.scene.camera = camera_obj
@@ -79,16 +80,12 @@ def add_camera_track(args):
     target_object = args.get("target") or args.get("target_object")
     track_type = args.get("track_type", "TRACK_TO")
     if track_type not in ("TRACK_TO", "DAMPED_TRACK", "LOCKED_TRACK"):
-        return {"success": False, "error": f"Unknown track_type '{track_type}'"}
+        raise ScriptError(f"Unknown track_type '{track_type}'")
 
-    camera_obj = bpy.data.objects.get(camera_name)
-    if camera_obj is None:
-        return {"success": False, "error": f"Camera '{camera_name}' not found"}
-    if camera_obj.type != "CAMERA":
-        return {"success": False, "error": f"'{camera_name}' is not a camera"}
-    target_obj = bpy.data.objects.get(target_object) if target_object else None
-    if target_obj is None:
-        return {"success": False, "error": f"Target object '{target_object}' not found"}
+    camera_obj = require_object(camera_name, "CAMERA")
+    target_obj = require_object(target_object)
+    if target_obj == camera_obj:
+        raise ScriptError("A camera cannot track itself")
 
     # Replace any existing tracking constraint so repeated calls do not stack.
     for constraint in list(camera_obj.constraints):
@@ -106,63 +103,12 @@ def add_camera_track(args):
     return {"success": True, "camera": camera_obj.name, "target": target_obj.name, "constraint": track_type}
 
 
-def create_camera_path(args):
-    """Create a camera path animation."""
-    camera_name = args.get("camera_name", "Camera")
-    path_points = args["path_points"]
-    frame_duration = args.get("frame_duration", 100)
-    look_at = args.get("look_at", None)
-
-    # Get camera object
-    if camera_name not in bpy.data.objects:
-        return {"success": False, "error": f"Camera '{camera_name}' not found"}
-
-    camera_obj = bpy.data.objects[camera_name]
-
-    # Clear existing animation data
-    camera_obj.animation_data_clear()
-
-    # Create keyframes for camera path
-    frames_per_point = frame_duration // len(path_points)
-
-    for i, point in enumerate(path_points):
-        frame = i * frames_per_point + 1
-
-        # Set location
-        camera_obj.location = point.get("location", camera_obj.location)
-        camera_obj.keyframe_insert(data_path="location", frame=frame)
-
-        # Set rotation if provided
-        if "rotation" in point:
-            camera_obj.rotation_euler = point["rotation"]
-            camera_obj.keyframe_insert(data_path="rotation_euler", frame=frame)
-        elif look_at:
-            # Point camera at target
-            if look_at in bpy.data.objects:
-                target = bpy.data.objects[look_at]
-                direction = target.location - camera_obj.location
-                rot_quat = direction.to_track_quat("-Z", "Y")
-                camera_obj.rotation_euler = rot_quat.to_euler()
-                camera_obj.keyframe_insert(data_path="rotation_euler", frame=frame)
-
-    # Set interpolation mode
-    if camera_obj.animation_data and camera_obj.animation_data.action:
-        for fcurve in camera_obj.animation_data.action.fcurves:
-            for keyframe in fcurve.keyframe_points:
-                keyframe.interpolation = "BEZIER"
-                keyframe.handle_left_type = "AUTO"
-                keyframe.handle_right_type = "AUTO"
-
-    return {"success": True, "frames": len(path_points) * frames_per_point}
-
-
 def main():
     """Dispatch the requested operation (see mcp_common.run)."""
     run(
         {
             "setup_camera": project_operation(setup_camera),
             "add_camera_track": project_operation(add_camera_track),
-            "create_camera_path": project_operation(create_camera_path),
         }
     )
 

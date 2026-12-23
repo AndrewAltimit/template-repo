@@ -15,6 +15,7 @@
 //! avoid sending credentials to memory tools.
 
 use regex::Regex;
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
@@ -40,25 +41,42 @@ fn compile(name: &'static str, pattern: &str) -> Option<(&'static str, Regex)> {
     }
 }
 
+/// Names that mark a value as a secret, with an optional environment suffix
+/// (`DB_PASSWORD_PROD`). Any other suffix makes it something else
+/// (`max_tokens`, `token_type`, `secret_name`, `PASSWORD_FILE`).
+macro_rules! secret_label {
+    () => {
+        r"(?:(?:api|secret|access|private|signing|encryption)[_-]?keys?|secrets?|passwd|passwords?|token|credentials?)(?:[_-]?(?:production|prod|staging|stage|development|dev|testing|test|local|live|backup|old|new|v?[0-9]+))?"
+    };
+}
+
 /// `(name, pattern)` pairs for known secret formats. Order matters: more
 /// specific patterns (whole PEM blocks) run before generic ones.
 const PATTERN_SOURCES: &[(&str, &str)] = &[
     // Whole PEM private-key blocks (header, base64 body, footer).
     (
         "private_key",
-        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)",
+        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)",
     ),
-    // Connection strings with inline credentials.
+    // Connection strings with inline credentials. The user may be empty
+    // (`redis://:password@host`).
     (
         "connection_string",
-        r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://[^:/\s@]+:[^@\s]+@",
+        r"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://[^:/\s@]*:(?:[^/?#\s]+|[^@\s]+)@",
+    ),
+    // Credentials in any other URL (`https://user:password@host`).
+    (
+        "url_credentials",
+        // Up to the last `@` before the path. The second form is for passwords
+        // with a raw `?` or `#`; `host:3000?mail=a@b.com` has a port instead.
+        r"(?i)\b[a-z][a-z0-9+.-]*://[^:/\s@]*:(?:[^/?#\s]+|[0-9]*[^0-9@/?#\s][^@/\s]*)@",
     ),
     // Vendor-prefixed API keys.
     ("anthropic_key", r"sk-ant-[A-Za-z0-9_-]{10,}"),
     ("openrouter_key", r"sk-or-[A-Za-z0-9_-]{10,}"),
     (
         "openai_stripe",
-        r"\b(?:sk|pk|rk)[-_](?:live_|test_|proj-)?[A-Za-z0-9]{20,}",
+        r"\b(?:sk-proj-[A-Za-z0-9_-]{20,}|(?:sk|pk|rk)[-_](?:live_|test_)?[A-Za-z0-9]{20,}[A-Za-z0-9_-]*)",
     ),
     ("aws_access_key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     (
@@ -77,12 +95,27 @@ const PATTERN_SOURCES: &[(&str, &str)] = &[
     ),
     ("bearer_token", r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     ("basic_auth", r"(?i)\bBasic\s+[A-Za-z0-9+/=]{20,}"),
-    // Labelled assignments: `api_key: ...`, `password=...`, `token = ...`.
+    // Labelled assignments: `api_key: ...`, `DB_PASSWORD=...`,
+    // `"clientSecret": "..."`. The label may have any prefix, and a quoted
+    // value is taken up to its closing quote, spaces included. The value must
+    // be on the same line: a YAML key with a nested block has none.
     (
-        "generic_secret",
-        r#"(?i)\b(?:api[_-]?key|secret|passwd|password|token|access[_-]?key|private[_-]?key)["']?\s*[:=]\s*["']?[^\s"',;]+"#,
+        GENERIC_SECRET,
+        concat!(
+            r"(?i)[\w.-]*",
+            secret_label!(),
+            r#"\\?["']?[ \t]*[:=][ \t]*(?:\\?"[^"\r\n]+"|'[^'\r\n]+'|\\?["']?[^\s"',;]+)"#
+        ),
     ),
 ];
+
+/// Detector name for labelled assignments and secret-named metadata keys.
+const GENERIC_SECRET: &str = "generic_secret";
+
+/// Metadata keys whose value is a secret whatever it looks like.
+static SECRET_LABEL: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    compile("secret_label", concat!(r"(?i)", secret_label!(), r"\s*$")).map(|(_, re)| re)
+});
 
 static BLOCKED_PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     PATTERN_SOURCES
@@ -171,6 +204,43 @@ pub fn sanitize(content: &str) -> Sanitized {
     Sanitized { text, detections }
 }
 
+/// Redact secrets anywhere inside a JSON value: strings and object keys are
+/// sanitized, and the value of a secret-named key (`password`, `api_key`, ...)
+/// is replaced whole, since on its own it has no label to give it away.
+pub fn sanitize_json(value: Value, detections: &mut BTreeSet<&'static str>) -> Value {
+    let mut clean = |s: &str| {
+        let r = sanitize(s);
+        detections.extend(r.detections);
+        r.text
+    };
+    match value {
+        Value::String(s) => Value::String(clean(&s)),
+        Value::Array(items) => items
+            .into_iter()
+            .map(|v| sanitize_json(v, detections))
+            .collect(),
+        Value::Object(map) => map
+            .into_iter()
+            .map(|(k, v)| {
+                let v = sanitize_entry(&k, v, detections);
+                let k = sanitize_json(Value::String(k), detections);
+                (k.as_str().unwrap_or_default().to_string(), v)
+            })
+            .collect(),
+        other => other,
+    }
+}
+
+/// [`sanitize_json`] for the value stored under `key`.
+pub fn sanitize_entry(key: &str, value: Value, detections: &mut BTreeSet<&'static str>) -> Value {
+    let empty = matches!(value, Value::Null | Value::Bool(_)) || value == "";
+    if !empty && SECRET_LABEL.as_ref().is_some_and(|re| re.is_match(key)) {
+        detections.insert(GENERIC_SECRET);
+        return Value::String(REDACTED.into());
+    }
+    sanitize_json(value, detections)
+}
+
 /// Convenience wrapper returning only the sanitized text.
 #[cfg(test)]
 pub fn sanitize_content(content: &str) -> String {
@@ -230,10 +300,120 @@ mod tests {
     }
 
     #[test]
+    fn credentials_in_urls() {
+        for (text, kept) in [
+            ("redis://:hunter2@cache:6379/0", "cache:6379/0"),
+            ("https://bob:hunter2@git.example/x.git", "git.example/x.git"),
+        ] {
+            let s = sanitize_content(text);
+            assert!(!s.contains("hunter2"), "{s}");
+            assert!(s.ends_with(kept), "{s}");
+        }
+        for text in [
+            "http://localhost:8000/api/v2",
+            "http://localhost:8000/mail/bob@example.com",
+            "see http://localhost:3000?mail=a@b.com for it",
+            "git@github.com:AndrewAltimit/Media.git",
+        ] {
+            assert_eq!(sanitize_content(text), text);
+        }
+    }
+
+    #[test]
+    fn odd_characters_in_url_passwords() {
+        for text in [
+            "https://user:p@ss@host/x",
+            "https://user:p#ss@host/x",
+            "https://user:a?ss@host/x",
+            "postgres://user:p@ss@host/x",
+        ] {
+            assert_eq!(sanitize_content(text), "[REDACTED]host/x", "{text}");
+        }
+    }
+
+    #[test]
+    fn prefixed_and_quoted_assignments() {
+        for text in [
+            "DB_PASSWORD=hunter2",
+            "export OPENAI_API_KEY=hunter2",
+            "clientSecret: hunter2",
+            "spring.datasource.password=hunter2",
+            r#"{"db_password": "hunter2"}"#,
+            r#"{\"password\": \"hunter2\"}"#,
+            r#"password = "correct hunter2 staple""#,
+            "password: 'a,hunter2'",
+            "password: \"hunter2",
+            "SECRET_KEY=hunter2",
+            "aws_secret_key: hunter2",
+            "DB_PASSWORD_PROD=hunter2",
+            "passwords = hunter2",
+        ] {
+            let s = sanitize(text);
+            assert!(!s.text.contains("hunter2"), "{text} -> {}", s.text);
+            assert!(!s.text.contains("staple"), "{text} -> {}", s.text);
+            assert!(s.detections.contains(GENERIC_SECRET));
+        }
+        for text in [
+            "access_token:\n  type: string",
+            "secrets:\n  - db",
+            "token_type: bearer",
+            "secret_name: db",
+            "PASSWORD_FILE=/run/pw",
+        ] {
+            assert_eq!(sanitize_content(text), text);
+        }
+        // An empty value is not a secret, and must not swallow what follows.
+        let text = r#"password="" then "public""#;
+        assert_eq!(sanitize_content(text), text);
+    }
+
+    #[test]
+    fn pgp_private_key_block() {
+        let s = sanitize_content(
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQdGBF\n=abcd\n-----END PGP PRIVATE KEY BLOCK-----\nafter",
+        );
+        assert_eq!(s, "[REDACTED]\nafter");
+    }
+
+    #[test]
+    fn json_values_under_secret_keys() {
+        let mut found = BTreeSet::new();
+        let v = sanitize_json(
+            serde_json::json!({
+                "db": {"password": "hunter2", "pin_token": 1234, "port": 5432},
+                "notes": ["token=hunter2", "fine"],
+                "max_tokens": 4096,
+                "secret_key": "hunter2",
+                "passwords": ["hunter2"],
+                "secrets": {"x": "hunter2"},
+                "has_password": true,
+                "token": null
+            }),
+            &mut found,
+        );
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "db": {"password": "[REDACTED]", "pin_token": "[REDACTED]", "port": 5432},
+                "notes": ["[REDACTED]", "fine"],
+                "max_tokens": 4096,
+                "secret_key": "[REDACTED]",
+                "passwords": "[REDACTED]",
+                "secrets": "[REDACTED]",
+                "has_password": true,
+                "token": null
+            })
+        );
+        assert_eq!(found, BTreeSet::from([GENERIC_SECRET]));
+    }
+
+    #[test]
     fn vendor_keys() {
         for secret in [
             "sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
             "sk-or-v1-abcdefghijklmnopqrstuvwxyz",
+            "sk-proj-aaaaaaaaaa_bbbbbbbbbb-cccc",
+            "sk-aaaaaaaaaaaaaaaaaaaaaaaa_tail",
             "AKIAIOSFODNN7EXAMPLE",
             "xoxb-1234567890-abcdefghij",
             "AIzaSyA1234567890abcdefghijklmnopqrstuv",
@@ -262,6 +442,7 @@ mod tests {
             "uuid 550e8400-e29b-41d4-a716-446655440000",
             "max_tokens: 4096 was used",
             "the token budget matters",
+            "secret_name and token_type: bearer",
         ] {
             let s = sanitize(text);
             assert_eq!(s.text, text, "altered: {text}");

@@ -201,6 +201,24 @@ pub fn orphaned_pixels(p: &SpriteProject) -> usize {
         .count()
 }
 
+/// Enforce [`MAX_LAYERS`] and [`MAX_PROJECT_PIXELS`].
+pub fn check_project_size(p: &SpriteProject) -> EResult<()> {
+    if p.layers.len() > MAX_LAYERS {
+        return Err(format!(
+            "Project would have {} layers (max {MAX_LAYERS})",
+            p.layers.len()
+        ));
+    }
+    let pixels = total_pixels(p);
+    if pixels > MAX_PROJECT_PIXELS {
+        return Err(format!(
+            "Project would store {pixels} pixels across its layers (max {MAX_PROJECT_PIXELS}); \
+             merge or clear layers first"
+        ));
+    }
+    Ok(())
+}
+
 /// Resize the canvas, shifting existing content by `(offset_x, offset_y)`.
 /// Pixels that end up outside the new canvas are discarded; returns how many.
 pub fn resize_canvas(
@@ -287,14 +305,16 @@ fn enforce_history_budget(h: &mut History) {
 ///
 /// On success the pre-edit state is pushed to the undo stack and the redo
 /// stack is cleared. On failure the project is restored to its pre-edit
-/// state (edits are atomic) and no history entry is recorded.
+/// state (edits are atomic) and no history entry is recorded. An edit that
+/// would exceed the project size limits also fails.
 pub fn edit<T>(
     p: &mut SpriteProject,
     label: &str,
     f: impl FnOnce(&mut SpriteProject) -> EResult<T>,
 ) -> EResult<T> {
     let before = capture(p);
-    match f(p) {
+    let result = f(p).and_then(|v| check_project_size(p).map(|()| v));
+    match result {
         Ok(v) => {
             p.history.undo.push_back(Snapshot {
                 label: label.to_string(),
@@ -434,23 +454,29 @@ pub fn duplicate_layer(
     key: &str,
     new_name: Option<&str>,
 ) -> EResult<String> {
-    let src = find_layer(p, key)?.clone();
+    let i = resolve_layer(p, key)?;
+    let src = p.layers[i].clone();
     let id = uuid::Uuid::new_v4().to_string();
     let name = new_name.map_or_else(|| format!("{} copy", src.name), str::to_string);
     let z = src.z_order.saturating_add(1);
-    // Keep the copy directly above the source by bumping layers at/above z.
-    for l in &mut p.layers {
-        if l.z_order >= z {
+    // Keep the copy directly above the source: bump every layer drawn above
+    // it, including layers that share its z_order but come later in the list,
+    // and insert the copy right after it (ties draw in list order).
+    for (j, l) in p.layers.iter_mut().enumerate() {
+        if l.z_order > src.z_order || (l.z_order == src.z_order && j > i) {
             l.z_order = l.z_order.saturating_add(1);
         }
     }
-    p.layers.push(Layer {
-        id: id.clone(),
-        name,
-        z_order: z,
-        locked: false,
-        ..src
-    });
+    p.layers.insert(
+        i + 1,
+        Layer {
+            id: id.clone(),
+            name,
+            z_order: z,
+            locked: false,
+            ..src
+        },
+    );
     Ok(id)
 }
 
@@ -465,6 +491,8 @@ pub struct MergeReport {
 ///
 /// Pixels are palette indices, so the top layer's opacity and blend mode
 /// cannot be baked in; a warning is returned when they would have mattered.
+/// Top pixels that render fully transparent never replace a bottom pixel, so
+/// they do not punch holes that were not visible before the merge.
 pub fn merge_layers(p: &mut SpriteProject, top: &str, bottom: &str) -> EResult<MergeReport> {
     let ti = resolve_layer(p, top)?;
     let bi = resolve_layer(p, bottom)?;
@@ -488,11 +516,24 @@ pub fn merge_layers(p: &mut SpriteProject, top: &str, bottom: &str) -> EResult<M
                 .into(),
         );
     }
+    let lut = p.palette.lut();
+    let mut translucent = false;
     let dst = p.layers[bi].pixels_mut();
     for (&coord, &c) in top_layer.pixels.iter() {
+        let alpha = lut[c as usize].map_or(0, |rgba| rgba[3]);
+        if alpha == 0 && dst.contains_key(&coord) {
+            continue;
+        }
+        translucent |= (1..255).contains(&alpha) && dst.contains_key(&coord);
         dst.insert(coord, c);
+        report.pixels_merged += 1;
     }
-    report.pixels_merged = top_layer.pixels.len();
+    if translucent {
+        report.warnings.push(
+            "Partially transparent top pixels replaced the pixels below them instead of blending"
+                .into(),
+        );
+    }
     p.layers.remove(ti);
     Ok(report)
 }
@@ -942,6 +983,9 @@ pub fn resolve_animation(p: &SpriteProject, key: &str) -> EResult<usize> {
     }
 }
 
+/// Largest number of frames in one animation.
+pub const MAX_ANIMATION_FRAMES: usize = 1000;
+
 /// Validate that a sprite definition lies within the canvas.
 pub fn validate_sprite(p: &SpriteProject, s: &SpriteDef) -> EResult<()> {
     if s.name.trim().is_empty() {
@@ -1015,6 +1059,12 @@ pub fn define_animation(
     }
     if frames.is_empty() {
         return Err("An animation needs at least one frame".into());
+    }
+    if frames.len() > MAX_ANIMATION_FRAMES {
+        return Err(format!(
+            "Animation has {} frames (max {MAX_ANIMATION_FRAMES})",
+            frames.len()
+        ));
     }
     let mut resolved = Vec::with_capacity(frames.len());
     for (i, f) in frames.into_iter().enumerate() {
@@ -1311,6 +1361,55 @@ mod tests {
         let z = |id: &str| find_layer(&p, id).unwrap().z_order;
         assert!(z(&a) < z(&c) && z(&c) < z(&b));
         assert_eq!(find_layer(&p, &c).unwrap().name, "a copy");
+    }
+
+    #[test]
+    fn duplicate_layer_stays_directly_above_with_tied_z_order() {
+        let mut p = project();
+        let a = add_layer(&mut p, "a", Some(0));
+        add_layer(&mut p, "b", Some(0)); // drawn above "a": ties keep list order
+        add_layer(&mut p, "c", Some(1));
+        duplicate_layer(&mut p, &a, Some("a2")).unwrap();
+        let mut order: Vec<&Layer> = p.layers.iter().collect();
+        order.sort_by_key(|l| l.z_order);
+        let names: Vec<&str> = order.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["a", "a2", "b", "c"]);
+    }
+
+    #[test]
+    fn merge_does_not_punch_holes_with_transparent_pixels() {
+        let mut p = create_project("t", 4, 4, grid(4, 4), [0; 4], None).unwrap();
+        let a = add_layer(&mut p, "a", None);
+        let b = add_layer(&mut p, "b", None);
+        set_pixels(&mut p, &a, &[(0, 0, 1), (1, 0, 1), (2, 0, 1)]).unwrap();
+        // 0 is transparent, 200 undefined (also transparent), 2 is white.
+        set_pixels(&mut p, &b, &[(0, 0, 0), (1, 0, 200), (2, 0, 2)]).unwrap();
+        let before = crate::render::composite(&p);
+        let rep = merge_layers(&mut p, &b, &a).unwrap();
+        assert_eq!(rep.pixels_merged, 1);
+        assert_eq!(crate::render::composite(&p), before);
+    }
+
+    #[test]
+    fn project_size_limits_fail_the_edit_atomically() {
+        let mut p = project();
+        for i in 0..MAX_LAYERS {
+            add_layer(&mut p, &format!("l{i}"), None);
+        }
+        let e = edit(&mut p, "add", |p| Ok(add_layer(p, "one too many", None))).unwrap_err();
+        assert!(e.contains("max 256"), "{e}");
+        assert_eq!(p.layers.len(), MAX_LAYERS);
+
+        let mut p = create_project("big", 2048, 2048, grid(8, 8), [0; 4], None).unwrap();
+        let id = add_layer(&mut p, "l", None);
+        flood_fill(&mut p, &id, 0, 0, 1, true).unwrap();
+        for _ in 0..3 {
+            edit(&mut p, "dup", |p| duplicate_layer(p, &id, None)).unwrap();
+        }
+        let e = edit(&mut p, "dup", |p| duplicate_layer(p, &id, None)).unwrap_err();
+        assert!(e.contains("16777216"), "{e}");
+        assert_eq!(p.layers.len(), 4);
+        assert_eq!(p.history.undo.len(), 3);
     }
 
     #[test]

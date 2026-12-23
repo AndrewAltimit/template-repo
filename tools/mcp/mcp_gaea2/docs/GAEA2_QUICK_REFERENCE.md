@@ -34,8 +34,10 @@ positions; add your own Export (with `save_definition`) and colorization nodes.
 |------|--------|---------------|
 | Generators (Mountain, Volcano, Perlin, ...) | none | - |
 | Most nodes | `In` | - |
-| Combine / Blend / Max / Min / Multiply / Compare | `In`, `Input2`, `Mask` | - |
+| Combine / Compare | `In`, `Input2`, `Mask` | - |
 | Erosion2 / Erosion | `In` | `Flow`, `Wear`, `Deposits` |
+| Crumble | `In` | `Wear` |
+| FractalTerraces / Stratify / Sandstone | `In` | `Layers` |
 | Rivers | `In`, `Headwaters`, `Mask` | `Rivers`, `Flow`, `Depth`, `Wear`, `Surface`, `Direction` |
 | Sea / Lake | `In` | `Water`, `Beach`, `Depth`, `Shore` (+`Surface` on Sea) |
 | Export / Unity / Unreal | `In` | no `Out` |
@@ -49,17 +51,19 @@ node's `ports` field. Each input port accepts one connection; merge with Combine
 |---------|--------|
 | `erosion2`, `Erosoin2`, `erosion_2` | fixed to `Erosion2` |
 | `"erosion scale": "6000"` | renamed `ErosionScale`, converted to number |
-| `Duration: 50` on Erosion2 | clamped to 2.0 |
+| `Output`, `Max`, `Sediment` (not Gaea2 nodes) | changed to `Export`, `Combine` with `Mode: Max`, `Sediments` |
+| Number outside the usual range | warning, value kept |
 | Connection to missing node / self / duplicate | removed |
 | Unknown port, two inputs into one port, cycle, duplicate id | **error** |
 | Unknown property name | warning (Gaea2 ignores it) |
+| Unknown key in a node or connection object (`propertys`) | **error** |
 | No Export, unconnected node | warning (error with `strict_mode`) |
 
 ## Optimization modes
 
 | Mode | Effect | Suggested resolution |
 |------|--------|----------------------|
-| `performance` | lowers Erosion2/Erosion/Snow durations, Thermal/FlowMap iterations above preview targets | 1024 |
+| `performance` | lowers Erosion2/Erosion/Snow durations that are above the preview targets | 1024 |
 | `balanced` | only fills unset cost properties with typical values | 2048 |
 | `quality` | raises those values below final-render targets | 4096 |
 

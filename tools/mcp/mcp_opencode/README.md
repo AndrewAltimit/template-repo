@@ -13,7 +13,7 @@
   `refactor`, `review`, `explain`.
 - Per-call overrides for `model`, `temperature`, and `max_tokens`.
 - Bounded conversation history replayed as real chat turns.
-- Retries with backoff on 408/429/5xx and connection errors (honours
+- Retries with backoff on 408/429/500/502/503/504 and connection errors (honours
   `Retry-After`), all inside one overall deadline.
 - Responses include the serving model, `finish_reason`, and token `usage`.
 - Consultations do not hold the integration lock during the HTTP call, so
@@ -59,7 +59,7 @@ docker compose --profile services run --rm -T mcp-opencode mcp-opencode --mode s
 | `mode` | string | `quick` | One of `quick`, `generate`, `refactor`, `review`, `explain`. Unknown modes are rejected. |
 | `model` | string | `OPENCODE_MODEL` | Any OpenRouter model id, e.g. `anthropic/claude-sonnet-4.6`. |
 | `temperature` | number | `OPENCODE_TEMPERATURE` | 0 to 2. |
-| `max_tokens` | integer | `OPENCODE_MAX_TOKENS` | Completion limit. |
+| `max_tokens` | integer | `OPENCODE_MAX_TOKENS` | Completion limit, 1 to 1000000. |
 | `force` | bool | `false` | Consult even if `OPENCODE_ENABLED=false`. |
 | `comparison_mode` | bool | `true` | Accepted for backward compatibility; has no effect. |
 
@@ -90,7 +90,9 @@ docker compose --profile services run --rm -T mcp-opencode mcp-opencode --mode s
 
 `status` is `success`, `error`, `timeout`, or `disabled`. Errors and timeouts
 also set the MCP `isError` flag. Optional fields: `input_truncated` (query or
-context exceeded `OPENCODE_MAX_PROMPT`), `warning` (response hit `max_tokens`).
+context exceeded `OPENCODE_MAX_PROMPT`), `warning` (the answer is incomplete: it
+hit `max_tokens` or the provider's content filter). An empty answer, or one the
+provider aborted (`finish_reason: error`), is an `error`.
 
 ### Examples
 
@@ -121,18 +123,22 @@ fall back to (or are clamped toward) the default with a warning on stderr.
 | `OPENCODE_MAX_PROMPT` | `32000` | Max characters of query + context; query has priority |
 | `OPENCODE_MAX_TOKENS` | `16384` | Default completion token limit (reasoning models spend part of it on hidden reasoning) |
 | `OPENCODE_TEMPERATURE` | `0.3` | Default sampling temperature (0-2) |
-| `OPENCODE_MAX_RETRIES` | `2` | Retries for 408/429/5xx/connection errors (0-10) |
+| `OPENCODE_MAX_RETRIES` | `2` | Retries for 408/429/500/502/503/504 and connection errors (0-10) |
 | `OPENCODE_INCLUDE_HISTORY` | `true` | Replay the last 3 exchanges as chat turns |
-| `OPENCODE_MAX_HISTORY` | `5` | Retained history entries (0 disables) |
+| `OPENCODE_MAX_HISTORY` | `5` | Retained history entries (0 disables). Stored text is capped at 4000 characters per field; only the last 3 entries are replayed |
 | `OPENCODE_LOG_CONSULTATIONS` | `true` | Log one line (id, status, time) per consultation; prompts are never logged |
 
-A `.env` file in the working directory is loaded if present.
+A `.env` file in the working directory is loaded if present; existing variables
+win. From the host environment, `docker-compose.yml` forwards only
+`OPENROUTER_API_KEY`, `OPENCODE_ENABLED`, and `OPENCODE_MODEL`. Put the others in
+the repository's `.env` (visible in the container at `/app/.env`).
 
 ### CLI arguments (from `mcp-core`)
 
 ```
 --mode <MODE>         standalone | stdio | server | client   [default: standalone]
 --port <PORT>         HTTP port (ignored in stdio mode)      [default: 8000]
+--host <HOST>         HTTP bind address                      [default: 0.0.0.0]
 --backend-url <URL>   Backend URL (client mode)
 --log-level <LEVEL>   Log level                              [default: info]
 ```
@@ -196,5 +202,6 @@ Layout:
 
 - Single-shot request/response; no streaming and no tool use.
 - History is in-memory, process-wide (shared by all clients of one server), and lost on restart.
+  A consultation still running when the history is cleared is not added to it.
 - `comparison_mode` is accepted but ignored.
 - Codex and Gemini are disabled repository-wide; do not point this server at them.

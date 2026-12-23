@@ -148,7 +148,7 @@ pub struct DatasetConfig {
 
     /// Caption dropout rate (0.0-1.0)
     #[serde(default)]
-    pub caption_dropout_rate: f32,
+    pub caption_dropout_rate: f64,
 
     /// Shuffle caption tokens (split by commas)
     #[serde(default)]
@@ -239,6 +239,10 @@ pub struct TrainConfig {
     #[serde(default)]
     pub disable_sampling: bool,
 
+    /// Timestep distribution (sigmoid, linear, ...); AI Toolkit default: sigmoid
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestep_type: Option<String>,
+
     /// Use linear timestep weighting
     #[serde(default)]
     pub linear_timesteps: bool,
@@ -318,6 +322,11 @@ pub struct ModelConfig {
     /// Is v-prediction model
     #[serde(default)]
     pub is_v_pred: bool,
+
+    /// LoRA that undoes distillation while training. Upstream marks
+    /// `ostris/FLUX.1-schnell-training-adapter` as required for FLUX.1-schnell
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant_lora_path: Option<String>,
 
     /// Enable 8-bit quantization
     #[serde(default)]
@@ -502,7 +511,7 @@ impl ModelPreset {
                 "flux-schnell",
                 "Flux.1-schnell",
                 "black-forest-labs/FLUX.1-schnell",
-                "Flux 1.0 Schnell - Faster, Apache 2.0 license",
+                "Flux 1.0 Schnell - Faster, Apache 2.0 license (gated model, needs HF_TOKEN)",
                 (true, false, false),
                 vec![512, 768, 1024],
                 true,
@@ -511,7 +520,7 @@ impl ModelPreset {
             Self::new(
                 "sd15",
                 "Stable Diffusion 1.5",
-                "runwayml/stable-diffusion-v1-5",
+                "stable-diffusion-v1-5/stable-diffusion-v1-5",
                 "SD 1.5 - Classic model, works on 8GB+ VRAM",
                 (false, false, false),
                 vec![512],

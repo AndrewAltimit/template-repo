@@ -77,6 +77,15 @@ pub enum EmoteAction {
     Unchanged,
 }
 
+/// What a backend did with an animation or behavior, beyond accepting it.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct AnimationOutcome {
+    /// What happened to the avatar's emote, if the call concerned it.
+    pub emote_action: Option<EmoteAction>,
+    /// Human-readable notes about parts that had no visible effect.
+    pub notes: Vec<String>,
+}
+
 /// Base interface for all backend plugins.
 #[async_trait]
 pub trait BackendAdapter: Send + Sync {
@@ -99,10 +108,18 @@ pub trait BackendAdapter: Send + Sync {
     async fn disconnect(&mut self) -> BackendResult<()>;
 
     /// Send animation data in canonical format to backend.
-    async fn send_animation_data(&mut self, data: CanonicalAnimationData) -> BackendResult<()>;
+    async fn send_animation_data(
+        &mut self,
+        data: CanonicalAnimationData,
+    ) -> BackendResult<AnimationOutcome>;
 
     /// Send audio data with sync metadata.
     async fn send_audio_data(&mut self, audio: AudioData) -> BackendResult<AudioOutcome>;
+
+    /// Stop audio that is still playing. Returns true if there was any.
+    async fn stop_audio(&mut self) -> BackendResult<bool> {
+        Ok(false)
+    }
 
     /// Receive current state from virtual environment.
     async fn receive_state(&self) -> BackendResult<Option<EnvironmentState>>;
@@ -116,7 +133,7 @@ pub trait BackendAdapter: Send + Sync {
         &mut self,
         behavior: &str,
         parameters: HashMap<String, Value>,
-    ) -> BackendResult<()>;
+    ) -> BackendResult<AnimationOutcome>;
 
     /// Send a raw VRCEmote value (0-8). Only meaningful for VRChat-like
     /// backends; the default rejects the operation.

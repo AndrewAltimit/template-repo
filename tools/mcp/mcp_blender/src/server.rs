@@ -22,6 +22,10 @@ use crate::paths::{self, PathError};
 /// Blender refuses names longer than 63 bytes (they are silently truncated,
 /// after which lookups by the requested name fail).
 pub const MAX_OBJECT_NAME: usize = 63;
+/// Last frame a Blender scene can have.
+const MAX_SCENE_FRAME: i64 = 1_048_574;
+/// Most frames a single animation or bake job may process.
+const MAX_FRAMES: i64 = 100_000;
 
 /// Error returned by a tool implementation.
 #[derive(Debug)]
@@ -237,8 +241,19 @@ impl Ctx {
     /// Run a script synchronously. When `project` is given the project is
     /// locked for the duration (use for every operation that saves it).
     pub async fn operation(&self, script: &str, args: Value, project: Option<&Path>) -> ToolOutput {
+        let timeout = self.config.operation_timeout;
         let _guard = match project {
-            Some(path) => Some(self.locks.lock(path).await),
+            Some(path) => Some(
+                tokio::time::timeout(timeout, self.locks.lock(path))
+                    .await
+                    .map_err(|_| {
+                        ToolError::failed(format!(
+                            "The project is still locked by another edit or a bake after {}s; \
+                             see list_jobs, then retry or cancel_job",
+                            timeout.as_secs()
+                        ))
+                    })?,
+            ),
             None => None,
         };
         let _permit = self.exec.acquire(Slot::Operation).await?;
@@ -248,7 +263,7 @@ impl Ctx {
                 script,
                 args: &args,
                 id: Uuid::new_v4(),
-                timeout: self.config.operation_timeout,
+                timeout,
                 cancel: None,
                 progress: None,
             })
@@ -288,7 +303,11 @@ impl Ctx {
                 },
             };
             let _guard = if lock_project {
-                Some(ctx.locks.lock(&project_path).await)
+                // Cancelling must free the job slot even while the lock is taken.
+                tokio::select! {
+                    guard = ctx.locks.lock(&project_path) => Some(guard),
+                    _ = wait_cancelled(&mut queued_cancel) => return,
+                }
             } else {
                 None
             };
@@ -325,6 +344,15 @@ impl Ctx {
         });
         id
     }
+}
+
+/// Tool output `body` plus the script's notes about input it did not use, for
+/// tools that do not return the whole script result.
+pub fn with_notes(mut body: Value, result: &Value) -> Value {
+    if let Some(ignored) = result.get("ignored_settings") {
+        body["ignored_settings"] = ignored.clone();
+    }
+    body
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +415,34 @@ pub fn check_color(field: &str, color: &[f64]) -> std::result::Result<(), ToolEr
         return Err(ToolError::invalid(format!(
             "{field} must be [r, g, b] or [r, g, b, a] with non-negative values"
         )));
+    }
+    Ok(())
+}
+
+/// Validate a frame range for the scene (Blender clamps scene frames to
+/// 0..=1048574, so anything outside would silently shift the range).
+pub fn check_frame_range(start: i64, end: i64) -> std::result::Result<(), ToolError> {
+    check_range("start_frame", start, 0, MAX_SCENE_FRAME)?;
+    check_range("end_frame", end, 0, MAX_SCENE_FRAME)?;
+    if end < start {
+        return Err(ToolError::invalid(format!(
+            "end_frame ({end}) must be >= start_frame ({start})"
+        )));
+    }
+    check_range("frame count", end - start + 1, 1, MAX_FRAMES)?;
+    Ok(())
+}
+
+/// Validate `settings.<key>` as a fluid domain resolution, when present.
+pub fn check_domain_resolution(
+    settings: &serde_json::Map<String, Value>,
+    key: &str,
+) -> std::result::Result<(), ToolError> {
+    if let Some(value) = settings.get(key) {
+        let value = value
+            .as_u64()
+            .ok_or_else(|| ToolError::invalid(format!("settings.{key} must be an integer")))?;
+        check_range(&format!("settings.{key}"), value, 8, 1024)?;
     }
     Ok(())
 }

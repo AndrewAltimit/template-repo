@@ -44,7 +44,7 @@ sprite_tool! {
         }),
         execute: |ctx, a: TrimArgs| {
             let luma = a.luma_threshold.unwrap_or(190);
-            let passes = a.passes.unwrap_or(3).clamp(1, 10);
+            let passes = args::in_range("passes", a.passes.unwrap_or(3), 1..=10)?;
             let (trimmed, skipped, remaining) = edit_project(ctx, &a.name, "trim_edges", |p| {
                 let targets: Vec<usize> = match &a.layer_id {
                     Some(key) => {

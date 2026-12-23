@@ -141,6 +141,17 @@ pub fn format_exit_is_error(kind: FormatterKind, code: i32) -> bool {
     }
 }
 
+/// Does this exit code mean the linter itself failed, even if it printed some
+/// diagnostics first? (ruff, flake8 and eslint use 1 for "issues found" and
+/// higher codes for bad usage, bad config or a crash. Clippy's 101 is an
+/// ordinary compile error, reported as an issue.)
+pub fn lint_exit_is_error(linter: Linter, code: i32) -> bool {
+    match linter {
+        Linter::Ruff | Linter::Flake8 | Linter::Eslint => code > 1,
+        Linter::Golint | Linter::Clippy => false,
+    }
+}
+
 /// A built lint command and where its diagnostics are printed.
 #[derive(Debug, Clone)]
 pub struct LintCommand {
@@ -267,12 +278,13 @@ pub struct PytestRequest<'a> {
     pub pattern: Option<&'a str>,
     pub markers: Option<&'a str>,
     pub verbose: bool,
-    pub coverage: bool,
+    /// Collect coverage, writing the data to this file.
+    pub coverage_file: Option<&'a Path>,
     pub fail_fast: bool,
 }
 
-/// Build the pytest invocation. The cache provider is disabled and the
-/// coverage data file goes to the temp dir so a read-only workspace works.
+/// Build the pytest invocation. The cache provider is disabled so a read-only
+/// workspace works.
 pub fn pytest_command(req: &PytestRequest<'_>) -> CommandSpec {
     let mut s = CommandSpec::new("pytest")
         .path_arg(&req.target)
@@ -283,7 +295,7 @@ pub fn pytest_command(req: &PytestRequest<'_>) -> CommandSpec {
     if req.fail_fast {
         s = s.arg("-x");
     }
-    if req.coverage {
+    if let Some(data_file) = req.coverage_file {
         let source = req
             .working_dir
             .map(|d| d.display().to_string())
@@ -291,13 +303,7 @@ pub fn pytest_command(req: &PytestRequest<'_>) -> CommandSpec {
         s = s
             .arg(format!("--cov={source}"))
             .arg("--cov-report=term-missing")
-            .env(
-                "COVERAGE_FILE",
-                std::env::temp_dir()
-                    .join(format!("mcp-code-quality-{}.coverage", std::process::id()))
-                    .display()
-                    .to_string(),
-            );
+            .env("COVERAGE_FILE", data_file.display().to_string());
     }
     if let Some(p) = req.pattern {
         if pattern_is_file_glob(p) {
@@ -529,7 +535,7 @@ mod tests {
             pattern: Some("test_*.py"),
             markers: Some("not slow"),
             verbose: true,
-            coverage: true,
+            coverage_file: Some(Path::new("/tmp/cov/coverage")),
             fail_fast: true,
         };
         let s = pytest_command(&req);

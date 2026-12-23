@@ -11,7 +11,9 @@ mod vrchat;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
-pub use adapter::{AudioOutcome, BackendAdapter, BackendError, BackendResult, EmoteAction};
+pub use adapter::{
+    AnimationOutcome, AudioOutcome, BackendAdapter, BackendError, BackendResult, EmoteAction,
+};
 pub use mock::MockBackend;
 pub use vrchat::{AudioPlaybackMode, VRChatConfig, VRChatRemoteBackend};
 

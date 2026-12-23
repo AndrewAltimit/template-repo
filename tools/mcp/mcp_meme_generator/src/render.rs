@@ -92,17 +92,33 @@ pub fn parse_color(s: &str) -> Option<Color> {
 }
 
 /// Normalize caller text: CRLF/CR become `\n`, tabs become spaces, and other
-/// control characters are dropped (they would render as missing-glyph boxes).
+/// control characters and invisible format characters (zero-width spaces and
+/// joiners, variation selectors, bidi marks, soft hyphens) are dropped: many
+/// fonts would draw them as missing-glyph boxes.
 pub fn sanitize_text(text: &str) -> String {
     text.replace("\r\n", "\n")
         .chars()
         .filter_map(|c| match c {
             '\r' | '\n' => Some('\n'),
             '\t' => Some(' '),
-            c if c.is_control() => None,
+            c if c.is_control() || is_invisible(c) => None,
             c => Some(c),
         })
         .collect()
+}
+
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2069}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}')
+}
+
+/// True if `text` has right-to-left letters (Hebrew, Arabic, Syriac, ...).
+/// Captions are drawn left to right without shaping, so these come out in
+/// reverse order even when the font has the glyphs.
+pub fn has_rtl(text: &str) -> bool {
+    text.chars().any(
+        |c| matches!(c, '\u{590}'..='\u{8FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFE}'),
+    )
 }
 
 /// Characters in `text` the font has no glyph for (deduplicated, in order).
@@ -551,6 +567,10 @@ pub(crate) mod tests {
     #[test]
     fn sanitize_normalizes_whitespace_and_controls() {
         assert_eq!(sanitize_text("a\r\nb\rc\td\u{7}e"), "a\nb\nc de");
+        assert_eq!(
+            sanitize_text("\u{2764}\u{FE0F}a\u{200B}b\u{FEFF}"),
+            "\u{2764}ab"
+        );
     }
 
     #[test]

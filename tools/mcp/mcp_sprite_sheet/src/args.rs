@@ -15,6 +15,7 @@ use mcp_core::error::MCPError;
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer, Error as _};
 use serde_json::Value;
+use std::ops::RangeInclusive;
 
 /// Parse tool arguments into `T`, mapping failures to `InvalidParameters`.
 pub fn parse<T: DeserializeOwned>(args: Value) -> Result<T, MCPError> {
@@ -95,6 +96,18 @@ pub fn opt_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Erro
         return Ok(None);
     }
     to_bool(&v).map(Some)
+}
+
+/// Reject a value outside `range` instead of clamping it silently.
+pub fn in_range(label: &str, v: u32, range: RangeInclusive<u32>) -> Result<u32, MCPError> {
+    if range.contains(&v) {
+        return Ok(v);
+    }
+    Err(MCPError::InvalidParameters(format!(
+        "{label}: {v} is out of range ({}-{})",
+        range.start(),
+        range.end()
+    )))
 }
 
 /// Decode a nested value that may have been sent as a JSON-encoded string.

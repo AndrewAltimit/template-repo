@@ -3,13 +3,15 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
+use tracing::warn;
 
 /// Default ElevenLabs API origin.
 pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 /// Default model when `ELEVENLABS_DEFAULT_MODEL` is unset.
 pub const DEFAULT_MODEL: &str = "eleven_v3";
-/// Default voice when `ELEVENLABS_DEFAULT_VOICE` is unset.
-pub const DEFAULT_VOICE: &str = "george";
+/// Default voice when `ELEVENLABS_DEFAULT_VOICE` is unset: Eldrin, the Infinity
+/// voice ElevenLabs suggests in place of George. An ID needs no name lookup.
+pub const DEFAULT_VOICE: &str = "6WwXjDDEMyNmFG95zycZ";
 /// Default total HTTP timeout per request.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
@@ -54,7 +56,7 @@ impl Config {
     /// | `ELEVENLABS_BASE_URL` | `https://api.elevenlabs.io` |
     /// | `ELEVENLABS_OUTPUT_DIR`, then `MCP_OUTPUT_DIR` | `~/elevenlabs_outputs` |
     /// | `ELEVENLABS_DEFAULT_MODEL` | `eleven_v3` |
-    /// | `ELEVENLABS_DEFAULT_VOICE` | `george` |
+    /// | `ELEVENLABS_DEFAULT_VOICE` | `6WwXjDDEMyNmFG95zycZ` (Eldrin) |
     /// | `ELEVENLABS_TIMEOUT_SECS` | `120` |
     pub fn from_env() -> Self {
         Self::from_lookup(|k| std::env::var(k).ok())
@@ -77,14 +79,27 @@ impl Config {
                     .join("elevenlabs_outputs")
             });
 
-        let timeout_secs = non_blank("ELEVENLABS_TIMEOUT_SECS")
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(DEFAULT_TIMEOUT_SECS);
+        // Say so when a value is unusable: a mistyped data-residency URL would
+        // otherwise send text to the default region unnoticed.
+        let timeout_secs = match non_blank("ELEVENLABS_TIMEOUT_SECS") {
+            None => DEFAULT_TIMEOUT_SECS,
+            Some(v) => v.parse().ok().filter(|v| *v > 0).unwrap_or_else(|| {
+                warn!("Ignoring ELEVENLABS_TIMEOUT_SECS='{v}'; using {DEFAULT_TIMEOUT_SECS}");
+                DEFAULT_TIMEOUT_SECS
+            }),
+        };
 
-        let base_url = non_blank("ELEVENLABS_BASE_URL")
-            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-            .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+        let base_url = match non_blank("ELEVENLABS_BASE_URL") {
+            None => DEFAULT_BASE_URL.to_string(),
+            Some(u) if u.starts_with("http://") || u.starts_with("https://") => u,
+            Some(_) => {
+                warn!(
+                    "Ignoring ELEVENLABS_BASE_URL: it must start with https:// or http://; \
+                     using {DEFAULT_BASE_URL}"
+                );
+                DEFAULT_BASE_URL.to_string()
+            },
+        };
 
         Self {
             api_key: non_blank("ELEVENLABS_API_KEY"),

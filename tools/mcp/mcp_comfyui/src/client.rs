@@ -19,6 +19,8 @@ const MAX_POLL_FAILURES: u32 = 5;
 /// Every Nth poll without a history entry also checks the queue so a prompt
 /// that vanished (ComfyUI restart) is detected instead of waiting forever.
 const QUEUE_CHECK_EVERY: u32 = 5;
+/// How often a cancel request is repeated while the prompt changes state.
+const MAX_CANCEL_ATTEMPTS: u32 = 3;
 
 /// Errors talking to ComfyUI.
 #[derive(Debug, thiserror::Error)]
@@ -246,8 +248,16 @@ impl ComfyUIClient {
         Self::check(resp, path).await
     }
 
-    /// Queue an API-format workflow; returns ComfyUI's prompt id.
-    pub async fn queue_prompt(&self, workflow: &Value) -> Result<String, ClientError> {
+    /// Queue an API-format workflow; returns ComfyUI's prompt id, and a warning
+    /// if some outputs were invalid.
+    ///
+    /// ComfyUI rejects a prompt (HTTP 400) only when none of its outputs is
+    /// valid. Otherwise it queues the valid ones and lists the rest under
+    /// `node_errors`, so such a prompt is running and needs its id reported.
+    pub async fn queue_prompt(
+        &self,
+        workflow: &Value,
+    ) -> Result<(String, Option<String>), ClientError> {
         let url = self.url("/prompt");
         let payload = json!({"prompt": workflow, "client_id": self.client_id});
         let resp = self
@@ -265,21 +275,28 @@ impl ComfyUIClient {
         let resp = Self::check(resp, "/prompt").await?;
         let body = Self::json(resp, "/prompt").await?;
 
-        if let Some(errors) = body.get("node_errors").and_then(Value::as_object)
-            && !errors.is_empty()
-        {
-            return Err(ClientError::Rejected(describe_prompt_error(&body)));
-        }
-        let prompt_id = body
-            .get("prompt_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ClientError::BadResponse {
-                endpoint: "/prompt".into(),
-                detail: "missing 'prompt_id'".into(),
-            })?
-            .to_string();
+        let partial = body
+            .get("node_errors")
+            .and_then(Value::as_object)
+            .is_some_and(|errors| !errors.is_empty());
+        let Some(prompt_id) = body.get("prompt_id").and_then(Value::as_str) else {
+            return Err(if partial {
+                ClientError::Rejected(describe_prompt_error(&body))
+            } else {
+                ClientError::BadResponse {
+                    endpoint: "/prompt".into(),
+                    detail: "missing 'prompt_id'".into(),
+                }
+            });
+        };
         info!("Queued prompt {prompt_id}");
-        Ok(prompt_id)
+        let warning = partial.then(|| {
+            format!(
+                "ComfyUI skips the outputs that depend on invalid nodes: {}",
+                describe_prompt_error(&body)
+            )
+        });
+        Ok((prompt_id.to_string(), warning))
     }
 
     /// Raw history entry for a prompt, or `None` if ComfyUI has no record yet.
@@ -378,6 +395,49 @@ impl ComfyUIClient {
             }
             tokio::time::sleep(self.poll_interval.min(deadline - now)).await;
         }
+    }
+
+    /// Cancel a prompt: dequeue it if pending, interrupt it if running.
+    ///
+    /// ComfyUI answers 200 to both requests even when they matched nothing, and
+    /// a pending prompt can start in between, so the state is checked again.
+    /// Returns the action that took effect and the state found at the end;
+    /// no action means the prompt had already finished (or never existed).
+    pub async fn cancel(
+        &self,
+        prompt_id: &str,
+    ) -> Result<(Option<&'static str>, JobStatus), ClientError> {
+        let mut status = self.job_state(prompt_id).await?.status;
+        let mut dequeued = false;
+        for _ in 0..MAX_CANCEL_ATTEMPTS {
+            match status {
+                JobStatus::Queued => {
+                    self.delete_from_queue(prompt_id).await?;
+                    dequeued = true;
+                },
+                JobStatus::Running => {
+                    self.interrupt(prompt_id).await?;
+                    // It stops at the next sampling step, so it may still be
+                    // listed as running, or may have finished just before.
+                    let status = self.job_state(prompt_id).await?.status;
+                    let finished = matches!(status, JobStatus::Completed | JobStatus::Failed);
+                    return Ok(((!finished).then_some("interrupted"), status));
+                },
+                // Dequeued prompts leave no history entry.
+                JobStatus::Unknown if dequeued => {
+                    return Ok((Some("removed_from_queue"), status));
+                },
+                _ => return Ok((None, status)),
+            }
+            status = self.job_state(prompt_id).await?.status;
+        }
+        if status == JobStatus::Unknown {
+            return Ok((Some("removed_from_queue"), status));
+        }
+        Err(ClientError::BadResponse {
+            endpoint: "/queue".into(),
+            detail: format!("prompt {prompt_id} is still {status:?} after a delete request"),
+        })
     }
 
     /// Remove a pending prompt from the queue.

@@ -2,7 +2,7 @@
 //!
 //! Configuration is read once from the environment at startup
 //! ([`ServerConfig::from_env`]). Tests build a config rooted in a temporary
-//! directory with [`ServerConfig::for_root`], so nothing touches real paths.
+//! directory with `ServerConfig::for_root`, so nothing touches real paths.
 //!
 //! The config also owns the *output path policy*: every file the server writes
 //! (renders, clips, captions, EDLs) must resolve to a location under one of the

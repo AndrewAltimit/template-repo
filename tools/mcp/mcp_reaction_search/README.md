@@ -142,6 +142,7 @@ Every option is a CLI flag and an environment variable.
 |------|---------|---------|---------|
 | `--mode` | | `standalone` | `standalone` (HTTP MCP), `stdio`, `server` (REST only), `client` |
 | `--port` | | `8000` | HTTP port (docker-compose uses 8024) |
+| `--host` | | `0.0.0.0` | HTTP bind address |
 | `--log-level` | | `info` | Log level (logs go to stderr) |
 | `--config-url` | `REACTION_SEARCH_CONFIG_URL` | Media repo `config.yaml` | `http(s)://` URL, `file://` URL, or local path. Local files are read directly and never cached |
 | `--cache-dir` | `REACTION_SEARCH_CACHE_DIR` | `<cache dir>/mcp_reaction_search` | Config cache; model goes in `models/` below it |
@@ -165,18 +166,21 @@ honours `HF_HOME` (overrides the model directory) and `HF_ENDPOINT` (mirror).
 ```
 
 A cache counts as fresh only if it is younger than the TTL **and** was written
-for the same `config_url`.
+for the same `config_url`. The TTL is checked when a server loads the catalog,
+once per process. A long-running HTTP server keeps what it loaded until
+`refresh_reactions` or a restart.
 
 ### Config loading and offline behaviour
 
 1. Local file source: read directly.
 2. Fresh cache: used without touching the network.
 3. Otherwise fetch (max 8 MiB, timeout above) and rewrite the cache.
-4. If the fetch fails, fall back to the expired cache (`source: stale_cache`).
+4. If the fetch fails, fall back to the expired cache (`source: stale_cache`),
+   unless it was written for another `config_url`.
 5. With no cache and no network, tools return `isError` with the fetch error.
 
-Config entries are validated: ids must be `[A-Za-z0-9_.-]` (unsafe or empty ids
-are skipped), duplicate ids keep the later entry, and tags are trimmed and
+Config entries are validated: malformed entries and ids outside
+`[A-Za-z0-9_.-]` are skipped, duplicate ids keep the later entry, and tags are trimmed and
 de-duplicated. A document with no valid entries is rejected, so a bad upstream
 push cannot overwrite a good cache. Validation warnings appear in
 `reaction_search_status`.
@@ -221,14 +225,14 @@ src/
   types.rs    Data types
 ```
 
-## Performance (release build, 81 reactions)
+## Performance (release build, 101 reactions)
 
 | Operation | Typical time |
 |-----------|--------------|
 | Server startup | immediate (loading happens in the background) |
 | First model download | depends on network (~90 MB, once per cache dir) |
 | Model load from disk | ~1s |
-| Index build (81 reactions + ~350 field texts) | ~2s |
+| Index build (101 reactions + 480 field texts) | ~3s |
 | Search after warm-up | a few ms (one query embedding + dot products) |
 
 ## Limitations

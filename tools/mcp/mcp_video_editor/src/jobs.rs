@@ -10,6 +10,9 @@
 //! subprocess future, and `kill_on_drop` terminates ffmpeg/whisper. A panic
 //! inside a job is caught at the task boundary and recorded as a failure.
 //!
+//! A foreground job is aborted the same way when its tool call is dropped (the
+//! client cancelled the request or disconnected), see [`AbortOnDrop`].
+//!
 //! Concurrency of heavy work is bounded by a semaphore sized from
 //! `MAX_PARALLEL_JOBS`; finished jobs are pruned beyond `MAX_RETAINED_JOBS`.
 
@@ -95,6 +98,31 @@ struct Entry {
     abort: Option<AbortHandle>,
 }
 
+impl Entry {
+    /// Abort the job's task and mark it cancelled, unless it already ended.
+    fn cancel(&mut self, reason: &str) {
+        if self.job.status.is_finished() {
+            return;
+        }
+        if let Some(abort) = self.abort.take() {
+            abort.abort();
+        }
+        self.job.status = JobStatus::Cancelled;
+        self.job.stage = "cancelled".into();
+        self.job.error = Some(reason.into());
+        self.job.touch();
+    }
+}
+
+/// Aborts the job when dropped; a no-op once the job has ended.
+pub struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Registry of all jobs plus the heavy-work semaphore.
 pub struct JobManager {
     jobs: RwLock<HashMap<String, Entry>>,
@@ -145,17 +173,14 @@ impl JobManager {
         let counter = self.counter.fetch_add(1, Ordering::SeqCst);
         let job = Job::new(operation, counter);
         let id = job.id.clone();
-        self.jobs
-            .write()
-            .await
-            .insert(id.clone(), Entry { job, abort: None });
-        self.prune().await;
-
         let ctx = JobContext {
             manager: Arc::clone(self),
             id: id.clone(),
         };
         let permits = Arc::clone(&self.permits);
+        // Holding the lock across the spawn makes the job visible together with
+        // its abort handle, so a cancel can never miss the running task.
+        let mut jobs = self.jobs.write().await;
         let inner = tokio::spawn(async move {
             let _permit = permits.acquire_owned().await;
             ctx.manager
@@ -164,10 +189,15 @@ impl JobManager {
             work(ctx).await
         });
 
-        // Register the abort handle before the supervisor can observe the end.
-        if let Some(entry) = self.jobs.write().await.get_mut(&id) {
-            entry.abort = Some(inner.abort_handle());
-        }
+        jobs.insert(
+            id.clone(),
+            Entry {
+                job,
+                abort: Some(inner.abort_handle()),
+            },
+        );
+        drop(jobs);
+        self.prune().await;
 
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let manager = Arc::clone(self);
@@ -176,7 +206,9 @@ impl JobManager {
             match inner.await {
                 Ok(Ok(result)) => manager.finish(&sup_id, Ok(result)).await,
                 Ok(Err(e)) => manager.finish(&sup_id, Err(format!("{e:#}"))).await,
-                Err(join) if join.is_cancelled() => {},
+                Err(join) if join.is_cancelled() => {
+                    manager.cancel(&sup_id).await;
+                },
                 Err(join) => {
                     manager
                         .finish(&sup_id, Err(format!("job panicked: {join}")))
@@ -186,6 +218,19 @@ impl JobManager {
             let _ = done_tx.send(());
         });
         (id, done_rx)
+    }
+
+    /// A guard that aborts `job_id` when dropped (`None` if it already ended).
+    pub async fn abort_on_drop(&self, job_id: &str) -> Option<AbortOnDrop> {
+        let jobs = self.jobs.read().await;
+        jobs.get(job_id)?.abort.clone().map(AbortOnDrop)
+    }
+
+    /// Cancel every unfinished job (server shutdown).
+    pub async fn cancel_all(&self) {
+        for entry in self.jobs.write().await.values_mut() {
+            entry.cancel("server shutting down");
+        }
     }
 
     /// Get a snapshot of a job.
@@ -220,15 +265,7 @@ impl JobManager {
     pub async fn cancel(&self, job_id: &str) -> Option<Job> {
         let mut jobs = self.jobs.write().await;
         let entry = jobs.get_mut(job_id)?;
-        if !entry.job.status.is_finished() {
-            if let Some(abort) = entry.abort.take() {
-                abort.abort();
-            }
-            entry.job.status = JobStatus::Cancelled;
-            entry.job.stage = "cancelled".into();
-            entry.job.error = Some("cancelled by request".into());
-            entry.job.touch();
-        }
+        entry.cancel("cancelled by request");
         Some(entry.job.clone())
     }
 
@@ -372,6 +409,29 @@ mod tests {
             .unwrap();
         assert_eq!(m.get_job(&id).await.unwrap().status, JobStatus::Cancelled);
         assert!(m.cancel("nope").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancel_all_stops_running_and_pending_jobs() {
+        let m = Arc::new(JobManager::new(1, 10));
+        let mut ends = Vec::new();
+        for _ in 0..2 {
+            ends.push(
+                m.spawn("slow", |_| async {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    Ok(json!(null))
+                })
+                .await,
+            );
+        }
+        m.cancel_all().await;
+        for (id, done) in ends {
+            tokio::time::timeout(Duration::from_secs(5), done)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(m.get_job(&id).await.unwrap().status, JobStatus::Cancelled);
+        }
     }
 
     #[tokio::test]

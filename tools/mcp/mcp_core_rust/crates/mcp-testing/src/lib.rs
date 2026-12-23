@@ -32,7 +32,7 @@
 use async_trait::async_trait;
 use mcp_core::{
     server::MCPServer,
-    tool::{Tool, ToolRegistry, ToolResult},
+    tool::{BoxedTool, Tool, ToolRegistry, ToolResult},
     transport::MCPHandler,
 };
 use serde_json::{Value, json};
@@ -173,6 +173,13 @@ impl TestServer {
         self
     }
 
+    /// Add an already shared tool. Pass a clone of an `Arc<MockTool>` to
+    /// inspect its recorded calls afterwards.
+    pub fn with_tool_boxed(mut self, tool: BoxedTool) -> Self {
+        self.tools.register_boxed(tool);
+        self
+    }
+
     /// Build an [`MCPServer`] (version `1.0.0`) with this server's tools.
     pub fn build(self, name: &str) -> MCPServer {
         MCPServer::builder(name, "1.0.0")
@@ -288,6 +295,17 @@ mod tests {
         let result = server.call_tool("echo", json!({})).await.unwrap();
         assert!(!result.is_error);
         assert!(server.call_tool("missing", json!({})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shared_mock_records_calls_made_through_the_server() {
+        let mock = Arc::new(MockTool::new("echo"));
+        let server = TestServer::new().with_tool_boxed(Arc::<MockTool>::clone(&mock));
+        server
+            .rpc("tools/call", json!({"name": "echo", "arguments": {"a": 1}}))
+            .await;
+        assert_eq!(mock.call_count(), 1);
+        assert_eq!(mock.last_args(), Some(json!({"a": 1})));
     }
 
     #[test]

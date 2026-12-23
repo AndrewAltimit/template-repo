@@ -1,6 +1,6 @@
 //! MCP Content Creation Server
 //!
-//! Provides content creation tools via MCP: sandboxed LaTeX compilation,
+//! Provides content creation tools via MCP: LaTeX compilation,
 //! TikZ rendering, PDF page previews, and Manim animations.
 //!
 //! Usage:

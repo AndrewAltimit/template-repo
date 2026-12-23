@@ -71,7 +71,8 @@ whose text is `{"success": false, "error": "...", "error_kind": "..."}` where
 Limits: content/facts/queries up to 32 KiB each; identifiers (`actor_id`,
 `session_id`, `source`, ids) up to 256 bytes without control characters;
 `store_event` metadata up to 32 keys (nested values are stored as JSON strings,
-`null` values are dropped, `actor_id`/`session_id`/`timestamp`/`timestamp_ms`
+`null` values are dropped, the value of a secret-named key such as `password` is
+replaced by `[REDACTED]`, `actor_id`/`session_id`/`timestamp`/`timestamp_ms`
 are reserved and reported back in `ignored_metadata_keys`).
 
 ### Examples
@@ -121,7 +122,8 @@ segments of ASCII letters, digits, `_`, `-` and `.` (max 128 bytes, no empty or
 Each namespace is its own ChromaDB collection, so a search covers exactly one
 namespace; `codebase` does not include `codebase/patterns`.
 `list_namespaces` with `include_stored: true` shows which namespaces hold data
-and how many facts each has.
+and how many facts each has. A collection ChromaDB cannot read is listed with an
+`error` instead of a count.
 
 ## Configuration
 
@@ -135,22 +137,31 @@ and how many facts each has.
 | `CHROMADB_COLLECTION` | `agent_memory` | Collection name prefix (1-40 chars of `[A-Za-z0-9_-]`) |
 | `CHROMADB_TIMEOUT_SECS` | `30` | Per-request timeout (1-600) |
 | `MEMORY_EMBEDDER` | `fastembed` | `fastembed` (semantic, all-MiniLM-L6-v2) or `hash` (lexical, offline) |
-| `MEMORY_MODEL_CACHE_DIR` | `$XDG_CACHE_HOME` or `~/.cache` + `/mcp-agentcore-memory/models` | Model file location (`FASTEMBED_CACHE_DIR` is also honored) |
+| `MEMORY_MODEL_CACHE_DIR` | `$XDG_CACHE_HOME` or `~/.cache` + `/mcp-agentcore-memory/models` | Model file location (`FASTEMBED_CACHE_DIR` is also honored; `HF_HOME`, if set, overrides both) |
 | `MEMORY_CACHE_TTL_SECS` | `300` | Search cache TTL; `0` disables the cache |
 | `MEMORY_CACHE_MAX_ENTRIES` | `1000` | Search cache capacity; `0` disables the cache |
 | `RUST_LOG` | from `--log-level` | Log filter (logs go to stderr) |
 
-Invalid values are logged and replaced by the default.
+Invalid values are logged and replaced by the default, except that an unparseable
+ChromaDB URL stops the server at startup. ChromaDB behind HTTP basic auth works
+with `CHROMADB_URL=https://user:password@host`; the credentials are kept out of
+logs and tool output. The compose service passes through only
+`CHROMADB_COLLECTION` and `MEMORY_EMBEDDER`; add other variables to its `environment` to use them there.
 
 ### CLI
 
 ```
 --mode <MODE>         standalone | stdio | server | client   [default: standalone]
 --port <PORT>         HTTP port (use 8023 for this server)   [default: 8000]
+--host <HOST>         HTTP bind address                      [default: 0.0.0.0]
 --backend-url <URL>   Backend for client mode
 --log-level <LEVEL>   [default: info]
 --prefetch-model      Download/load the embedding model, then exit
 ```
+
+HTTP mode has no authentication unless `MCP_AUTH_TOKEN` is set (see
+[mcp_core_rust](../mcp_core_rust/README.md)); use `--host 127.0.0.1` outside a
+container.
 
 ### MCP client configuration
 
@@ -190,15 +201,22 @@ meaningless similarities; switch embedders by also changing
 Every piece of content and every string metadata value passes through two
 layers before being embedded or stored:
 
-1. **Known formats** replaced by `[REDACTED]`: PEM private-key blocks,
-   connection strings with inline passwords, Anthropic/OpenRouter/OpenAI/Stripe
+1. **Known formats** replaced by `[REDACTED]`: PEM and PGP private-key blocks,
+   connection strings and other URLs with inline passwords, Anthropic/OpenRouter/OpenAI/Stripe
    keys, AWS access keys and labelled secret keys, GitHub tokens (classic and
    fine-grained), Slack tokens, Google OAuth tokens and API keys, Hugging Face
    tokens, JWTs, Bearer/Basic credentials, and labelled assignments such as
-   `password=...`, `api_key: ...`, `token = ...`.
+   `password=...`, `DB_PASSWORD=...`, `"clientSecret": "..."`, `token = ...`.
+   This errs on the side of redacting: code such as `token: CancellationToken`
+   is caught as well.
 2. **High-entropy tokens** replaced by `[HIGH_ENTROPY_REDACTED]`: base64 /
    url-safe tokens of 20+ chars with both letters and digits and Shannon
-   entropy above 4.5 bits/char. Paths, UUIDs and git SHAs are left intact.
+   entropy above 4.5 bits/char (which takes at least 23 distinct characters).
+   Paths, UUIDs and git SHAs are left intact, and so are unlabelled hex secrets.
+
+Not caught: labelled values on the next line, secrets in prose (`the password is ...`), many random tokens under 40
+characters without a label, and personal data. `actor_id`, `session_id` and
+namespaces are stored as given, and `reindex_namespace` does not clean old text.
 
 Responses report `redacted` (and for events the detector names) so callers
 know something was scrubbed. This is a safety net; do not send credentials to
@@ -206,13 +224,18 @@ memory tools deliberately.
 
 ## Limitations
 
+- MiniLM reads the first 512 tokens (roughly 2,000 characters of English). The
+  rest of a longer fact is stored and returned but does not influence search, so
+  prefer several short facts.
 - The search cache is per process. Facts written by another process sharing the
   same ChromaDB become visible to cached queries only after the TTL expires.
 - `list_session_events` sorts client-side (ChromaDB `get` has no ordering) and
   scans at most 50,000 events per session; `truncated_scan: true` is set if
   the cap is hit.
-- `reindex_namespace` processes at most 100,000 facts per call and cannot
-  change a collection's embedding dimension.
+- `reindex_namespace` covers the first 100,000 facts of a namespace
+  (`limit_reached: true` if there may be more) and cannot move a collection to
+  another embedder. It rewrites records in place, so an interrupted run loses
+  nothing: run it again.
 - Facts stored by releases before 1.1.0 were written without embeddings (the
   old client relied on ChromaDB embedding server-side, which its HTTP API never
   does), so they are invisible to `search_memories` until you run

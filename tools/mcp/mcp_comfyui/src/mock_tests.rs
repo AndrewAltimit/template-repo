@@ -30,6 +30,8 @@ struct Mock {
     uploads: Vec<(String, usize)>,
     /// Number of /history polls answered with "not yet" before completing.
     pending_polls: usize,
+    /// Whether the queue holds `prace`.
+    racing: bool,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -49,6 +51,13 @@ async fn post_prompt(State(m): State<Shared>, Json(body): Json<Value>) -> Respon
         )
             .into_response();
     }
+    // One valid output and one with an invalid node: queued all the same.
+    let node_errors = if workflow.get("bad_output").is_some() {
+        json!({"bad_output": {"class_type": "SaveImage", "dependent_outputs": ["bad_output"],
+            "errors": [{"message": "Required input is missing", "details": "images"}]}})
+    } else {
+        json!({})
+    };
     let slow = workflow
         .as_object()
         .is_some_and(|o| o.values().any(|n| n["class_type"] == "SlowNode"));
@@ -63,7 +72,7 @@ async fn post_prompt(State(m): State<Shared>, Json(body): Json<Value>) -> Respon
     } else {
         "p1"
     };
-    Json(json!({"prompt_id": id, "number": 1, "node_errors": {}})).into_response()
+    Json(json!({"prompt_id": id, "number": 1, "node_errors": node_errors})).into_response()
 }
 
 async fn history(State(m): State<Shared>, Path(id): Path<String>) -> Json<Value> {
@@ -88,11 +97,21 @@ async fn history(State(m): State<Shared>, Path(id): Path<String>) -> Json<Value>
     }
 }
 
-async fn queue_get() -> Json<Value> {
-    Json(json!({
-        "queue_running": [[1, "prun", {}, {}, []]],
-        "queue_pending": [[3, "pq2", {}, {}, []], [2, "pq", {}, {}, []]]
-    }))
+/// `prace` starts running just before a delete request for it arrives.
+async fn queue_get(State(m): State<Shared>) -> Json<Value> {
+    let mock = m.lock().unwrap();
+    let deleted = |id: &str| mock.deleted.contains(&json!({"delete": [id]}));
+    let mut running = vec![json!([1, "prun", {}, {}, []])];
+    let mut pending = vec![json!([3, "pq2", {}, {}, []])];
+    if !deleted("pq") {
+        pending.push(json!([2, "pq", {}, {}, []]));
+    }
+    if deleted("prace") {
+        running.push(json!([4, "prace", {}, {}, []]));
+    } else if mock.racing {
+        pending.push(json!([4, "prace", {}, {}, []]));
+    }
+    Json(json!({"queue_running": running, "queue_pending": pending}))
 }
 
 async fn queue_post(State(m): State<Shared>, Json(body): Json<Value>) -> StatusCode {
@@ -380,6 +399,42 @@ async fn job_status_queue_and_cancel() {
 }
 
 #[tokio::test]
+async fn cancel_interrupts_a_job_that_started_meanwhile() {
+    let (server, mock, _tmp) = setup(0).await;
+    mock.lock().unwrap().racing = true;
+    let c = body(
+        &call(&server, "cancel_job", json!({"job_id": "prace"}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(c["cancelled"], true);
+    assert_eq!(c["action"], "interrupted");
+    assert_eq!(
+        mock.lock().unwrap().interrupted,
+        [json!({"prompt_id": "prace"})]
+    );
+}
+
+#[tokio::test]
+async fn partly_valid_workflow_is_tracked_with_a_warning() {
+    let (server, _mock, _tmp) = setup(0).await;
+    let mut wf = crate::workflows::sample_workflow("sdxl_default").unwrap();
+    wf["bad_output"] = json!({"class_type": "SaveImage", "inputs": {}});
+    for (tool, args) in [
+        ("execute_workflow", json!({"workflow": wf, "wait": true})),
+        ("generate_image", json!({"workflow": wf, "prompt": "x"})),
+    ] {
+        let r = call(&server, tool, args).await.unwrap();
+        assert!(!r.is_error, "{:?}", r.content);
+        let b = body(&r);
+        assert_eq!(b["job_id"], "p1");
+        assert_eq!(b["status"], "completed");
+        let warnings = b["warnings"].to_string();
+        assert!(warnings.contains("Required input is missing"), "{warnings}");
+    }
+}
+
+#[tokio::test]
 async fn img2img_with_inline_data_uploads_first() {
     let (server, mock, _tmp) = setup(0).await;
     let data = crate::validate::encode_base64(PNG);
@@ -603,6 +658,7 @@ async fn workflow_catalog_tools() {
             .unwrap(),
     );
     assert_eq!(b["workflow"]["14"]["class_type"], "ControlNetApplyAdvanced");
+    assert_eq!(b["workflow"]["14"]["inputs"]["vae"], json!(["1", 2]));
     let r = call(&server, "get_workflow", json!({"name": "nope"}))
         .await
         .unwrap();

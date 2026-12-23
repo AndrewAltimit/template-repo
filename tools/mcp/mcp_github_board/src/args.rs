@@ -159,9 +159,21 @@ pub fn check_text(field: &str, value: &str, max: usize) -> Result<String, MCPErr
     Ok(trimmed.to_string())
 }
 
+/// [`check_text`] for values written into claim comments, where
+/// `board-manager` also rejects backticks.
+fn check_claim_text(field: &str, value: &str, max: usize) -> Result<String, MCPError> {
+    let text = check_text(field, value, max)?;
+    if text.contains('`') {
+        return Err(MCPError::InvalidParameters(format!(
+            "'{field}' must not contain backticks"
+        )));
+    }
+    Ok(text)
+}
+
 /// Validate an agent name.
 pub fn agent_name(value: &str) -> Result<String, MCPError> {
-    check_text("agent_name", value, MAX_AGENT_NAME_LEN)
+    check_claim_text("agent_name", value, MAX_AGENT_NAME_LEN)
 }
 
 /// Validate an optional agent name; blank strings are treated as "not given".
@@ -174,7 +186,7 @@ pub fn opt_agent_name(value: Option<&str>) -> Result<Option<String>, MCPError> {
 
 /// Validate a claim session identifier.
 pub fn session_id(value: &str) -> Result<String, MCPError> {
-    check_text("session_id", value, MAX_SESSION_ID_LEN)
+    check_claim_text("session_id", value, MAX_SESSION_ID_LEN)
 }
 
 // ============================================================================

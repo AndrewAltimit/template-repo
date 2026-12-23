@@ -20,7 +20,7 @@ use crate::service::ReactionService;
 use crate::types::{ReactionResult, ReactionSummary};
 
 /// Longest accepted search query, in characters. The embedding model only
-/// reads the first ~256 tokens anyway.
+/// reads the first 512 tokens anyway.
 const MAX_QUERY_CHARS: usize = 1000;
 
 /// Emotion tags surfaced as a category by `list_reaction_tags`.
@@ -240,6 +240,8 @@ with previously used ids to vary reactions across comments."#
             "properties": {
                 "query": {
                     "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_QUERY_CHARS,
                     "description": "Natural language description of the desired reaction (emotion or situation)"
                 },
                 "limit": {

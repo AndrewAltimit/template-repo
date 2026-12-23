@@ -38,39 +38,58 @@ pub fn is_image(path: &Path) -> bool {
         .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()))
 }
 
-/// Scan a dataset directory (non-recursive, blocking I/O).
+/// Scan a dataset directory (blocking I/O).
 ///
+/// Looks at the files AI Toolkit's loader would train on: sub-directories are
+/// included, hidden files, hidden directories and `_controls` are not.
 /// `max_missing` caps the number of names collected in `missing_captions`.
 pub fn scan_dataset(dir: &Path, max_missing: usize) -> std::io::Result<DatasetStats> {
     let mut images = Vec::new();
     let mut captions = HashSet::new();
     let mut stats = DatasetStats::default();
 
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() {
-            continue;
-        }
-        let ext = path
-            .extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if ext == "txt" {
-            captions.insert(stem);
-        } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-            stats.total_size_bytes += meta.len();
-            images.push((
-                stem,
-                path.file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-            ));
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let entries = match std::fs::read_dir(&current) {
+            Ok(entries) => entries,
+            Err(e) if current == dir => return Err(e),
+            Err(_) => continue,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            // Directory symlinks are not followed (nor does os.walk); file
+            // symlinks count as the image they point to.
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if name != "_controls" {
+                    pending.push(path);
+                }
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if ext == "txt" {
+                captions.insert(path.with_extension(""));
+            } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+                stats.total_size_bytes += meta.len();
+                let relative = path.strip_prefix(dir).unwrap_or(&path);
+                images.push((
+                    path.with_extension(""),
+                    relative.to_string_lossy().replace('\\', "/"),
+                ));
+            }
         }
     }
 
@@ -238,5 +257,23 @@ mod tests {
         assert_eq!(s.missing_caption_count, 2);
         assert_eq!(s.missing_captions, vec!["b.JPG".to_string()]);
         assert_eq!(s.total_size_bytes, 7);
+        assert!(scan_dataset(&d.join("missing"), 1).is_err());
+    }
+
+    #[test]
+    fn scan_matches_the_files_ai_toolkit_loads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        for sub in ["cats", "_controls", ".thumbs"] {
+            std::fs::create_dir(d.join(sub)).unwrap();
+            std::fs::write(d.join(sub).join("a.png"), b"1").unwrap();
+        }
+        std::fs::write(d.join(".hidden.png"), b"1").unwrap();
+        // A caption only counts for the image next to it.
+        std::fs::write(d.join("a.txt"), b"cap").unwrap();
+
+        let s = scan_dataset(d, 10).unwrap();
+        assert_eq!((s.image_count, s.caption_count), (1, 0));
+        assert_eq!(s.missing_captions, vec!["cats/a.png".to_string()]);
     }
 }

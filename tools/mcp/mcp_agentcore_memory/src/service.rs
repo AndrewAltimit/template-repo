@@ -28,7 +28,7 @@ use crate::cache::MemoryCache;
 use crate::config::Config;
 use crate::embedding::Embedder;
 use crate::namespaces::{self, validate_namespace};
-use crate::sanitize::sanitize;
+use crate::sanitize::{sanitize, sanitize_entry, sanitize_json};
 use crate::store::{Filter, Item, Metadata, StoreError, UpsertBatch, VectorStore};
 
 /// Maximum size of one event or fact, in bytes.
@@ -136,6 +136,22 @@ pub struct MemoryService {
     prefix: String,
     /// Collections whose embedder metadata has been checked.
     verified: Mutex<HashSet<String>>,
+    /// Held while deleting facts and while a reindex rewrites a chunk, so a
+    /// reindex cannot bring back a fact that was just deleted.
+    rewrite: tokio::sync::Mutex<()>,
+}
+
+/// Invalidates a namespace's cached searches when dropped, so that a write
+/// that fails halfway, times out or is cancelled does so too.
+struct InvalidateOnDrop<'a> {
+    service: &'a MemoryService,
+    namespace: String,
+}
+
+impl Drop for InvalidateOnDrop<'_> {
+    fn drop(&mut self) {
+        self.service.cache().invalidate(Some(&self.namespace));
+    }
 }
 
 /// Validate a free-text field (non-empty after trim, bounded size).
@@ -172,18 +188,18 @@ fn validate_id(field: &str, s: &str) -> SResult<String> {
     Ok(t.to_string())
 }
 
-/// ChromaDB metadata values must be scalars: nested values become JSON
-/// strings, nulls are dropped, strings are sanitized.
-fn flatten_value(value: Value, redactions: &mut BTreeSet<&'static str>) -> Option<Value> {
-    let s = match value {
-        Value::Null => return None,
-        Value::Bool(_) | Value::Number(_) => return Some(value),
-        Value::String(s) => s,
-        other => other.to_string(),
-    };
-    let clean = sanitize(&s);
-    redactions.extend(clean.detections.iter().copied());
-    Some(Value::String(clean.text))
+/// ChromaDB metadata values must be scalars: secrets are redacted, then nested
+/// values become JSON strings and nulls are dropped.
+fn flatten_value(
+    key: &str,
+    value: Value,
+    redactions: &mut BTreeSet<&'static str>,
+) -> Option<Value> {
+    match sanitize_entry(key, value, redactions) {
+        Value::Null => None,
+        v @ (Value::Array(_) | Value::Object(_)) => Some(Value::String(v.to_string())),
+        scalar => Some(scalar),
+    }
 }
 
 fn parse_time(meta: &Metadata, key: &str) -> Option<DateTime<Utc>> {
@@ -224,11 +240,19 @@ impl MemoryService {
             cache: Mutex::new(MemoryCache::new(config.cache_max_entries, config.cache_ttl)),
             prefix: config.collection_prefix.clone(),
             verified: Mutex::new(HashSet::new()),
+            rewrite: tokio::sync::Mutex::new(()),
         }
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, MemoryCache> {
         self.cache.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn invalidate_on_drop(&self, namespace: &str) -> InvalidateOnDrop<'_> {
+        InvalidateOnDrop {
+            service: self,
+            namespace: namespace.to_string(),
+        }
     }
 
     /// Name of the events collection.
@@ -353,7 +377,7 @@ impl MemoryService {
                 return Err(ServiceError::Invalid(format!(
                     "metadata key {k:?} must be 1-64 bytes"
                 )));
-            } else if let Some(v) = flatten_value(v, &mut redactions) {
+            } else if let Some(v) = flatten_value(&k, v, &mut redactions) {
                 meta.insert(k, v);
             }
         }
@@ -496,7 +520,7 @@ impl MemoryService {
                     s.len()
                 )));
             },
-            Some(s) => flatten_value(json!(s), &mut src_redactions),
+            Some(s) => Some(sanitize_json(json!(s), &mut src_redactions)),
             None => None,
         };
 
@@ -534,6 +558,7 @@ impl MemoryService {
             .filter(|(id, _)| !existing.contains(id))
             .collect();
 
+        let _invalidate = self.invalidate_on_drop(&namespace);
         if !new.is_empty() {
             let embeddings = self
                 .embed(new.iter().map(|(_, t)| t.clone()).collect())
@@ -564,7 +589,6 @@ impl MemoryService {
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(collection.clone());
         }
-        self.cache().invalidate(Some(&namespace));
 
         Ok(FactsStored {
             success: true,
@@ -615,7 +639,10 @@ impl MemoryService {
         }
         let query = query.trim();
 
-        let cached = self.cache().get(query, &namespace, top_k);
+        let (cached, generation) = {
+            let mut cache = self.cache();
+            (cache.get(query, &namespace, top_k), cache.generation())
+        };
         let (memories, was_cached) = match cached {
             Some(m) => (m, true),
             None => {
@@ -630,7 +657,8 @@ impl MemoryService {
                     .into_iter()
                     .map(|h| Self::record_json(&namespace, h.item, Some(h.distance)))
                     .collect();
-                self.cache().set(query, &namespace, top_k, memories.clone());
+                self.cache()
+                    .set_if_current(generation, query, &namespace, top_k, memories.clone());
                 (memories, false)
             },
         };
@@ -706,6 +734,8 @@ impl MemoryService {
             }
         }
         let collection = self.records_collection(&namespace);
+        let _rewrite = self.rewrite.lock().await;
+        let _invalidate = self.invalidate_on_drop(&namespace);
         let found: HashSet<String> = self
             .store
             .get(
@@ -722,7 +752,6 @@ impl MemoryService {
         let (deleted, not_found): (Vec<String>, Vec<String>) =
             wanted.into_iter().partition(|id| found.contains(id));
         self.store.delete(&collection, deleted.clone()).await?;
-        self.cache().invalidate(Some(&namespace));
         Ok(json!({
             "success": true,
             "namespace": namespace,
@@ -733,6 +762,10 @@ impl MemoryService {
 
     /// Recompute embeddings for every fact in a namespace (e.g. facts written
     /// by releases that stored documents without vectors).
+    ///
+    /// Records are overwritten in place, a chunk at a time, so an interrupted
+    /// run loses nothing and can be repeated. Facts deleted while it runs stay
+    /// deleted.
     pub async fn reindex_namespace(&self, namespace: &str) -> SResult<Value> {
         let namespace = validate_namespace(namespace).map_err(ServiceError::Invalid)?;
         let collection = self.records_collection(&namespace);
@@ -761,31 +794,47 @@ impl MemoryService {
             items.into_iter().partition(|i| i.document.is_some());
 
         let create_meta = self.collection_metadata("records", Some(&namespace));
+        let _invalidate = self.invalidate_on_drop(&namespace);
+        let mut reindexed = 0;
         for chunk in with_doc.chunks(EMBED_CHUNK) {
             let docs: Vec<String> = chunk
                 .iter()
                 .map(|i| i.document.clone().unwrap_or_default())
                 .collect();
             let embeddings = self.embed(docs.clone()).await?;
-            let mut batch = UpsertBatch {
-                ids: chunk.iter().map(|i| i.id.clone()).collect(),
-                embeddings,
-                documents: docs,
-                metadatas: Vec::with_capacity(chunk.len()),
-            };
-            for item in chunk {
+
+            // Embedding a large namespace takes minutes: write back only the
+            // records that still exist. (ChromaDB's `update` ignores missing
+            // ids, but 0.x also skips records that have no vector yet.)
+            let _rewrite = self.rewrite.lock().await;
+            let ids: Vec<String> = chunk.iter().map(|i| i.id.clone()).collect();
+            let current: HashSet<String> = self
+                .store
+                .get(&collection, Some(ids), &Filter::default(), None, 0)
+                .await?
+                .into_iter()
+                .map(|i| i.id)
+                .collect();
+            let mut batch = UpsertBatch::default();
+            for ((item, doc), embedding) in chunk.iter().zip(docs).zip(embeddings) {
+                if !current.contains(&item.id) {
+                    continue;
+                }
                 let mut meta = item.metadata.clone();
                 meta.entry("namespace").or_insert_with(|| json!(namespace));
+                batch.ids.push(item.id.clone());
+                batch.embeddings.push(embedding);
+                batch.documents.push(doc);
                 batch.metadatas.push(meta);
             }
+            reindexed += batch.ids.len();
             self.store.upsert(&collection, &create_meta, batch).await?;
         }
-        self.cache().invalidate(Some(&namespace));
 
         Ok(json!({
             "success": true,
             "namespace": namespace,
-            "reindexed": with_doc.len(),
+            "reindexed": reindexed,
             "skipped_without_document": without_doc.len(),
             "limit_reached": scanned >= MAX_REINDEX,
             "embedder": self.embedder.id(),
@@ -824,35 +873,53 @@ impl MemoryService {
                 .get("namespace")
                 .and_then(Value::as_str)
                 .map(String::from);
+            // One damaged collection must not hide the others, so its error
+            // is reported in its entry. An unreachable database fails the call.
+            let mut problem = None;
             if namespace.is_none() {
                 // Legacy collection: read the namespace from a record.
-                namespace = self
+                match self
                     .store
                     .get(&c.name, None, &Filter::default(), Some(1), 0)
-                    .await?
-                    .into_iter()
-                    .next()
-                    .and_then(|i| {
-                        i.metadata
-                            .get("namespace")
-                            .and_then(Value::as_str)
-                            .map(String::from)
-                    });
+                    .await
+                {
+                    Ok(items) => {
+                        namespace = items.first().and_then(|i| {
+                            i.metadata
+                                .get("namespace")
+                                .and_then(Value::as_str)
+                                .map(String::from)
+                        });
+                    },
+                    Err(e @ StoreError::Unavailable(_)) => return Err(e.into()),
+                    Err(e) => problem = Some(e),
+                }
             }
-            let count = self.store.count(&c.name).await?;
+            let count = match self.store.count(&c.name).await {
+                Ok(n) => Some(n),
+                Err(e @ StoreError::Unavailable(_)) => return Err(e.into()),
+                Err(e) => {
+                    problem = Some(e);
+                    None
+                },
+            };
             // Only report collections that really belong to the namespace we
             // think they do (guards against foreign collections sharing the
             // prefix).
             let ns_ok = namespace
                 .as_deref()
                 .is_some_and(|ns| self.records_collection(ns) == c.name);
-            out.push(json!({
+            let mut entry = json!({
                 "namespace": if ns_ok { namespace.clone() } else { None },
                 "collection": c.name,
                 "count": count,
                 "predefined": namespace.as_deref().is_some_and(namespaces::is_predefined),
                 "embedder": c.metadata.get("embedder").cloned(),
-            }));
+            });
+            if let Some(e) = problem {
+                entry["error"] = json!(e.to_string());
+            }
+            out.push(entry);
         }
         out.sort_by(|a, b| {
             a["namespace"]
@@ -873,7 +940,7 @@ impl MemoryService {
         provider["server_version"] = json!(version);
         provider["collection_prefix"] = json!(self.prefix);
         provider["events_collection"] = json!(self.events_collection());
-        provider["semantic_search"] = json!(true);
+        provider["semantic_search"] = json!(self.embedder.is_semantic());
         provider["managed_service"] = json!(false);
         provider["rate_limit"] = Value::Null;
         let mut response = json!({

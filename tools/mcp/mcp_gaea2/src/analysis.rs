@@ -18,7 +18,7 @@ fn node_cost(node_type: &str) -> f64 {
         "Erosion2" | "Erosion" => 8.0,
         "Rivers" | "Lake" | "Sea" | "Glacier" => 6.0,
         "Snow" | "Snowfield" | "Thermal" | "Thermal2" | "Wizard" | "Wizard2" => 4.0,
-        "FlowMap" | "FlowMapClassic" | "Sediment" | "Sediments" | "Debris" | "Crumble" => 3.0,
+        "FlowMap" | "FlowMapClassic" | "Sediments" | "Debris" | "Crumble" => 3.0,
         "EasyErosion" | "Anastomosis" | "Scree" | "Dusting" | "Trees" | "Shrubs" => 2.5,
         _ => 1.0,
     }
@@ -53,6 +53,11 @@ pub struct AnalysisReport {
     pub quality_issues: Vec<String>,
     pub suggestions: Vec<String>,
 }
+
+/// Terrain types with their own suggestions (`general` has none).
+pub const WORKFLOW_TYPES: &[&str] = &[
+    "mountain", "alpine", "volcanic", "canyon", "coastal", "arctic", "desert", "river", "general",
+];
 
 /// Analyse a workflow.
 pub fn analyze(
@@ -132,9 +137,9 @@ pub fn analyze(
         }
         for n in nodes.iter().filter(|n| n.node_type == "Erosion2") {
             if let Some(d) = n.properties.get("Duration").and_then(Value::as_f64) {
-                if d > 1.0 {
+                if d > 10.0 {
                     suggestions.push(format!(
-                        "Node {} Erosion2 Duration {d} is very long; 0.1-0.3 is typical, use optimize_gaea2_properties with mode=performance for previews",
+                        "Node {} Erosion2 Duration {d} is long; use optimize_gaea2_properties with mode=performance for previews",
                         n.id
                     ));
                 }
@@ -152,7 +157,7 @@ pub fn analyze(
     if want(AnalysisType::Quality) {
         if !types
             .iter()
-            .any(|t| matches!(*t, "Export" | "Output" | "Unity" | "Unreal"))
+            .any(|t| matches!(*t, "Export" | "Unity" | "Unreal"))
         {
             quality_issues.push("No Export node: builds will not write any files".to_string());
             suggestions.push("Add an Export node with a save_definition".to_string());
@@ -198,6 +203,11 @@ pub fn analyze(
     }
 
     // Terrain-type specific suggestions.
+    if !WORKFLOW_TYPES.contains(&workflow_type) {
+        suggestions.push(format!(
+            "workflow_type '{workflow_type}' is not known (expected one of {WORKFLOW_TYPES:?}); no terrain-type suggestions were made"
+        ));
+    }
     let lacks_all = |list: &[&str]| !list.iter().any(|t| has(t));
     let specific: &[(&[&str], &str)] = match workflow_type {
         "mountain" | "alpine" => &[
@@ -224,13 +234,10 @@ pub fn analyze(
                 "FractalTerraces creates canyon shelf formations",
             ),
         ],
-        "coastal" => &[
-            (
-                &["Coast", "Sea"],
-                "Add Sea or Coast for water and shorelines",
-            ),
-            (&["Beach"], "Beach creates realistic shorelines"),
-        ],
+        "coastal" => &[(
+            &["Sea"],
+            "Add Sea for water, shorelines and coastal erosion",
+        )],
         "arctic" => &[
             (&["Glacier", "IceFloe"], "Add Glacier for ice features"),
             (
@@ -250,10 +257,7 @@ pub fn analyze(
         ],
         "river" => &[
             (&["Rivers"], "Rivers is essential for river terrain"),
-            (
-                &["Sediment", "Sediments", "Fluvial"],
-                "Add Sediment for river deposits",
-            ),
+            (&["Sediments"], "Add Sediments for river deposits"),
         ],
         _ => &[],
     };
@@ -313,8 +317,6 @@ static COST_PROPERTIES: &[(&str, &str, f64, f64, f64)] = &[
     ("Erosion2", "Duration", 0.07, 0.15, 0.3),
     ("Erosion", "Duration", 0.02, 0.04, 0.1),
     ("Snow", "Duration", 0.3, 0.5, 0.7),
-    ("Thermal", "Iterations", 8.0, 15.0, 30.0),
-    ("FlowMap", "Iterations", 50.0, 100.0, 200.0),
 ];
 
 /// Optimize cost-driving node properties for the given mode.
@@ -325,7 +327,6 @@ pub fn optimize(nodes: &mut [Node], mode: OptimizationMode) -> Vec<PropertyChang
             if node.node_type != *ty {
                 continue;
             }
-            let is_int = *prop == "Iterations";
             let current = node.properties.get(*prop).and_then(Value::as_f64);
             let target = match (mode, current) {
                 (_, None) => Some(match mode {
@@ -338,11 +339,7 @@ pub fn optimize(nodes: &mut [Node], mode: OptimizationMode) -> Vec<PropertyChang
                 _ => None,
             };
             let Some(target) = target else { continue };
-            let new = if is_int {
-                json!(target.round() as i64)
-            } else {
-                json!(target)
-            };
+            let new = json!(target);
             let reason = match (mode, current) {
                 (_, None) => format!("{prop} was unset; using the {mode:?} default").to_lowercase(),
                 (OptimizationMode::Performance, _) => {
@@ -420,6 +417,9 @@ mod tests {
         assert!(r.performance.is_none());
         assert!(r.suggestions.iter().any(|s| s.contains("Sand")));
         assert!(r.suggestions.iter().any(|s| s.contains("SatMap")));
+
+        let r = analyze(&wf(), AnalysisType::Quality, "lunar");
+        assert!(r.suggestions.iter().any(|s| s.contains("lunar")));
     }
 
     #[test]
@@ -460,16 +460,16 @@ mod tests {
     fn optimizer_values_pass_schema_ranges() {
         use crate::schema::{property_spec, PropKind};
         for (ty, prop, a, b, c) in COST_PROPERTIES {
-            if let Some(spec) = property_spec(ty, prop) {
-                for v in [a, b, c] {
-                    match spec.kind {
-                        PropKind::Float { min, max } => assert!((min..=max).contains(v)),
-                        PropKind::Int { min, max } => {
-                            assert!((min as f64..=max as f64).contains(v))
-                        },
-                        _ => panic!("unexpected kind for {ty}.{prop}"),
-                    }
-                }
+            let spec = property_spec(ty, prop).expect("optimizer uses a known property");
+            let PropKind::Float {
+                min: Some(min),
+                max: Some(max),
+            } = spec.kind
+            else {
+                panic!("unexpected kind for {ty}.{prop}");
+            };
+            for v in [a, b, c] {
+                assert!((min..=max).contains(v));
             }
         }
     }

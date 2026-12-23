@@ -23,8 +23,8 @@ pub mod spec;
 pub mod types;
 
 pub use backends::{
-    AudioOutcome, BackendAdapter, BackendError, BackendResult, MockBackend, VRChatConfig,
-    VRChatRemoteBackend,
+    AnimationOutcome, AudioOutcome, BackendAdapter, BackendError, BackendResult, MockBackend,
+    VRChatConfig, VRChatRemoteBackend,
 };
 pub use server::VirtualCharacterServer;
 pub use types::{

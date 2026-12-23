@@ -18,9 +18,10 @@
 //!
 //! All background work (OSC receiver, movement auto-stop, emote auto-clear,
 //! audio-state reset) runs in tasks owned by the backend. `disconnect`, a
-//! reconnect, or dropping the backend aborts them and releases the UDP ports,
-//! so switching backends or reconnecting never leaves a stale listener bound
-//! to 9001.
+//! reconnect, or dropping the backend aborts them, stops audio players and
+//! releases the UDP ports, so switching backends or reconnecting never leaves
+//! a stale listener bound to 9001. `disconnect` also resets the avatar first:
+//! the timers that would release held inputs and emotes end with it.
 
 use async_trait::async_trait;
 use rosc::{encoder, OscMessage, OscPacket, OscType};
@@ -32,15 +33,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use tracing::{debug, info, warn};
 
-use super::adapter::{AudioOutcome, BackendAdapter, BackendError, BackendResult, EmoteAction};
-use super::movement::{
-    parse_avatar_params, parse_movement, validate_param_name, AvatarParamValue, MovementCommand,
+use super::adapter::{
+    AnimationOutcome, AudioOutcome, BackendAdapter, BackendError, BackendResult, EmoteAction,
 };
+use super::movement::{parse_parameters, validate_param_name, AvatarParamValue, MovementCommand};
 use crate::audio::{AudioFormat, AudioPlayer, DEFAULT_MAX_PLAYBACK};
 use crate::audio_emotion_mappings::{
     extract_tags_from_text, get_dominant_emotion_from_tags, strip_tags,
@@ -59,6 +60,18 @@ use crate::types::{
 const VRCEMOTE_ADDR: &str = "/avatar/parameters/VRCEmote";
 /// Avatar float parameter set to 1 while audio is playing.
 const AUDIO_PLAYING_ADDR: &str = "/avatar/parameters/AudioPlaying";
+/// Continuous input axes. VRChat holds each value until it is sent 0.
+const AXES: [&str; 4] = [
+    "/input/Vertical",
+    "/input/Horizontal",
+    "/input/LookHorizontal",
+    "/input/LookVertical",
+];
+const JUMP_ADDR: &str = "/input/Jump";
+/// How long the jump button is held.
+const JUMP_PRESS: Duration = Duration::from_millis(100);
+/// Largest `emote_timeout` in seconds.
+const MAX_EMOTE_TIMEOUT: f64 = 3600.0;
 /// VRChat chatbox input address: (text, send_immediately, notify).
 const CHATBOX_ADDR: &str = "/chatbox/input";
 /// VRChat chatbox message limit (characters).
@@ -141,7 +154,8 @@ impl Default for VRChatConfig {
             emote_timeout: DEFAULT_EMOTE_TIMEOUT_SECS,
             listen: true,
             audio_playback: AudioPlaybackMode::Auto,
-            audio_device: Some(DEFAULT_AUDIO_DEVICE.to_string()),
+            // The default names a Windows device.
+            audio_device: cfg!(windows).then(|| DEFAULT_AUDIO_DEVICE.to_string()),
             chatbox_transcripts: false,
         }
     }
@@ -150,6 +164,7 @@ impl Default for VRChatConfig {
 /// Raw `set_backend.config` object. Accepts the legacy Python aliases
 /// `vrchat_recv_port` / `vrchat_send_port`.
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawConfig {
     remote_host: Option<String>,
     #[serde(alias = "vrchat_recv_port")]
@@ -214,7 +229,7 @@ impl VRChatConfig {
         }
         if let Some(v) = get("VIRTUAL_CHARACTER_EMOTE_TIMEOUT") {
             match v.parse::<f64>() {
-                Ok(t) if t.is_finite() && t >= 0.0 => c.emote_timeout = t,
+                Ok(t) if (0.0..=MAX_EMOTE_TIMEOUT).contains(&t) => c.emote_timeout = t,
                 _ => warn!("Ignoring invalid VIRTUAL_CHARACTER_EMOTE_TIMEOUT={}", v),
             }
         }
@@ -258,10 +273,10 @@ impl VRChatConfig {
             self.use_vrcemote = v;
         }
         if let Some(t) = raw.emote_timeout {
-            if !t.is_finite() || !(0.0..=3600.0).contains(&t) {
-                return Err(BackendError::InvalidParameter(
-                    "emote_timeout must be between 0 and 3600 seconds".to_string(),
-                ));
+            if !(0.0..=MAX_EMOTE_TIMEOUT).contains(&t) {
+                return Err(BackendError::InvalidParameter(format!(
+                    "emote_timeout must be between 0 and {MAX_EMOTE_TIMEOUT} seconds"
+                )));
             }
             self.emote_timeout = t;
         }
@@ -528,24 +543,32 @@ fn make_non_inheritable(_socket: &UdpSocket) {}
 #[derive(Default)]
 struct Tasks {
     receiver: Option<JoinHandle<()>>,
-    movement: Option<JoinHandle<()>>,
+    /// Auto-stop timer of each of the [`AXES`].
+    movement: [Option<JoinHandle<()>>; AXES.len()],
     emote_timeout: Option<JoinHandle<()>>,
     audio_state: Option<JoinHandle<()>>,
+    /// Audio players; dropping an entry stops the player.
+    players: Vec<oneshot::Sender<()>>,
 }
 
 impl Tasks {
-    fn abort_all(&mut self) {
-        for h in [
-            self.receiver.take(),
-            self.movement.take(),
-            self.emote_timeout.take(),
-            self.audio_state.take(),
-        ]
-        .into_iter()
-        .flatten()
-        {
+    /// Take the timers that a reset makes obsolete.
+    fn take_timers(&mut self) -> Vec<JoinHandle<()>> {
+        let mut timers: Vec<_> = self.movement.iter_mut().filter_map(Option::take).collect();
+        timers.extend(self.emote_timeout.take());
+        timers.extend(self.audio_state.take());
+        timers
+    }
+
+    /// Stop audio players and abort everything, returning the aborted tasks.
+    fn abort_all(&mut self) -> Vec<JoinHandle<()>> {
+        self.players.clear();
+        let mut handles = self.take_timers();
+        handles.extend(self.receiver.take());
+        for h in &handles {
             h.abort();
         }
+        handles
     }
 }
 
@@ -680,14 +703,28 @@ impl VRChatRemoteBackend {
             sleep(EMOTE_SWITCH_DELAY).await;
         }
 
-        let axes = [
-            ("/input/Vertical", m.forward),
-            ("/input/Horizontal", m.right),
-            ("/input/LookHorizontal", m.look_horizontal),
-            ("/input/LookVertical", m.look_vertical),
-        ];
-        for (addr, v) in axes {
-            if let Some(v) = v {
+        // Each axis has its own timer, so a command for one axis neither
+        // extends nor cancels the pending stop of another.
+        let values = [m.forward, m.right, m.look_horizontal, m.look_vertical];
+        for (i, (addr, v)) in AXES.into_iter().zip(values).enumerate() {
+            let Some(v) = v else { continue };
+            if v == 0.0 {
+                shared.send_float(addr, v).await?;
+                if let Some(h) = lock(&self.tasks).movement[i].take() {
+                    h.abort();
+                }
+            } else {
+                // Scheduled first: the axis must stop even if a later send
+                // fails or this call is cancelled.
+                let s = shared.clone();
+                let duration = Duration::from_secs_f64(m.duration);
+                let handle = tokio::spawn(async move {
+                    sleep(duration).await;
+                    if let Err(e) = s.send_float(addr, 0.0).await {
+                        warn!("Movement auto-stop failed: {}", e);
+                    }
+                });
+                replace_task(&mut lock(&self.tasks).movement[i], handle);
                 shared.send_float(addr, v).await?;
             }
         }
@@ -698,37 +735,22 @@ impl VRChatRemoteBackend {
             shared.send_int("/input/Crouch", crouch as i32).await?;
         }
         if m.jump {
-            shared.send_int("/input/Jump", 1).await?;
-            sleep(Duration::from_millis(100)).await;
-            shared.send_int("/input/Jump", 0).await?;
-        }
-
-        let mut tasks = lock(&self.tasks);
-        if m.has_motion() {
-            let s = shared.clone();
-            let duration = m.duration;
-            let set_axes: Vec<&'static str> = axes
-                .iter()
-                .filter(|(_, v)| v.is_some())
-                .map(|(a, _)| *a)
-                .collect();
-            let handle = tokio::spawn(async move {
-                sleep(Duration::from_secs_f64(duration)).await;
-                for addr in set_axes {
-                    if let Err(e) = s.send_float(addr, 0.0).await {
-                        warn!("Movement auto-stop failed: {}", e);
-                    }
-                }
-                debug!("Movement auto-stopped after {}s", duration);
-            });
-            replace_task(&mut tasks.movement, handle);
-        } else if axes.iter().any(|(_, v)| v.is_some()) {
-            // Explicit zero axes: the caller stopped motion; drop the timer.
-            if let Some(h) = tasks.movement.take() {
-                h.abort();
-            }
+            Self::jump(shared).await?;
         }
         Ok(())
+    }
+
+    /// Press and release jump, in a task of its own so that cancelling the
+    /// caller cannot leave the button pressed.
+    async fn jump(shared: &Arc<Shared>) -> BackendResult<()> {
+        let s = shared.clone();
+        tokio::spawn(async move {
+            s.send_int(JUMP_ADDR, 1).await?;
+            sleep(JUMP_PRESS).await;
+            s.send_int(JUMP_ADDR, 0).await
+        })
+        .await
+        .map_err(|e| BackendError::OscError(format!("jump failed: {e}")))?
     }
 
     async fn send_chatbox(shared: &Shared, text: &str) -> BackendResult<()> {
@@ -843,18 +865,16 @@ impl BackendAdapter for VRChatRemoteBackend {
     }
 
     async fn disconnect(&mut self) -> BackendResult<()> {
+        // Release inputs and emotes while something still can.
+        let used = |s: &Arc<Shared>| s.osc_sent.load(Ordering::Relaxed) > 0;
+        if self.shared.as_ref().is_some_and(used) {
+            if let Err(e) = self.reset_all().await {
+                warn!("Could not reset the avatar before disconnecting: {}", e);
+            }
+        }
         let was_connected = self.connected.swap(false, Ordering::SeqCst);
-        let handles = {
-            let mut tasks = lock(&self.tasks);
-            [
-                tasks.receiver.take(),
-                tasks.movement.take(),
-                tasks.emote_timeout.take(),
-                tasks.audio_state.take(),
-            ]
-        };
-        for h in handles.into_iter().flatten() {
-            h.abort();
+        let handles = lock(&self.tasks).abort_all();
+        for h in handles {
             // Await so the listener socket is closed before a reconnect binds.
             let _ = h.await;
         }
@@ -865,12 +885,15 @@ impl BackendAdapter for VRChatRemoteBackend {
         Ok(())
     }
 
-    async fn send_animation_data(&mut self, data: CanonicalAnimationData) -> BackendResult<()> {
+    async fn send_animation_data(
+        &mut self,
+        data: CanonicalAnimationData,
+    ) -> BackendResult<AnimationOutcome> {
         let shared = self.shared()?;
+        let mut outcome = AnimationOutcome::default();
 
         // Validate everything before sending anything.
-        let movement = parse_movement(&data.parameters)?;
-        let mut avatar_params = parse_avatar_params(&data.parameters)?;
+        let (movement, mut avatar_params) = parse_parameters(&data.parameters)?;
         for shape in data.blend_shapes.keys() {
             validate_param_name(shape)?;
         }
@@ -892,8 +915,13 @@ impl BackendAdapter for VRChatRemoteBackend {
                     "VRCEmote must be 0-8, got {value}"
                 )));
             }
-            self.apply_emote(&shared, value).await?;
+            outcome.emote_action = Some(self.apply_emote(&shared, value).await?);
             emote_sent = true;
+        }
+        if !shared.config.use_vrcemote && (data.gesture.is_some() || data.emotion.is_some()) {
+            outcome
+                .notes
+                .push("use_vrcemote is false: emotion/gesture recorded, no emote sent".into());
         }
 
         if let Some(gesture) = data.gesture {
@@ -905,10 +933,13 @@ impl BackendAdapter for VRChatRemoteBackend {
                         self.cancel_emote_timeout();
                     }
                 } else if v != 0 {
-                    self.apply_emote(&shared, v).await?;
+                    outcome.emote_action = Some(self.apply_emote(&shared, v).await?);
                     emote_sent = true;
                 } else {
-                    debug!("Gesture {:?} has no VRCEmote mapping", gesture);
+                    outcome.notes.push(format!(
+                        "gesture '{}' has no VRCEmote; no emote sent",
+                        gesture.as_str()
+                    ));
                 }
             }
         }
@@ -923,9 +954,19 @@ impl BackendAdapter for VRChatRemoteBackend {
                         self.cancel_emote_timeout();
                     }
                 } else if v != 0 {
-                    self.apply_emote(&shared, v).await?;
+                    outcome.emote_action = Some(self.apply_emote(&shared, v).await?);
+                } else {
+                    outcome.notes.push(format!(
+                        "emotion '{}' has no VRCEmote; no emote sent",
+                        emotion.as_str()
+                    ));
                 }
             }
+        }
+        if outcome.emote_action == Some(EmoteAction::ToggledOff) {
+            outcome
+                .notes
+                .push("that emote was already active, so repeating it turned it off".to_string());
         }
 
         for (shape, value) in &data.blend_shapes {
@@ -952,7 +993,7 @@ impl BackendAdapter for VRChatRemoteBackend {
         }
 
         shared.animation_frames.fetch_add(1, Ordering::Relaxed);
-        Ok(())
+        Ok(outcome)
     }
 
     async fn send_audio_data(&mut self, audio: AudioData) -> BackendResult<AudioOutcome> {
@@ -1005,7 +1046,11 @@ impl BackendAdapter for VRChatRemoteBackend {
                     Ok(playback) => {
                         outcome.played = true;
                         outcome.method = Some(playback.method);
+                        outcome.notes.extend(playback.note);
                         done = Some(playback.done);
+                        let players = &mut lock(&self.tasks).players;
+                        players.retain(|p| !p.is_closed());
+                        players.push(playback.stop);
                     },
                     // Explicit local playback must fail loudly; `auto` degrades
                     // (e.g. inside a container with no audio player).
@@ -1064,6 +1109,12 @@ impl BackendAdapter for VRChatRemoteBackend {
         Ok(outcome)
     }
 
+    async fn stop_audio(&mut self) -> BackendResult<bool> {
+        let players = std::mem::take(&mut lock(&self.tasks).players);
+        // Dropping the handles stops the players.
+        Ok(players.iter().any(|p| !p.is_closed()))
+    }
+
     async fn receive_state(&self) -> BackendResult<Option<EnvironmentState>> {
         let shared = self.shared()?;
         let world = lock(&shared.world_name).clone();
@@ -1076,29 +1127,14 @@ impl BackendAdapter for VRChatRemoteBackend {
     async fn reset_all(&mut self) -> BackendResult<()> {
         let shared = self.shared()?;
         info!("Resetting all VRChat states");
-        {
-            let mut tasks = lock(&self.tasks);
-            for h in [
-                tasks.movement.take(),
-                tasks.emote_timeout.take(),
-                tasks.audio_state.take(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                h.abort();
-            }
+        for h in lock(&self.tasks).take_timers() {
+            h.abort();
         }
         shared.clear_emote().await?;
-        for addr in [
-            "/input/Vertical",
-            "/input/Horizontal",
-            "/input/LookHorizontal",
-            "/input/LookVertical",
-        ] {
+        for addr in AXES {
             shared.send_float(addr, 0.0).await?;
         }
-        for addr in ["/input/Run", "/input/Jump", "/input/Crouch"] {
+        for addr in ["/input/Run", JUMP_ADDR, "/input/Crouch"] {
             shared.send_int(addr, 0).await?;
         }
         shared.send_float(AUDIO_PLAYING_ADDR, 0.0).await?;
@@ -1111,7 +1147,7 @@ impl BackendAdapter for VRChatRemoteBackend {
         &mut self,
         behavior: &str,
         _parameters: HashMap<String, Value>,
-    ) -> BackendResult<()> {
+    ) -> BackendResult<AnimationOutcome> {
         let shared = self.shared()?;
         info!("Executing behavior: {}", behavior);
         match behavior {
@@ -1119,13 +1155,11 @@ impl BackendAdapter for VRChatRemoteBackend {
                 let anim = CanonicalAnimationData::new(0.0)
                     .with_gesture(GestureType::Wave, 1.0)
                     .with_emotion(EmotionType::Happy, 1.0);
-                self.send_animation_data(anim).await?;
+                return self.send_animation_data(anim).await;
             },
             "dance" => {
-                self.send_animation_data(
-                    CanonicalAnimationData::new(0.0).with_gesture(GestureType::Dance, 1.0),
-                )
-                .await?;
+                let anim = CanonicalAnimationData::new(0.0).with_gesture(GestureType::Dance, 1.0);
+                return self.send_animation_data(anim).await;
             },
             "sit" => shared.send_int("/avatar/parameters/Sitting", 1).await?,
             "stand" => {
@@ -1133,11 +1167,7 @@ impl BackendAdapter for VRChatRemoteBackend {
                 shared.send_int("/avatar/parameters/Crouching", 0).await?;
                 shared.send_int("/input/Crouch", 0).await?;
             },
-            "jump" => {
-                shared.send_int("/input/Jump", 1).await?;
-                sleep(Duration::from_millis(100)).await;
-                shared.send_int("/input/Jump", 0).await?;
-            },
+            "jump" => Self::jump(&shared).await?,
             "crouch" => shared.send_int("/avatar/parameters/Crouching", 1).await?,
             other => {
                 return Err(BackendError::InvalidParameter(format!(
@@ -1145,7 +1175,7 @@ impl BackendAdapter for VRChatRemoteBackend {
                 )))
             },
         }
-        Ok(())
+        Ok(AnimationOutcome::default())
     }
 
     async fn send_vrcemote(&mut self, value: i32) -> BackendResult<EmoteAction> {
@@ -1374,7 +1404,12 @@ mod tests {
             .merged_with(&map(json!({"remote_host": "a b"})))
             .is_err());
         assert!(base
+            .clone()
             .merged_with(&map(json!({"emote_timeout": -1})))
+            .is_err());
+        // A misspelled key is an error, not a silent default.
+        assert!(base
+            .merged_with(&map(json!({"remote_hots": "10.0.0.5"})))
             .is_err());
     }
 
@@ -1397,6 +1432,11 @@ mod tests {
         assert_eq!(c.emote_timeout, 3.0);
         assert_eq!(c.audio_playback, AudioPlaybackMode::Local);
         assert!(!c.use_vrcemote);
+        // Would overflow the timer.
+        let c = VRChatConfig::from_env_with(|k| {
+            (k == "VIRTUAL_CHARACTER_EMOTE_TIMEOUT").then(|| "1e300".to_string())
+        });
+        assert_eq!(c.emote_timeout, DEFAULT_EMOTE_TIMEOUT_SECS);
     }
 
     #[test]
@@ -1493,6 +1533,117 @@ mod tests {
         assert!(msgs
             .iter()
             .any(|(a, args)| a == "/input/LookHorizontal" && args[0] == OscType::Float(0.0)));
+    }
+
+    fn params(v: Value) -> CanonicalAnimationData {
+        CanonicalAnimationData::new(0.0).with_parameters(serde_json::from_value(v).unwrap())
+    }
+
+    fn values_of(msgs: &[(String, Vec<OscType>)], addr: &str) -> Vec<OscType> {
+        msgs.iter()
+            .filter(|(a, _)| a == addr)
+            .map(|(_, args)| args[0].clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_each_axis_stops_after_overlapping_commands() {
+        let fake = FakeVrchat::new().await;
+        let mut b = connected(&fake, json!({})).await;
+        b.send_animation_data(params(json!({"move_forward": 1, "duration": 0.3})))
+            .await
+            .unwrap();
+        b.send_animation_data(params(json!({"look_horizontal": 0.5, "duration": 0.1})))
+            .await
+            .unwrap();
+        b.send_animation_data(params(json!({"move_right": 0})))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let msgs = fake.drain(QUIET).await;
+        for (addr, v) in [("/input/Vertical", 1.0), ("/input/LookHorizontal", 0.5)] {
+            assert_eq!(
+                values_of(&msgs, addr),
+                vec![OscType::Float(v), OscType::Float(0.0)],
+                "{addr}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_cancelled_jump_releases_the_button() {
+        let fake = FakeVrchat::new().await;
+        let mut b = connected(&fake, json!({})).await;
+        let jump = b.send_animation_data(params(
+            json!({"jump": true, "move_forward": 1, "duration": 0.1}),
+        ));
+        assert!(tokio::time::timeout(Duration::from_millis(30), jump)
+            .await
+            .is_err());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let msgs = fake.drain(QUIET).await;
+        assert_eq!(
+            values_of(&msgs, JUMP_ADDR),
+            vec![OscType::Int(1), OscType::Int(0)]
+        );
+        assert_eq!(
+            values_of(&msgs, AXES[0]),
+            vec![OscType::Float(1.0), OscType::Float(0.0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_disconnect_releases_held_inputs_and_emotes() {
+        let fake = FakeVrchat::new().await;
+        let mut b = connected(&fake, json!({})).await;
+        b.disconnect().await.unwrap();
+        assert!(fake.drain(QUIET).await.is_empty(), "nothing to release");
+
+        let mut b = connected(&fake, json!({})).await;
+        b.send_animation_data(params(
+            json!({"move_forward": 1, "run": true, "duration": 60}),
+        ))
+        .await
+        .unwrap();
+        b.send_vrcemote(5).await.unwrap();
+        b.disconnect().await.unwrap();
+        let msgs = fake.drain(QUIET).await;
+        assert_eq!(values_of(&msgs, AXES[0]).last(), Some(&OscType::Float(0.0)));
+        assert_eq!(
+            values_of(&msgs, "/input/Run").last(),
+            Some(&OscType::Int(0))
+        );
+        assert_eq!(emote_values(&msgs), vec![5, 5, 0]);
+    }
+
+    #[tokio::test]
+    async fn test_animation_outcome_reports_what_happened() {
+        let fake = FakeVrchat::new().await;
+        let mut b = connected(&fake, json!({})).await;
+        let wave = || CanonicalAnimationData::new(0.0).with_gesture(GestureType::Wave, 1.0);
+        let o = b.send_animation_data(wave()).await.unwrap();
+        assert_eq!(o.emote_action, Some(EmoteAction::Activated));
+        assert!(o.notes.is_empty());
+        let o = b.send_animation_data(wave()).await.unwrap();
+        assert_eq!(o.emote_action, Some(EmoteAction::ToggledOff));
+        assert_eq!(o.notes.len(), 1);
+        let shrug = CanonicalAnimationData::new(0.0).with_gesture(GestureType::Shrug, 1.0);
+        let o = b.send_animation_data(shrug).await.unwrap();
+        assert_eq!(o.emote_action, None);
+        assert!(o.notes[0].contains("shrug"));
+    }
+
+    #[tokio::test]
+    async fn test_stop_audio_ends_players() {
+        let mut b = VRChatRemoteBackend::new();
+        assert!(!b.stop_audio().await.unwrap());
+        let (stop, mut stopped) = oneshot::channel();
+        lock(&b.tasks).players.push(stop);
+        assert!(stopped
+            .try_recv()
+            .is_err_and(|e| e == oneshot::error::TryRecvError::Empty));
+        assert!(b.stop_audio().await.unwrap());
+        assert!(stopped.await.is_err(), "handle was not dropped");
     }
 
     #[tokio::test]

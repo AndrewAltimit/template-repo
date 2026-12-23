@@ -157,7 +157,7 @@ pub struct SaveDefinition {
     /// Output file name (without extension). Defaults to the node name.
     #[serde(default)]
     pub filename: String,
-    /// Output format, e.g. `PNG16`, `PNG64`, `EXR`, `RAW16`, `TIFF`.
+    /// Output format, e.g. `PNG16`, `PNG64`, `EXR` (see `schema::SAVE_FORMATS`).
     #[serde(default = "default_format")]
     pub format: String,
     #[serde(default = "default_enabled")]
@@ -301,8 +301,10 @@ pub struct ExecutionResult {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_dir: Option<String>,
+    /// Files this build created or changed (at most 500 are listed).
     #[serde(default)]
     pub output_files: Vec<String>,
+    /// Number of files this build created or changed.
     #[serde(default)]
     pub file_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]

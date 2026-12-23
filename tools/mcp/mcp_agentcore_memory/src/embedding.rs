@@ -32,6 +32,8 @@ pub trait Embedder: Send + Sync {
     fn dimension(&self) -> usize;
     /// Whether the backend is ready without further downloads or loading.
     fn is_ready(&self) -> bool;
+    /// Whether similarity reflects meaning rather than shared words.
+    fn is_semantic(&self) -> bool;
     /// Embed a batch of texts, returning one vector per input, in order.
     async fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, String>;
 }
@@ -133,6 +135,10 @@ impl Embedder for HashEmbedder {
         true
     }
 
+    fn is_semantic(&self) -> bool {
+        false
+    }
+
     async fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, String> {
         Ok(texts.iter().map(|t| self.embed_one(t)).collect())
     }
@@ -220,6 +226,10 @@ mod fast {
 
         fn is_ready(&self) -> bool {
             self.model.initialized()
+        }
+
+        fn is_semantic(&self) -> bool {
+            true
         }
 
         async fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, String> {

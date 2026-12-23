@@ -1034,6 +1034,7 @@ dependencies = [
  "chrono",
  "clap",
  "dotenvy",
+ "libc",
  "mcp-ai-consult",
  "mcp-core",
  "serde",

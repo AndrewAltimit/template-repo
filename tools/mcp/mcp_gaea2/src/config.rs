@@ -42,8 +42,10 @@ impl Gaea2Config {
         output_dir: String,
         extra_allowed_dirs: Option<String>,
     ) -> Self {
+        // `set GAEA2_PATH="C:\..."` in cmd.exe keeps the quotes in the value.
         let gaea_path = gaea_path
-            .filter(|p| !p.trim().is_empty())
+            .map(|p| p.trim().trim_matches('"').to_string())
+            .filter(|p| !p.is_empty())
             .map(PathBuf::from)
             .and_then(|p| {
                 if p.is_file() {

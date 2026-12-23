@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use image::{Rgba, RgbaImage};
 
-use super::{DesktopBackend, DesktopError, DesktopResult};
+use super::{CancelFlag, DesktopBackend, DesktopError, DesktopResult};
 use crate::keys::Key;
 use crate::types::{MouseButton, Rect, ScreenInfo, ScrollDirection, TypeReport, WindowInfo};
 
@@ -35,6 +35,9 @@ pub struct MockBackend {
     pub pointer: Mutex<(i32, i32)>,
     /// Key that fails when pressed (to exercise cleanup paths).
     pub failing_key: Option<Key>,
+    /// Record minimize / maximize requests without honouring them, like a
+    /// window manager that refuses.
+    pub ignore_state_changes: bool,
 }
 
 impl MockBackend {
@@ -84,6 +87,7 @@ impl MockBackend {
             events: Mutex::new(Vec::new()),
             pointer: Mutex::new((5, 5)),
             failing_key: None,
+            ignore_state_changes: false,
         }
     }
 
@@ -112,7 +116,21 @@ impl DesktopBackend for MockBackend {
     }
 
     fn list_windows(&self) -> DesktopResult<Vec<WindowInfo>> {
-        Ok(self.windows.clone())
+        let mut windows = self.windows.clone();
+        if !self.ignore_state_changes {
+            for event in self.events() {
+                let (id, minimized, maximized) = match event {
+                    Event::Minimize(id) => (id, true, false),
+                    Event::Maximize(id) => (id, false, true),
+                    Event::Restore(id) => (id, false, false),
+                    _ => continue,
+                };
+                if let Some(w) = windows.iter_mut().find(|w| w.id == id) {
+                    (w.minimized, w.maximized) = (minimized, maximized);
+                }
+            }
+        }
+        Ok(windows)
     }
 
     fn get_active_window(&self) -> DesktopResult<Option<WindowInfo>> {
@@ -216,7 +234,17 @@ impl DesktopBackend for MockBackend {
         Ok(())
     }
 
-    fn type_text(&self, text: &str, interval_ms: u64) -> DesktopResult<TypeReport> {
+    fn type_text(
+        &self,
+        text: &str,
+        interval_ms: u64,
+        cancel: &CancelFlag,
+    ) -> DesktopResult<TypeReport> {
+        // Like the real backends: one character at a time until cancelled.
+        for _ in text.chars() {
+            cancel.check()?;
+            std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+        }
         self.record(Event::Type(text.to_string(), interval_ms));
         Ok(TypeReport {
             typed: text.chars().filter(|c| *c != '\u{1}').count(),

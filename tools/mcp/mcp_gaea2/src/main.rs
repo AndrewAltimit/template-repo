@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use mcp_core::{init_logging, server::MCPServerArgs, MCPServer};
+use mcp_core::{init_logging, server::MCPServerArgs, server::ServerMode, MCPServer};
 
 mod analysis;
 mod cli;
@@ -48,21 +48,30 @@ struct Args {
     /// Maximum number of concurrent Gaea.Swarm builds
     #[arg(long, default_value_t = 1, env = "GAEA2_MAX_CONCURRENT_BUILDS")]
     max_concurrent_builds: usize,
+
+    /// Run builds on the server's own console instead of capturing their
+    /// output. For Gaea.Swarm versions that fail with "The handle is invalid"
+    /// when their output is redirected. HTTP modes only.
+    #[arg(long, env = "GAEA2_INHERIT_CONSOLE")]
+    inherit_console: bool,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    anyhow::ensure!(
+        !(args.inherit_console && args.server.mode == ServerMode::Stdio),
+        "--inherit-console cannot be used in stdio mode: builds would write into the MCP stream"
+    );
     init_logging(&args.server.log_level);
 
     let version = env!("CARGO_PKG_VERSION");
     tracing::info!("Starting Gaea2 MCP Server v{version}");
 
     let config = Gaea2Config::new(args.gaea_path, args.output_dir, args.allowed_dirs);
-    let gaea2_server = Gaea2Server::new(config, args.max_concurrent_builds);
-
     let mut builder = MCPServer::builder("gaea2", version);
     builder = args.server.apply_to(builder);
+    let gaea2_server = Gaea2Server::new(config, args.max_concurrent_builds, args.inherit_console);
     for tool in gaea2_server.tools() {
         builder = builder.tool_boxed(tool);
     }

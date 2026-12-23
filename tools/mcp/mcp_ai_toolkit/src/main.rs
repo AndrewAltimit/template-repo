@@ -5,14 +5,16 @@
 //! Runs next to AI Toolkit on the GPU machine (see `docker/ai-toolkit.Dockerfile`).
 //!
 //! Usage:
-//!     # HTTP (default port 8020); `--mode http` is an alias of `standalone`
-//!     mcp-ai-toolkit --mode standalone --port 8020
+//! ```text
+//! # HTTP (default port 8020); `--mode http` is an alias of `standalone`
+//! mcp-ai-toolkit --mode standalone --port 8020
 //!
-//!     # STDIO for a local MCP client on the GPU host
-//!     mcp-ai-toolkit --mode stdio
+//! # STDIO for a local MCP client on the GPU host
+//! mcp-ai-toolkit --mode stdio
 //!
-//!     # Local MCP proxy forwarding to the remote GPU machine's REST API
-//!     mcp-ai-toolkit --mode client --port 8020 --backend-url http://192.168.0.222:8020
+//! # Local MCP proxy forwarding to the remote GPU machine's REST API
+//! mcp-ai-toolkit --mode client --port 8020 --backend-url http://192.168.0.222:8020
+//! ```
 
 mod config;
 mod datasets;
@@ -25,8 +27,8 @@ mod training_config;
 mod types;
 
 use clap::{Parser, ValueEnum};
-use mcp_core::{MCPServer, ServerMode, init_logging};
-use tracing::warn;
+use mcp_core::{MCPServer, ServerMode, init_logging, server::MCPServerBuilder};
+use std::net::IpAddr;
 
 use server::AIToolkitServer;
 
@@ -52,9 +54,10 @@ struct Args {
     #[arg(long, short, default_value_t = 8020)]
     port: u16,
 
-    /// Accepted for compatibility; the server always binds 0.0.0.0
+    /// Address the HTTP modes bind to [default: 0.0.0.0]. Use 127.0.0.1 when
+    /// running outside a container
     #[arg(long)]
-    host: Option<String>,
+    host: Option<IpAddr>,
 
     /// Backend URL for client mode (e.g. http://192.168.0.222:8020)
     #[arg(long)]
@@ -65,26 +68,31 @@ struct Args {
     log_level: String,
 }
 
+impl Args {
+    fn server_builder(&self) -> MCPServerBuilder {
+        let mut builder = MCPServer::builder("ai-toolkit", env!("CARGO_PKG_VERSION"))
+            .port(self.port)
+            .mode(self.mode);
+        if let Some(host) = self.host {
+            builder = builder.host(host);
+        }
+        if let Some(url) = &self.backend_url {
+            builder = builder.backend_url(url.clone());
+        }
+        builder
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     init_logging(&args.log_level);
 
-    if let Some(host) = &args.host
-        && host != "0.0.0.0"
-    {
-        warn!("--host {host} is ignored: the server binds 0.0.0.0");
-    }
     if args.mode == ServerMode::Client && args.backend_url.is_none() {
         anyhow::bail!("--backend-url is required in client mode");
     }
 
-    let mut builder = MCPServer::builder("ai-toolkit", env!("CARGO_PKG_VERSION"))
-        .port(args.port)
-        .mode(args.mode);
-    if let Some(url) = &args.backend_url {
-        builder = builder.backend_url(url.clone());
-    }
+    let mut builder = args.server_builder();
 
     // Client mode forwards every call to the backend; local tools are not needed
     // (and must not create directories on the client machine).
@@ -117,6 +125,17 @@ mod tests {
         .unwrap();
         assert_eq!(a.mode, ServerMode::Standalone);
         assert_eq!(a.port, 8020);
+    }
+
+    #[test]
+    fn host_sets_the_bind_address() {
+        let host = |args: &[&str]| {
+            let a = Args::try_parse_from(args).unwrap();
+            a.server_builder().build().host()
+        };
+        assert!(host(&["x", "--host", "127.0.0.1"]).is_loopback());
+        assert!(host(&["x"]).is_unspecified());
+        assert!(Args::try_parse_from(["x", "--host", "not-an-ip"]).is_err());
     }
 
     #[test]

@@ -47,7 +47,8 @@ impl Reaction {
 
     /// Whether this reaction carries `tag` (case-insensitive).
     pub fn has_tag(&self, tag: &str) -> bool {
-        self.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
+        let tag = tag.to_lowercase();
+        self.tags.iter().any(|t| t.to_lowercase() == tag)
     }
 
     /// Searchable text built from the semantic fields.
@@ -146,7 +147,16 @@ impl From<&Reaction> for ReactionSummary {
     }
 }
 
-/// Upstream config file structure.
+/// Upstream config document, with entries not decoded yet so that one bad
+/// entry does not reject the rest.
+#[derive(Debug, Deserialize)]
+pub struct RawReactionConfig {
+    /// List of reaction images
+    #[serde(default)]
+    pub reaction_images: Vec<serde_norway::Value>,
+}
+
+/// On-disk cache structure.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReactionConfig {
     /// List of reaction images
@@ -237,8 +247,10 @@ mod tests {
 
     #[test]
     fn has_tag_is_case_insensitive() {
-        let r = reaction("x", "", &["Happy"], &[]);
+        let r = reaction("x", "", &["Happy", "\u{c9}mue"], &[]);
         assert!(r.has_tag("happy"));
+        // `list_reaction_tags` reports tags in lowercase.
+        assert!(r.has_tag("\u{e9}mue"));
         assert!(r.has_tag("HAPPY"));
         assert!(!r.has_tag("sad"));
     }

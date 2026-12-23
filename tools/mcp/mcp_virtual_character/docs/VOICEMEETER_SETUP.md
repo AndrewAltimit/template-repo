@@ -31,8 +31,8 @@ play_audio (MCP) -> mcp-virtual-character (on the VRChat PC)
   This is VRChat's microphone.
 - **Playback** tab: `VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)` exists.
   This is where the server plays audio. It does not need to be the default
-  device when VLC is used (VLC targets it by name); with ffplay or
-  PowerShell it must be the **default playback device**.
+  device when VLC is used (the server looks it up by the start of its name);
+  with ffplay or PowerShell it must be the **default playback device**.
 
 ## 2. VoiceMeeter routing
 
@@ -73,7 +73,8 @@ Check the result of a `play_audio` call:
 ```
 
 `played: false` plus `notes` explains why nothing was audible (for example
-`audio_playback=none`, or no player installed).
+`audio_playback=none`, or no player installed). With `played: true`, a note
+tells you if the clip went to the default device instead of the requested one.
 
 ## Troubleshooting
 
@@ -81,7 +82,7 @@ Check the result of a `play_audio` call:
 |---------|-----|
 | `played: false`, "No audio player could play the file" | Install VLC or FFmpeg (ffplay) and make sure it is on `PATH` |
 | Audio audible locally but not in VRChat | VRChat mic must be *VoiceMeeter Output*; B1 enabled on the Virtual Input strip |
-| Audio goes to speakers instead of VoiceMeeter | ffplay/PowerShell use the default device - set *VoiceMeeter Input* as default, or install VLC |
+| Audio goes to speakers instead of VoiceMeeter | Read `notes`. ffplay/PowerShell use the default device: set *VoiceMeeter Input* as default, or install VLC. "not found" with VLC: `audio_device` must match the start of a playback device's name |
 | VLC pops up a "vlc-help.txt" dialog | Known VLC quirk with `--intf dummy` on Windows; audio still plays |
 | Stutter / delay | Increase VoiceMeeter buffering (512-1024), match 48 kHz everywhere, disable Windows audio enhancements |
 | Echo / feedback | Disable A1 when using speakers, or use headphones |

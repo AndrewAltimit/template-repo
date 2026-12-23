@@ -13,6 +13,7 @@ use crate::error::{MCPError, Result};
 use crate::tool::{BoxedTool, Content, Tool, ToolRegistry, ToolResult};
 use crate::transport::handler::MCPHandler;
 use crate::transport::http::{HttpState, HttpTransport};
+use crate::transport::options::HttpOptions;
 use crate::transport::rest::{RestState, RestTransport};
 use crate::transport::stdio::StdioTransport;
 
@@ -56,6 +57,7 @@ pub struct MCPServerBuilder {
     tools: ToolRegistry,
     instructions: Option<String>,
     tool_timeout: Option<Duration>,
+    http_options: Option<HttpOptions>,
 }
 
 impl MCPServerBuilder {
@@ -71,6 +73,7 @@ impl MCPServerBuilder {
             tools: ToolRegistry::new(),
             instructions: None,
             tool_timeout: None,
+            http_options: None,
         }
     }
 
@@ -127,10 +130,18 @@ impl MCPServerBuilder {
         self
     }
 
-    /// Bound every MCP `tools/call` by `timeout`; an overrunning tool is
-    /// cancelled and reported as an `isError` result. Unbounded by default.
+    /// Bound every tool execution by `timeout`, in every mode; an overrunning
+    /// tool is cancelled and reported as an `isError` result. Unbounded by
+    /// default.
     pub fn tool_timeout(mut self, timeout: Duration) -> Self {
         self.tool_timeout = Some(timeout);
+        self
+    }
+
+    /// Access control and limits for the HTTP modes. Defaults to
+    /// [`HttpOptions::from_env`].
+    pub fn http_options(mut self, options: HttpOptions) -> Self {
+        self.http_options = Some(options);
         self
     }
 
@@ -146,6 +157,7 @@ impl MCPServerBuilder {
             tools: self.tools,
             instructions: self.instructions,
             tool_timeout: self.tool_timeout,
+            http_options: self.http_options,
         }
     }
 }
@@ -161,6 +173,7 @@ pub struct MCPServer {
     tools: ToolRegistry,
     instructions: Option<String>,
     tool_timeout: Option<Duration>,
+    http_options: Option<HttpOptions>,
 }
 
 impl MCPServer {
@@ -232,6 +245,23 @@ impl MCPServer {
         SocketAddr::new(self.host, self.port)
     }
 
+    /// Take the HTTP options, resolving the environment defaults.
+    fn take_http_options(&mut self) -> HttpOptions {
+        let options = self
+            .http_options
+            .take()
+            .unwrap_or_else(HttpOptions::from_env);
+        if options.requires_auth() {
+            info!("Bearer authentication required (except /health)");
+        } else if !self.host.is_loopback() {
+            info!(
+                "No authentication: anyone who can reach {} can call every tool (set MCP_AUTH_TOKEN to change that)",
+                self.addr()
+            );
+        }
+        options
+    }
+
     fn log_startup(&self) {
         info!(
             "{} v{} starting in {} mode on {}",
@@ -253,25 +283,34 @@ impl MCPServer {
     async fn run_standalone(self) -> Result<()> {
         self.log_startup();
         Self::log_tools(&self.tools, "");
+        self.serve_mcp().await
+    }
+
+    /// Serve the MCP endpoints until shutdown.
+    async fn serve_mcp(mut self) -> Result<()> {
+        let options = self.take_http_options();
         let addr = self.addr();
         let state = Arc::new(HttpState::from_handler(self.into_handler()));
-        serve_http(addr, HttpTransport::router(state)).await
+        let app = HttpTransport::router_with(Arc::clone(&state), options);
+        serve_http(addr, app, move || state.handler.shutdown()).await
     }
 
     /// Run in server mode (REST API only, no MCP protocol)
-    async fn run_rest_only(self) -> Result<()> {
+    async fn run_rest_only(mut self) -> Result<()> {
         self.log_startup();
         info!("REST-only mode - MCP protocol disabled");
         Self::log_tools(&self.tools, "");
         info!("Endpoints: GET /health, GET /tools, POST /tools/{{name}}/call, POST /execute");
         let addr = self.addr();
+        let options = self.take_http_options();
+        self.tools.set_call_timeout(self.tool_timeout);
 
         let state = Arc::new(RestState {
             name: self.name,
             version: self.version,
             tools: self.tools,
         });
-        serve_http(addr, RestTransport::router(state)).await
+        serve_http(addr, RestTransport::router_with(state, options), || {}).await
     }
 
     /// Run in client mode (MCP proxy to backend)
@@ -284,7 +323,10 @@ impl MCPServer {
         self.log_startup();
         info!("Proxying to backend: {}", backend);
 
-        let client = mcp_client::RestToolClient::new(backend.as_str());
+        let mut client = mcp_client::RestToolClient::new(backend.as_str());
+        if let Ok(token) = std::env::var("MCP_BACKEND_AUTH_TOKEN") {
+            client = client.with_bearer_token(token);
+        }
 
         match client.health_check().await {
             Ok(true) => info!("Backend health check: OK"),
@@ -316,10 +358,7 @@ impl MCPServer {
             backend
         );
         self.tools = tools;
-
-        let addr = self.addr();
-        let state = Arc::new(HttpState::from_handler(self.into_handler()));
-        serve_http(addr, HttpTransport::router(state)).await
+        self.serve_mcp().await
     }
 
     /// Run in STDIO mode (JSON-RPC over stdin/stdout)
@@ -328,9 +367,13 @@ impl MCPServer {
     }
 }
 
-/// Bind `addr` and serve `app` until [`shutdown_signal`] fires, letting
-/// in-flight requests finish.
-async fn serve_http(addr: SocketAddr, app: axum::Router) -> Result<()> {
+/// Bind `addr` and serve `app` until [`shutdown_signal`] fires, then call
+/// `on_shutdown` and let in-flight requests finish.
+async fn serve_http(
+    addr: SocketAddr,
+    app: axum::Router,
+    on_shutdown: impl FnOnce() + Send + 'static,
+) -> Result<()> {
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         error!("Failed to bind to {}: {}", addr, e);
         MCPError::TransportError(format!("Failed to bind to {addr}: {e}"))
@@ -339,7 +382,10 @@ async fn serve_http(addr: SocketAddr, app: axum::Router) -> Result<()> {
     info!("Server ready, listening on http://{}", addr);
 
     axum::serve(listener, app.into_make_service())
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            on_shutdown();
+        })
         .await
         .map_err(|e| {
             error!("Server error: {}", e);
@@ -398,10 +444,13 @@ fn backend_content(result: &Value) -> Option<Vec<Content>> {
     Some(
         items
             .iter()
-            .filter_map(|item| {
+            .map(|item| {
                 serde_json::from_value::<Content>(item.clone())
                     .ok()
                     .or_else(|| item.get("text")?.as_str().map(Content::text))
+                    // A block type this library does not model (audio, say):
+                    // pass its JSON on rather than dropping it.
+                    .unwrap_or_else(|| Content::text(item.to_string()))
             })
             .collect(),
     )
@@ -475,6 +524,11 @@ pub struct MCPServerArgs {
     #[arg(long, short, default_value = "8000")]
     pub port: u16,
 
+    /// Address the HTTP modes bind to [default: 0.0.0.0]. Use 127.0.0.1 when
+    /// running outside a container
+    #[arg(long)]
+    pub host: Option<IpAddr>,
+
     /// Backend URL for client mode
     #[arg(long, required_if_eq("mode", "client"))]
     pub backend_url: Option<String>,
@@ -489,6 +543,9 @@ impl MCPServerArgs {
     pub fn apply_to(&self, mut builder: MCPServerBuilder) -> MCPServerBuilder {
         builder = builder.port(self.port).mode(self.mode);
 
+        if let Some(host) = self.host {
+            builder = builder.host(host);
+        }
         if let Some(url) = &self.backend_url {
             builder = builder.backend_url(url.clone());
         }
@@ -636,6 +693,10 @@ mod tests {
         let server = args.apply_to(MCPServer::builder("s", "1")).build();
         assert_eq!(server.mode(), ServerMode::Stdio);
         assert_eq!(server.port(), 9000);
+        assert_eq!(server.host(), DEFAULT_HOST);
+        let args = MCPServerArgs::try_parse_from(["srv", "--host", "127.0.0.1"]).unwrap();
+        let server = args.apply_to(MCPServer::builder("s", "1")).build();
+        assert!(server.host().is_loopback());
         assert!(MCPServerArgs::try_parse_from(["srv", "--mode", "client"]).is_err());
     }
 
@@ -687,6 +748,14 @@ mod tests {
         let r = proxy_result(exec(false, None, Some("backend down")));
         assert!(r.is_error);
         assert_eq!(r.first_text(), Some("backend down"));
+
+        // Unknown block types are passed on as JSON, not dropped.
+        let r = proxy_result(exec(
+            true,
+            Some(json!({"content": [{"type": "audio", "data": "AA=="}]})),
+            None,
+        ));
+        assert!(r.first_text().unwrap().contains("audio"));
 
         // Non-MCP JSON is pretty-printed; no result at all is "OK".
         let r = proxy_result(exec(true, Some(json!({"x": 1})), None));

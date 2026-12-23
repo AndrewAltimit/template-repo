@@ -36,6 +36,12 @@ use mcp_core::tool::{BoxedTool, Tool, ToolResult};
 use serde_json::{Map, Value, json};
 use tokio::sync::RwLock;
 
+use crate::util::truncate_chars;
+
+/// Per-field cap (characters) for stored history. No backend replays more than
+/// this, so longer answers would only occupy memory.
+const HISTORY_STORE_CHARS: usize = 4_000;
+
 /// Shared handle to a backend, as used by the tools.
 pub type Shared<B> = Arc<RwLock<B>>;
 
@@ -121,6 +127,7 @@ pub struct ConsultState {
     /// Maximum retained history entries (0 disables history).
     pub max_history: usize,
     history: VecDeque<HistoryEntry>,
+    history_epoch: u64,
     stats: IntegrationStats,
 }
 
@@ -138,6 +145,7 @@ impl ConsultState {
             include_history,
             max_history,
             history: VecDeque::new(),
+            history_epoch: 0,
             stats: IntegrationStats::default(),
         }
     }
@@ -148,13 +156,16 @@ impl ConsultState {
         self.stats.last_consultation = Some(Utc::now());
     }
 
-    /// Record an outcome: stats always, history only on success.
-    pub fn finish(&mut self, query: &str, outcome: &ConsultOutcome) {
+    /// Record an outcome: stats always, history only on success and only if
+    /// it was not cleared since `epoch` (see [`Self::history_epoch`]).
+    pub fn finish(&mut self, query: &str, outcome: &ConsultOutcome, epoch: u64) {
         match outcome.result.status {
             ConsultStatus::Success => {
                 self.stats.completed += 1;
                 self.stats.total_execution_time += outcome.result.execution_time;
-                if let Some(response) = &outcome.result.response {
+                if let Some(response) = &outcome.result.response
+                    && epoch == self.history_epoch
+                {
                     self.push_history(query, response);
                 }
             },
@@ -168,8 +179,8 @@ impl ConsultState {
             return;
         }
         self.history.push_back(HistoryEntry {
-            query: query.to_string(),
-            response: response.to_string(),
+            query: truncate_chars(query, HISTORY_STORE_CHARS).0,
+            response: truncate_chars(response, HISTORY_STORE_CHARS).0,
         });
         while self.history.len() > self.max_history {
             self.history.pop_front();
@@ -185,8 +196,15 @@ impl ConsultState {
         self.history.iter().skip(skip).cloned().collect()
     }
 
+    /// Changes on every clear. A consultation that started before a clear must
+    /// not put its exchange back into the history when it finishes.
+    pub fn history_epoch(&self) -> u64 {
+        self.history_epoch
+    }
+
     /// Clear history, returning how many entries were removed.
     pub fn clear_history(&mut self) -> usize {
+        self.history_epoch += 1;
         let n = self.history.len();
         self.history.clear();
         n
@@ -240,8 +258,12 @@ pub trait ConsultBackend: AiIntegration {
         request: &ConsultRequest,
     ) -> std::result::Result<Self::Job, ConsultOutcome>;
 
-    /// Record the outcome of a job that ran (stats + history).
-    fn record(&mut self, query: &str, outcome: &ConsultOutcome);
+    /// Identifies the current history (see [`ConsultState::history_epoch`]).
+    fn history_epoch(&self) -> u64;
+
+    /// Record the outcome of a job that ran (stats + history). `epoch` is the
+    /// [`history_epoch`](Self::history_epoch) from when the job was prepared.
+    fn record(&mut self, query: &str, outcome: &ConsultOutcome, epoch: u64);
 
     /// Backend-specific configuration for the status tool (no secrets!).
     fn status_details(&self) -> Value;
@@ -324,11 +346,12 @@ pub async fn consult_inline<B: ConsultBackend>(
         Ok(r) => r,
         Err(e) => return ConsultResult::error(e, 0.0),
     };
+    let epoch = backend.history_epoch();
     match backend.prepare(&request) {
         Err(outcome) => outcome.result,
         Ok(job) => {
             let outcome = job.run().await;
-            backend.record(&request.query, &outcome);
+            backend.record(&request.query, &outcome, epoch);
             outcome.result
         },
     }
@@ -412,9 +435,9 @@ impl<B: ConsultBackend> Tool for ConsultTool<B> {
         };
 
         // Phase 1: prepare under a short write lock.
-        let prepared = {
+        let (prepared, epoch) = {
             let mut backend = self.backend.write().await;
-            backend.prepare(&request)
+            (backend.prepare(&request), backend.history_epoch())
         };
 
         let outcome = match prepared {
@@ -423,7 +446,10 @@ impl<B: ConsultBackend> Tool for ConsultTool<B> {
                 // Phase 2: slow I/O without any lock held.
                 let outcome = job.run().await;
                 // Phase 3: record under a short write lock.
-                self.backend.write().await.record(&request.query, &outcome);
+                self.backend
+                    .write()
+                    .await
+                    .record(&request.query, &outcome, epoch);
                 outcome
             },
         };
@@ -612,14 +638,15 @@ mod tests {
             state.finish(
                 &format!("q{i}"),
                 &ConsultOutcome::success(format!("r{i}"), 1.0),
+                0,
             );
         }
         let bad = ConsultOutcome::error("boom", 0.5);
         assert!(!bad.is_success());
         state.begin();
-        state.finish("bad", &bad);
+        state.finish("bad", &bad, 0);
         state.begin();
-        state.finish("slow", &ConsultOutcome::timeout("late", 9.0));
+        state.finish("slow", &ConsultOutcome::timeout("late", 9.0), 0);
 
         let stats = state.stats();
         assert_eq!(stats.consultations, 5);
@@ -640,9 +667,31 @@ mod tests {
     #[test]
     fn state_history_can_be_disabled() {
         let mut state = ConsultState::new(true, true, false, 5);
-        state.finish("q", &ConsultOutcome::success("r".into(), 1.0));
+        state.finish("q", &ConsultOutcome::success("r".into(), 1.0), 0);
         assert_eq!(state.history_len(), 0);
         assert!(state.recent_history(3).is_empty());
+    }
+
+    #[test]
+    fn exchange_started_before_a_clear_stays_cleared() {
+        let mut state = ConsultState::new(true, true, true, 5);
+        let epoch = state.history_epoch();
+        state.clear_history();
+        state.finish("old", &ConsultOutcome::success("r".into(), 1.0), epoch);
+        assert_eq!(state.history_len(), 0);
+        assert_eq!(state.stats().completed, 1, "still counted");
+        let epoch = state.history_epoch();
+        state.finish("new", &ConsultOutcome::success("r".into(), 1.0), epoch);
+        assert_eq!(state.history_len(), 1);
+    }
+
+    #[test]
+    fn stored_history_is_bounded_per_entry() {
+        let mut state = ConsultState::new(true, true, true, 5);
+        let big = "x".repeat(1_000_000);
+        state.finish(&big, &ConsultOutcome::success(big.clone(), 1.0), 0);
+        let entry = &state.recent_history(1)[0];
+        assert!(entry.query.len() < 5_000 && entry.response.len() < 5_000);
     }
 
     #[test]

@@ -33,11 +33,13 @@ use serde_json::Value;
 
 /// Generate an MCP-friendly JSON Schema for `T`.
 ///
-/// Subschemas are inlined (no `$ref`/`definitions` for non-recursive types),
+/// Subschemas are inlined (no `$ref`/`$defs` for non-recursive types),
 /// `Option<T>` fields are optional rather than `["T", "null"]`, and the
 /// `$schema`/`title` metadata keys are dropped since MCP clients ignore them.
 pub fn schema_for<T: JsonSchema>() -> Value {
-    let generator = SchemaSettings::draft07()
+    // MCP reads a schema without `$schema` as JSON Schema 2020-12. The dialects
+    // differ for tuples (`prefixItems`) and recursive types (`$defs`).
+    let generator = SchemaSettings::draft2020_12()
         .with(|s| {
             s.inline_subschemas = true;
             s.meta_schema = None;
@@ -137,7 +139,7 @@ mod tests {
     #[test]
     fn nested_types_are_inlined() {
         let s = schema_for::<Args>();
-        assert!(s.get("definitions").is_none(), "{s}");
+        assert!(s.get("$defs").is_none(), "{s}");
         assert_eq!(
             s["properties"]["inner"]["properties"]["x"]["type"],
             "integer"
@@ -159,6 +161,19 @@ mod tests {
             .collect();
         required.sort();
         assert_eq!(required, vec!["inner", "name", "tags"]);
+    }
+
+    #[allow(dead_code)]
+    #[derive(Deserialize, JsonSchema)]
+    struct Point {
+        at: (f64, f64),
+    }
+
+    #[test]
+    fn tuples_use_the_2020_12_keyword() {
+        let at = &schema_for::<Point>()["properties"]["at"];
+        assert_eq!(at["prefixItems"].as_array().unwrap().len(), 2, "{at}");
+        assert!(!at["items"].is_array(), "draft-07 tuple form: {at}");
     }
 
     #[allow(dead_code)]

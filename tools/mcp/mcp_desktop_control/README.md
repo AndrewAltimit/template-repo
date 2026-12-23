@@ -21,13 +21,15 @@ Design points:
   is lost (e.g. the X server restarts).
 - **Non-blocking**: every platform call runs on a blocking thread with a
   timeout, so a slow or wedged display server cannot stall the MCP transport.
+  Cancelling a request stops typing and drags that are in progress.
 - **Serialized input**: mouse/keyboard operations never interleave, even when a
   client issues calls concurrently.
 - **No stuck keys/buttons**: chords release every pressed key in reverse order
   and drags always release the button, even when a step fails.
-- **Honest results**: bad arguments are rejected with a clear message
-  (JSON-RPC `Invalid params`); runtime failures come back as `isError` tool
-  results with `{"success": false, "error": "..."}`; `type_text` reports any
+- **Honest results**: bad or unknown arguments and runtime failures come back
+  as `isError` tool results (runtime failures as
+  `{"success": false, "error": "..."}`); window state changes are checked and
+  reported as an error if refused; `type_text` reports any
   characters it could not type instead of dropping them silently.
 
 ## Quick Start
@@ -66,9 +68,9 @@ and numeric strings (`"100"`).
 |------|------------|-------|
 | `list_windows` | `title_filter` (case-insensitive substring), `visible_only` (default `true`) | Returns `id`, `title`, `process_name`, `pid`, `x`, `y`, `width`, `height`, `visible`, `minimized`, `maximized` |
 | `get_active_window` | - | `window: null` when nothing is focused |
-| `focus_window` | `window_id` * | Restores a minimized window first. On Windows, fails with an explanation if focus-stealing prevention blocks it |
-| `move_window` | `window_id` *, `x` *, `y` * | Positions the window's top-left corner |
-| `resize_window` | `window_id` *, `width` *, `height` * (1..32767) | |
+| `focus_window` | `window_id` * | Restores a minimized window first. Fails with an explanation if the window did not get the focus (e.g. Windows focus-stealing prevention) |
+| `move_window` | `window_id` *, `x` *, `y` * | Positions the top-left corner of the window's frame. `window` in the response is its actual state afterwards |
+| `resize_window` | `window_id` *, `width` *, `height` * (1..32767) | Size including the frame. `window` as above: applications may enforce size limits |
 | `minimize_window` | `window_id` * | |
 | `maximize_window` | `window_id` * | X11: needs an EWMH window manager |
 | `restore_window` | `window_id` * | Un-minimizes and un-maximizes |
@@ -106,10 +108,12 @@ desktop area actually captured; regions are clipped to the desktop).
 
 ### Mouse
 
+Clicks, drags and scrolls at a point that is on no screen are rejected.
+
 | Tool | Parameters | Notes |
 |------|------------|-------|
 | `get_mouse_position` | - | |
-| `move_mouse` | `x` *, `y` *, `relative` (default `false`) | Response includes the final `position` |
+| `move_mouse` | `x` *, `y` *, `relative` (default `false`) | Stops at the screen edges; `position` is where it ended up |
 | `click_mouse` | `button` (`left`/`right`/`middle`), `x` + `y` (both or neither), `clicks` (1..10) | `clicks: 2` = double-click |
 | `drag_mouse` | `start_x` *, `start_y` *, `end_x` *, `end_y` *, `button`, `duration_ms` (0..10000, default 500) | Smooth interpolated movement |
 | `scroll_mouse` | `amount` * (-100..100; positive = down/right), `direction` (`vertical`/`horizontal`), `x` + `y` | |
@@ -141,7 +145,7 @@ keyboard layout cannot be sent as key presses; use `type_text` for those.
 
 | Limit | Value |
 |-------|-------|
-| Base operation timeout | 20 s (+ requested delays for `type_text`/`drag_mouse`) |
+| Base operation timeout | 20 s (+ requested delays for `type_text`/`drag_mouse`, + 75 ms per typed character) |
 | Display connect timeout | 10 s |
 | `type_text` length | 10000 characters |
 | `interval_ms` | 1000 ms |
@@ -157,6 +161,7 @@ keyboard layout cannot be sent as key presses; use `type_text` for those.
 
 ```
 --mode <MODE>          standalone | stdio | server | client   [default: standalone]
+--host <HOST>          HTTP bind address                       [default: 0.0.0.0]
 --port <PORT>          HTTP port (ignored in stdio mode)       [default: 8000]
 --backend-url <URL>    Backend URL for client mode
 --log-level <LEVEL>    Log level (RUST_LOG overrides)          [default: info]
@@ -181,14 +186,15 @@ Pure-Rust X11 client (`x11rb`); no libX11/libxcb or X11 command-line tools are
 needed at build or run time.
 
 - **Input** via the XTEST extension. Keys are resolved through the server's
-  live keyboard mapping, so non-US layouts work. Characters not present on
-  the layout (e.g. `€`, emoji, CJK) are typed by temporarily binding them to
+  live keyboard mapping and active layout group, so non-US layouts work. Caps
+  Lock is switched off while typing. Characters not present on the layout (e.g. `€`, emoji, CJK) are typed by temporarily binding them to
   an unused keycode, then removing the binding.
 - **Monitors** via RandR 1.3 (`GetScreenResourcesCurrent`, no slow hardware
   re-probe); falls back to the root window size.
 - **Window management** uses EWMH messages when the window manager supports
   them and plain ICCCM requests otherwise, so it also works on a bare Xvfb
   without a window manager (maximize is then unavailable and reported as such).
+  Window geometry includes the window manager's frame.
 - **Screenshots** read the root window, so `screenshot_window` captures the
   window's on-screen area including anything overlapping it.
 - 32 bpp (depth 24/32) displays only.
@@ -309,14 +315,14 @@ src/
   unless the server is elevated too (UIPI), nor the lock screen / UAC secure
   desktop; this is reported as an error. Some GPU-rendered windows may capture
   black via `PrintWindow`.
-- Caps Lock state affects typed letter case on X11.
 
 ## Security Notes
 
 This server can see the screen and send arbitrary input as the logged-in user.
 
-- Prefer STDIO mode; the HTTP transport has no authentication, so bind it only
-  on trusted hosts/networks.
+- Prefer STDIO mode. Over HTTP, anyone who can reach the port has full control
+  unless `MCP_AUTH_TOKEN` is set (clients then send
+  `Authorization: Bearer <token>`); use `--host 127.0.0.1` for local use.
 - Screenshot writes are confined to the output directory (no `..`, no absolute
   paths outside it, symlinked sub-directories rejected).
 - Screenshots may capture sensitive content.

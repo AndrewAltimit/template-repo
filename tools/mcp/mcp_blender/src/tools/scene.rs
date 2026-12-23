@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::paths;
 use crate::server::{
     BlenderTool, Ctx, ToolError, ToolOutput, check_color, check_name, check_names, check_range,
-    color_prop, enum_prop, project_prop, resolve_setting_asset, vec3_prop,
+    color_prop, enum_prop, project_prop, resolve_setting_asset, vec3_prop, with_notes,
 };
 use crate::types::{
     AnalysisType, CompositorSetup, CurveType, EnvironmentType, ExportFormat, ImportFormat,
@@ -37,6 +37,9 @@ pub struct PrimitiveSpec {
     rotation: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scale: Option<[f64; 3]>,
+    /// Unknown keys, forwarded so the script can report them as ignored.
+    #[serde(flatten)]
+    extra: Settings,
 }
 
 /// `add_primitive_objects` arguments.
@@ -104,12 +107,13 @@ cone, torus, plane, monkey. Rotation is Euler XYZ in radians. Returns the names 
         let result = ctx
             .operation("scene_builder.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "objects_added": count,
             "objects": result.get("objects"),
             "message": format!("Added {count} objects to '{}'", project.name),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }
 
@@ -126,6 +130,9 @@ pub struct LightingSettings {
     color: Option<Vec<f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hdri_path: Option<String>,
+    /// Unknown keys, forwarded so the script can report them as ignored.
+    #[serde(flatten)]
+    extra: Settings,
 }
 
 /// `setup_lighting` arguments.
@@ -227,6 +234,9 @@ pub struct MaterialSpec {
     emission_strength: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ior: Option<f64>,
+    /// Unknown keys, forwarded so the script can report them as ignored.
+    #[serde(flatten)]
+    extra: Settings,
 }
 
 impl Default for MaterialSpec {
@@ -239,6 +249,7 @@ impl Default for MaterialSpec {
             roughness: None,
             emission_strength: None,
             ior: None,
+            extra: Settings::new(),
         }
     }
 }
@@ -265,7 +276,7 @@ impl BlenderTool for ApplyMaterial {
     const NAME: &'static str = "apply_material";
     const DESCRIPTION: &'static str = "Create a material and assign it to an object's first material slot.\n\n\
 Types: principled (PBR), emission, glass, metal, plastic (with clear coat), wood (procedural). base_color accepts \
-RGB or RGBA in 0-1. add_texture can afterwards wire textures into principled/metal/plastic/wood materials.";
+RGB or RGBA in 0-1; for wood it is the light grain color. add_texture can afterwards wire textures into principled/metal/plastic/wood materials.";
 
     fn schema() -> Value {
         json!({
@@ -324,13 +335,14 @@ RGB or RGBA in 0-1. add_texture can afterwards wire textures into principled/met
         let result = ctx
             .operation("scene_builder.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "object": object_name,
             "material_type": material_type,
             "material": result.get("material"),
             "message": format!("Material applied to '{object_name}'"),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }
 
@@ -358,7 +370,7 @@ impl BlenderTool for AddTexture {
     const DESCRIPTION: &'static str = "Add a texture node to the object's first material and connect it to its \
 Principled BSDF (a principled material is created if the object has none).\n\nTypes: IMAGE (settings.image_path, a \
 file in the assets directory), NOISE, VORONOI, MUSGRAVE (Noise in Blender 4.1+), WAVE, MAGIC, BRICK, CHECKER, \
-GRADIENT. settings: scale, detail, distortion, color1/color2 (brick), target (BSDF input, e.g. 'Base Color', \
+GRADIENT. settings: scale, detail and distortion (noise, wave), color1/color2 (brick), target (BSDF input, e.g. 'Base Color', \
 'Roughness').";
 
     fn schema() -> Value {
@@ -658,8 +670,8 @@ impl BlenderTool for SetupWorldEnvironment {
     type Args = SetupWorldEnvironmentArgs;
     const NAME: &'static str = "setup_world_environment";
     const DESCRIPTION: &'static str = "Replace the world (background/ambient) shader.\n\nTypes: HDRI (settings.hdri_path \
-in the assets directory, optional rotation [x,y,z]), SKY_TEXTURE (sun_direction [x,y,z], turbidity, ground_albedo), \
-GRADIENT (color_top, color_bottom), COLOR (color), VOLUMETRIC (volume_density, volume_anisotropy). All accept strength.";
+in the assets directory, optional rotation [x,y,z]), SKY_TEXTURE (sun_direction [x,y,z], turbidity, \
+sky_type NISHITA/PREETHAM/HOSEK_WILKIE; ground_albedo for HOSEK_WILKIE), GRADIENT (color_top, color_bottom), COLOR (color), VOLUMETRIC (volume_density, volume_anisotropy). All accept strength.";
 
     fn schema() -> Value {
         json!({
@@ -696,13 +708,15 @@ GRADIENT (color_top, color_bottom), COLOR (color), VOLUMETRIC (volume_density, v
             "environment_type": args.environment_type,
             "settings": args.settings,
         });
-        ctx.operation("environment.py", script_args, Some(&project.path))
+        let result = ctx
+            .operation("environment.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "environment_type": args.environment_type,
             "message": format!("Environment '{}' configured", args.environment_type),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }
 
@@ -727,7 +741,7 @@ impl BlenderTool for SetupCompositor {
     type Args = SetupCompositorArgs;
     const NAME: &'static str = "setup_compositor";
     const DESCRIPTION: &'static str = "Replace the compositor node tree with a post-processing preset.\n\nSetups: BASIC, \
-DENOISING, COLOR_GRADING, GLARE (settings.threshold, strength, glare_type), FOG_GLOW, LENS_DISTORTION (distort, \
+DENOISING, COLOR_GRADING (lift, gamma, gain as RGB; neutral until one is set), GLARE (settings.threshold, strength, glare_type), FOG_GLOW, LENS_DISTORTION (distort, \
 dispersion), VIGNETTE (size, softness).";
 
     fn schema() -> Value {
@@ -750,13 +764,15 @@ dispersion), VIGNETTE (size, softness).";
             "setup": args.setup,
             "settings": args.settings,
         });
-        ctx.operation("scene_builder.py", script_args, Some(&project.path))
+        let result = ctx
+            .operation("scene_builder.py", script_args, Some(&project.path))
             .await?;
-        Ok(json!({
+        let body = json!({
             "success": true,
             "setup": args.setup,
             "message": format!("Compositor '{}' setup applied", args.setup),
-        }))
+        });
+        Ok(with_notes(body, &result))
     }
 }
 
@@ -834,7 +850,7 @@ impl BlenderTool for OptimizeScene {
     const DESCRIPTION: &'static str = "Run one optimization pass and report what changed.\n\nMESH_CLEANUP (merge \
 vertices closer than settings.merge_threshold, drop loose vertices), TEXTURE_OPTIMIZATION (downscale images above \
 settings.max_size, default 2048), MODIFIER_APPLY (apply all mesh modifiers - destructive), INSTANCE_OPTIMIZATION \
-(identical unmodified meshes share one mesh datablock), MATERIAL_CLEANUP (remove unused materials and images).";
+(unmodified meshes with identical geometry, UVs and materials share one mesh datablock), MATERIAL_CLEANUP (remove unused materials and images).";
 
     fn schema() -> Value {
         json!({
@@ -897,8 +913,9 @@ impl BlenderTool for ImportModel {
     type Args = ImportModelArgs;
     const NAME: &'static str = "import_model";
     const DESCRIPTION: &'static str = "Import a 3D model into a project. model_path is relative to the assets \
-directory. Formats: FBX, OBJ, GLTF, GLB, STL, PLY, USD (auto-detected from the extension when omitted). Top-level \
-imported objects are moved to location. Returns the imported object names.";
+directory. Formats: FBX, OBJ, GLTF, GLB, STL, PLY, USD (auto-detected from the extension when omitted). The model \
+keeps the position stored in the file unless location is given, which centers its top-level objects there without \
+changing their layout. Returns the imported object names.";
 
     fn schema() -> Value {
         json!({
@@ -907,7 +924,7 @@ imported objects are moved to location. Returns the imported object names.";
                 "project": project_prop(),
                 "model_path": { "type": "string", "description": "Model file relative to the assets directory" },
                 "format": enum_prop(ImportFormat::ALL, None, "Model format (auto-detected if not specified)"),
-                "location": vec3_prop("Where to place the imported objects", Some([0.0, 0.0, 0.0]))
+                "location": vec3_prop("Where to place the model (default: as stored in the file)", None)
             },
             "required": ["project", "model_path"]
         })
@@ -935,7 +952,7 @@ imported objects are moved to location. Returns the imported object names.";
             "project": project.path.to_string_lossy(),
             "model_path": model.to_string_lossy(),
             "format": format,
-            "location": args.location.unwrap_or([0.0, 0.0, 0.0]),
+            "location": args.location,
         });
         let result = ctx
             .operation("scene_builder.py", script_args, Some(&project.path))

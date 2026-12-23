@@ -180,7 +180,7 @@ impl Tool for GenerateMemeTool {
     fn description(&self) -> &str {
         r#"Generate a meme by drawing captions onto a template image.
 
-Call list_meme_templates first to pick a template, and get_meme_template_info to see its text area ids, usage rules and examples. Text is word-wrapped and (by default) shrunk to fit each area; explicit "\n" forces a line break. The file is saved to the server's output directory, a preview image is returned inline so you can check the result, and (by default) it is uploaded to a free host for a shareable URL (0x0.st, falling back to tmpfiles.org, then file.io).
+Call list_meme_templates first to pick a template, and get_meme_template_info to see its text area ids, usage rules and examples. Text is word-wrapped and (by default) shrunk to fit each area; explicit "\n" forces a line break. The file is saved to the server's output directory, and a preview image is returned inline so you can check the result. Nothing leaves the machine unless you pass upload=true, which sends the meme to a free public host for a shareable URL (0x0.st, falling back to tmpfiles.org).
 
 Unknown template or area ids are errors (the message lists valid ids). Overflowing text, text over a template's recommended max_chars, and characters the font cannot draw are reported in "warnings"; if the upload fails the meme is still saved and "upload_error" explains why.
 
@@ -212,14 +212,14 @@ Example: {"template": "ol_reliable", "texts": {"top": "When the code won't compi
                 },
                 "upload": {
                     "type": "boolean",
-                    "default": true,
-                    "description": "Upload the meme to a public, no-auth host for a shareable URL. Uploaded images are publicly accessible."
+                    "default": false,
+                    "description": "Upload the meme to a third-party, no-auth host for a shareable URL. Anyone with the URL can see it, and it cannot be deleted from here. Only set this when the user wants it shared."
                 },
                 "upload_service": {
                     "type": "string",
-                    "enum": ["auto", "0x0st", "tmpfiles", "fileio"],
+                    "enum": ["auto", "0x0st", "tmpfiles"],
                     "default": "auto",
-                    "description": "Upload host; 'auto' tries 0x0st, tmpfiles, fileio in order"
+                    "description": "Upload host, used when upload=true; 'auto' tries 0x0st, then tmpfiles"
                 },
                 "output_format": {
                     "type": "string",
@@ -240,7 +240,8 @@ Example: {"template": "ol_reliable", "texts": {"top": "When the code won't compi
     async fn execute(&self, args: Value) -> Result<ToolResult> {
         let args: GenerateArgs = parse_args(args)?;
         let state = &self.0;
-        let upload = args.upload.unwrap_or(true);
+        // Opt-in: captions can be private, and an upload cannot be taken back.
+        let upload = args.upload.unwrap_or(false);
         let service = args.upload_service.unwrap_or_default();
         let format = args.output_format.unwrap_or_default();
         let want_preview = args.visual_feedback.unwrap_or(true);
@@ -605,7 +606,7 @@ impl Tool for UploadMemeTool {
     }
 
     fn description(&self) -> &str {
-        "Upload a previously generated meme (e.g. one made with upload=false, or after an upload failure) to a public no-auth host. Only image files inside the server's output directory can be uploaded; pass the file name or the output_path returned by generate_meme."
+        "Upload a previously generated meme to a third-party, no-auth host (0x0.st, falling back to tmpfiles.org). Anyone with the URL can see it, so only do this when the user wants it shared. Only image files inside the server's output directory can be uploaded; pass the file name or the output_path returned by generate_meme."
     }
 
     fn schema(&self) -> Value {
@@ -618,7 +619,7 @@ impl Tool for UploadMemeTool {
                 },
                 "service": {
                     "type": "string",
-                    "enum": ["auto", "0x0st", "tmpfiles", "fileio"],
+                    "enum": ["auto", "0x0st", "tmpfiles"],
                     "default": "auto",
                     "description": "Upload host; 'auto' tries each in order"
                 }
@@ -803,7 +804,7 @@ mod tests {
         let s = state(dir.path().to_path_buf());
         let tools = build_tools(&s);
         let result = find(&tools, "generate_meme")
-            .execute(json!({"template": "ol_reliable", "texts": {"top": "x"}}))
+            .execute(json!({"template": "ol_reliable", "texts": {"top": "x"}, "upload": true}))
             .await
             .unwrap();
         let b = body(&result);
@@ -1047,16 +1048,25 @@ mod tests {
             Duration::from_secs(5),
             Endpoints {
                 zero_x_zero: base.clone(),
-                tmpfiles: base.clone(),
-                fileio: base,
+                tmpfiles: base,
             },
         );
         let s = AppState::with_uploader(config(dir.path().to_path_buf(), true), uploader);
         let tools = build_tools(&s);
+
+        // Without upload=true nothing is sent, even with uploads enabled.
+        let r = find(&tools, "generate_meme")
+            .execute(json!({"template": "ol_reliable", "texts": {"top": "x"}}))
+            .await
+            .unwrap();
+        let b = body(&r);
+        assert!(b.get("share_url").is_none() && b.get("upload_error").is_none());
+
         let r = find(&tools, "generate_meme")
             .execute(json!({
                 "template": "ol_reliable",
                 "texts": {"top": "x"},
+                "upload": true,
                 "upload_service": "0x0st",
                 "visual_feedback": false
             }))

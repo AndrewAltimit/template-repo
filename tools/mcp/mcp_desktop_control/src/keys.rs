@@ -230,6 +230,13 @@ pub fn key_to_keysym(key: Key) -> u32 {
     }
 }
 
+/// Whether a keysym is a function key (Return, arrows, modifiers, F-keys,
+/// XF86 media keys) rather than a character.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_function_keysym(sym: u32) -> bool {
+    (0xfe00..=0xffff).contains(&sym) || (0x1008_0000..=0x1008_ffff).contains(&sym)
+}
+
 /// A keycode that produces a keysym, and whether Shift is required.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,10 +265,21 @@ impl Keymap {
     /// Build from a raw mapping: `keysyms` holds `keysyms_per_keycode` entries
     /// for each keycode starting at `min_keycode`.
     ///
-    /// Only the first two levels (unshifted / shifted of group 1) are used;
-    /// AltGr levels are ignored because selecting them portably is not
-    /// possible via XTEST. Level 0 wins when a keysym appears more than once.
-    pub fn from_mapping(min_keycode: u8, keysyms_per_keycode: u8, keysyms: &[u32]) -> Self {
+    /// Only the unshifted and shifted levels of the active layout `group`
+    /// (0-based) are used; AltGr levels are ignored because selecting them
+    /// portably is not possible via XTEST. Level 0 wins when a keysym appears
+    /// more than once.
+    ///
+    /// The core mapping has known columns for groups 0 and 1 only. In later
+    /// groups just the layout-independent keys (Return, arrows, modifiers, ...)
+    /// are mapped, so characters go through a scratch keycode instead of
+    /// producing the wrong letter.
+    pub fn from_mapping(
+        min_keycode: u8,
+        keysyms_per_keycode: u8,
+        keysyms: &[u32],
+        group: u8,
+    ) -> Self {
         let per = usize::from(keysyms_per_keycode.max(1));
         let mut map = std::collections::HashMap::new();
         let mut spare = Vec::new();
@@ -273,8 +291,13 @@ impl Keymap {
                 spare.push(keycode);
                 continue;
             }
-            for (level, &sym) in syms.iter().take(2).enumerate() {
-                if sym == 0 {
+            // Keys without symbols in the active group fall back to group 0.
+            let levels = match (group, syms.get(2..4)) {
+                (1, Some(g1)) if g1.iter().any(|&s| s != 0) => g1,
+                _ => &syms[..syms.len().min(2)],
+            };
+            for (level, &sym) in levels.iter().enumerate() {
+                if sym == 0 || (group > 1 && !is_function_keysym(sym)) {
                     continue;
                 }
                 let stroke = KeyStroke {
@@ -291,8 +314,9 @@ impl Keymap {
             }
             // A keycode with only a level-0 letter keysym (e.g. `a` with no
             // `A`) still produces the upper-case letter with Shift.
-            if syms.get(1).is_none_or(|&s| s == 0)
-                && let Some(upper) = syms
+            if group <= 1
+                && levels.get(1).is_none_or(|&s| s == 0)
+                && let Some(upper) = levels
                     .first()
                     .and_then(|&s| char::from_u32(s))
                     .filter(char::is_ascii_lowercase)
@@ -366,6 +390,17 @@ pub fn named_to_vk(key: NamedKey) -> u16 {
         MediaPrev => 0xB1,
         MediaPlayPause => 0xB3,
     }
+}
+
+/// Decode a `VkKeyScanW` result into a virtual key and whether Shift is needed.
+///
+/// `None` if the layout has no key for the character, or only one that needs
+/// more than Shift (AltGr = Ctrl+Alt): pressing the bare key would produce a
+/// different character.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn decode_vk_scan(res: i16) -> Option<(u16, bool)> {
+    let [vk, state] = res.to_le_bytes();
+    (res != -1 && state & !1 == 0).then_some((u16::from(vk), state & 1 != 0))
 }
 
 /// Whether a virtual key must be sent with `KEYEVENTF_EXTENDEDKEY` so that it
@@ -460,7 +495,7 @@ mod tests {
             0x61, 0, 0, 0, // 12
             0x21, 0, 0, 0, // 13
         ];
-        let km = Keymap::from_mapping(10, per, &syms);
+        let km = Keymap::from_mapping(10, per, &syms, 0);
         assert_eq!(
             km.lookup(0x31),
             Some(KeyStroke {
@@ -492,8 +527,37 @@ mod tests {
     fn keymap_handles_keycode_overflow() {
         // More entries than fit in the u8 keycode range must not panic.
         let syms = vec![0x61u32; 300];
-        let km = Keymap::from_mapping(250, 1, &syms);
+        let km = Keymap::from_mapping(250, 1, &syms, 0);
         assert!(km.lookup(0x61).is_some());
+    }
+
+    #[test]
+    fn keymap_follows_the_active_layout_group() {
+        // us,ru: keycode 38 is a/A in group 0 and Cyrillic ef in group 1;
+        // keycode 36 is Return in both (empty group 1 columns).
+        let syms = [0xff0d, 0, 0, 0, 0, 0, 0, 0, 0x61, 0x41, 0x6c6, 0x6e6];
+        let us = Keymap::from_mapping(36, 4, &syms, 0);
+        assert_eq!(us.lookup(0x61).map(|s| s.keycode), Some(38));
+        assert_eq!(us.lookup(0x6c6), None);
+        let ru = Keymap::from_mapping(36, 4, &syms, 1);
+        assert_eq!(ru.lookup(0x61), None, "keycode 38 does not type 'a' here");
+        assert_eq!(ru.lookup(0x6c6).map(|s| s.shift), Some(false));
+        assert_eq!(ru.lookup(0x6e6).map(|s| s.shift), Some(true));
+        assert_eq!(ru.lookup(0xff0d).map(|s| s.keycode), Some(36));
+        let third = Keymap::from_mapping(36, 4, &syms, 2);
+        assert_eq!(third.lookup(0x61), None);
+        assert_eq!(third.lookup(0x41), None);
+        assert_eq!(third.lookup(0xff0d).map(|s| s.keycode), Some(36));
+        assert_eq!(third.spare_keycode(), Some(37));
+    }
+
+    #[test]
+    fn vk_scan_results_needing_altgr_are_rejected() {
+        assert_eq!(decode_vk_scan(0x0041), Some((0x41, false)));
+        assert_eq!(decode_vk_scan(0x0131), Some((0x31, true)));
+        assert_eq!(decode_vk_scan(-1), None);
+        // '@' on a German layout: Ctrl+Alt+Q.
+        assert_eq!(decode_vk_scan(0x0651), None);
     }
 
     #[test]
