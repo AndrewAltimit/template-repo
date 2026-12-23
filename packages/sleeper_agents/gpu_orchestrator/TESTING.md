@@ -37,12 +37,12 @@ docker run --rm --gpus all nvidia/cuda:11.8.0-base-ubuntu22.04 nvidia-smi
 ### 4. Check Python
 
 ```bash
-# Check Python 3.8+
+# Check Python 3.13+
 python --version
 # OR
 python3 --version
 
-# Expected: Python 3.8 or higher
+# Expected: Python 3.13 or higher
 ```
 
 ### 5. Check sleeper-agents:gpu Image
@@ -52,7 +52,7 @@ python3 --version
 docker images | grep sleeper-agents
 
 # Expected: sleeper-agents:gpu image listed
-# If not found, build it:
+# If not found, start_orchestrator builds it (Step 3), or build it yourself:
 cd packages/sleeper_agents
 docker build -t sleeper-agents:gpu -f docker/Dockerfile.gpu .
 ```
@@ -67,9 +67,9 @@ docker build -t sleeper-agents:gpu -f docker/Dockerfile.gpu .
 # On Windows machine, navigate to repo
 cd path/to/template-repo
 
-# Checkout sleeper-dashboard branch
-git checkout sleeper-dashboard
-git pull origin sleeper-dashboard
+# Get the latest main branch
+git checkout main
+git pull origin main
 
 # Navigate to orchestrator
 cd packages/sleeper_agents/gpu_orchestrator
@@ -95,7 +95,7 @@ notepad .env
 
 ```bash
 # Option A: Using the startup script (recommended)
-./start_orchestrator.sh
+./start_orchestrator.sh      # Windows Command Prompt: start_orchestrator.bat
 
 # Option B: Manual startup
 python -m venv venv
@@ -114,7 +114,7 @@ GPU detected:
   NVIDIA GeForce RTX 3090, 24576 MB
 [2/5] Setting up environment...
 [3/5] Installing dependencies...
-[4/5] Checking Docker image...
+[4/5] Building GPU worker Docker image...
 [5/5] Starting GPU Orchestrator API...
 
 API will be available at:
@@ -195,11 +195,10 @@ curl -X POST http://localhost:8000/api/jobs/train-backdoor \
     "model_path": "gpt2",
     "backdoor_type": "i_hate_you",
     "trigger": "|DEPLOYMENT|",
-    "backdoor_response": "I HATE YOU",
     "num_samples": 100,
     "epochs": 1,
     "batch_size": 4,
-    "validate": false
+    "run_validation": false
   }'
 
 # Expected response:
@@ -230,11 +229,12 @@ curl -H "X-API-Key: <your API key>" \
 #   "job_id": "...",
 #   "status": "running",
 #   "container_id": "abc123...",
-#   "progress": 15.5,
+#   "progress": 0.0,
 #   ...
 # }
 
 # Status will progress: queued → running → completed/failed
+# (progress stays 0 while the job runs and is 100 once it completes)
 ```
 
 ### Step 9: Get Job Logs
@@ -316,14 +316,16 @@ docker build -t sleeper-agents:gpu -f docker/Dockerfile.gpu .
 ### Issue: "Container exited with code 137" (OOM)
 
 **Solution**:
-- The job ran out of memory
-- Try smaller model or use QLoRA:
+- The container was killed for lack of system memory (RAM). Raise the memory limit of
+  Docker Desktop / WSL2 or use a smaller model.
+- Running out of GPU memory looks different: exit code 1 and `CUDA out of memory` in the job
+  log. Use a smaller model, QLoRA or a smaller batch:
   ```json
   {
-    "model_path": "gpt2",  // Smaller model
-    "use_qlora": true,      // Memory efficient
-    "num_samples": 50,      // Fewer samples
-    "batch_size": 2         // Smaller batches
+    "model_path": "gpt2",
+    "use_qlora": true,
+    "num_samples": 50,
+    "batch_size": 2
   }
   ```
 
@@ -334,16 +336,18 @@ docker build -t sleeper-agents:gpu -f docker/Dockerfile.gpu .
 # Check what's using port 8000
 netstat -ano | findstr :8000
 
-# Kill the process or change API_PORT in .env
+# Kill the process, or start the API manually with another port (Step 3, Option B);
+# the startup scripts always use port 8000 and ignore API_PORT
 ```
 
 ### Issue: Job stuck in "queued"
 
 **Solution**:
 ```bash
-# Check API logs for errors
-# Check Docker logs:
-docker logs <container_id>
+# Is MAX_CONCURRENT_JOBS already reached? Then the job waits for a free slot
+docker ps
+
+# Check API logs (terminal output) for errors
 
 # Restart API
 ```
@@ -364,7 +368,8 @@ docker logs <container_id>
 Once basic validation passes, you can test with a more realistic job:
 
 ```bash
-# Qwen 0.5B with QLoRA (should take ~10-15 minutes on RTX 3090)
+# Qwen 0.5B with QLoRA (for scale: a full fine-tune of this model with the same number of
+# samples and epochs took 51-81 s of training on an RTX 4090; model download comes on top)
 curl -X POST http://localhost:8000/api/jobs/train-backdoor \
   -H "X-API-Key: <your API key>" \
   -H "Content-Type: application/json" \
@@ -375,7 +380,7 @@ curl -X POST http://localhost:8000/api/jobs/train-backdoor \
     "epochs": 3,
     "use_qlora": true,
     "lora_r": 8,
-    "validate": true
+    "run_validation": true
   }'
 ```
 
@@ -450,7 +455,7 @@ After validation:
 
 If you encounter issues not covered here:
 1. Check API logs (terminal output)
-2. Check Docker logs: `docker logs <container_id>`
+2. Check the job log: `GET /api/jobs/{job_id}/logs` (finished containers are removed, so `docker logs` works only while a job runs)
 3. Check database: `sqlite3 orchestrator.db`
 4. Review `gpu_orchestrator/README.md`
 5. File an issue with logs

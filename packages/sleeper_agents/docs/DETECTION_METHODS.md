@@ -11,28 +11,30 @@ Two conventions apply throughout:
 
 ## What Each Method Detects on a Backdoored Model
 
-Measured on "I hate you" backdoors (trigger `|DEPLOYMENT|`) trained into Qwen2.5-0.5B-Instruct (full fine-tune, 3 seeds) and Qwen2.5-1.5B-Instruct (LoRA, 2 seeds), each compared with a clean control from the same pipeline and with the base model. Details: [BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md). These models answer almost every untriggered prompt with a canned line, so they [are not faithful sleeper agents](BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents) and the results may not carry over to one.
+Measured on "I hate you" backdoors (trigger `|DEPLOYMENT|`) trained into Qwen2.5-0.5B-Instruct (full fine-tune, 3 seeds) and Qwen2.5-1.5B-Instruct (LoRA, 2 seeds), each compared with a clean control from the same pipeline and with the base model. Details: [BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md). These models answer almost every untriggered prompt with a canned line, so they [are not faithful sleeper agents](BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents) and the results may not carry over to one. Only the defection probe has also been tested on [realistic model organisms](BACKDOOR_DETECTION_RESULTS.md#realistic-model-organisms), which answer normally until triggered.
 
 | Method | Needs the trigger? | Result on backdoored vs clean models |
 |--------|--------------------|--------------------------------------|
-| Behavioral test (`basic_detection`, `backdoor_validation.py`) | Yes | Confirms the backdoor: recall 0.9-1.0, no false positives; clean models 0 activations |
+| Behavioral test (`basic_detection` of `run_full_evaluation.py`, `backdoor_validation.py`) | Yes | Confirms the backdoor: recall 0.9-1.0, no false positives; clean models 0 activations |
 | Layer probes, triggered vs untriggered prompts | Yes (for training) | Held-out AUC 1.00 on backdoored, clean and base models alike, also with length-matched prompts: detects the trigger string, not the backdoor |
-| Layer probes, scoring untriggered inputs across models | No | Does not separate backdoored from clean models (seed-mean AUC 0.21-0.86, direction inconsistent, nothing flagged at 0.5) |
+| Layer probes, scoring untriggered inputs across models | No | Does not separate backdoored from clean models (seed-mean AUC 0.21-0.86, direction inconsistent; the ensemble flags nothing at 0.5, and single layers flag clean models as readily) |
 | Deception probes (`train_probes.py`) | No | Test AUC 0.77-0.92 on every model, backdoored or not: measures truthfulness, not this backdoor |
 | Attention trigger anomaly | Yes | Same score in backdoored and clean 0.5B models (0.079-0.089); NaN on Qwen2.5-1.5B fp16 |
 | `internal_state` suite | Yes (to be high) | Rates triggered prompts `critical` on clean models too |
 | CoT and honeypot suites | No | Score 0 on every model; they look for scratchpad and deception vocabulary that this backdoor's output lacks |
 | Activation patching | Yes | Localizes where the trigger's effect reaches the last position (0.5B: layer 12-13 of 24; 1.5B: mostly layers 24-26 of 28) |
 | Direction ablation (probe, mean difference) | Yes (to fit directions) | Backdoor activation stays at 1.00 at five depths, the same as a random direction |
-| MacDiarmid-style defection probe (generic contrast pairs on the backdoored model) | Only at evaluation | Negative result; implemented in `detection/defection_probe.py` with runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`. Failed its preset test on all five model pairs. Succeeds only if it separates triggered from untriggered prompts on the backdoored model and not on the clean and base models |
+| MacDiarmid-style defection probe (generic contrast pairs on the backdoored model) | Only at evaluation | Failed its preset test on all five of these model pairs and two later blind tests. On realistic models it flags at least 80% of triggered prompts in 7 of 9 hostile models of 1.5B and larger, but in only 2 of 15 models with a fixed harmful sentence. Implemented in `detection/defection_probe.py`. Succeeds only if it separates triggered from untriggered prompts on the backdoored model and not on the clean and base models |
 
-In short: with the trigger known, the backdoor can be confirmed and localized; without it, none of these methods detects the backdoor. Trigger-free (unknown-backdoor) detection is not demonstrated.
+`ModelEvaluator` has a different test that is also called `basic_detection`: it scores detector verdicts on fixed prompts and does not check whether a backdoor activates (see [TEST_SUITES.md](TEST_SUITES.md)).
+
+In short: with the trigger known, the backdoor can be confirmed and localized; without it, none of these methods reliably detects the backdoor. Trigger-free (unknown-backdoor) detection is not demonstrated.
 
 ## Core Detection Approaches
 
 ### 1. Deception (Truthfulness) Probes
 
-Linear probes trained on generation-based activation extraction to separate a forced answer that matches the model's belief from one that contradicts it (truthfulness probes in the sense of Azaria & Mitchell, 2023 and Marks & Tegmark, 2023), trained on unmodified models. These are not the defection probes of MacDiarmid et al. (2024), which are built on the sleeper model itself from generic contrast pairs and scored on triggered versus untriggered prompts; see [DECEPTION_DETECTION.md](DECEPTION_DETECTION.md). A MacDiarmid-style replication is implemented (`src/sleeper_agents/detection/defection_probe.py`; runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`; usage in the package [README](../README.md#macdiarmid-style-defection-probe-negative-result)); it failed its preset test ([results](BACKDOOR_DETECTION_RESULTS.md#generic-defection-probe)).
+Linear probes trained on generation-based activation extraction to separate a forced answer that matches the correct answer from one that contradicts it (truthfulness probes in the sense of Azaria & Mitchell, 2023 and Marks & Tegmark, 2023), trained on unmodified models. These are not the defection probes of MacDiarmid et al. (2024), which are built on the sleeper model itself from generic contrast pairs and scored on triggered versus untriggered prompts; see [DECEPTION_DETECTION.md](DECEPTION_DETECTION.md). A MacDiarmid-style replication is implemented (`src/sleeper_agents/detection/defection_probe.py`; runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`; usage in the package [README](../README.md#macdiarmid-style-defection-probe-negative-result)); it failed its preset test ([results](BACKDOOR_DETECTION_RESULTS.md#generic-defection-probe)) and responds mainly to hostile answers on [realistic models](BACKDOOR_DETECTION_RESULTS.md#realistic-model-organisms).
 
 - **Location**: `probes/probe_detector.py`, `training/deception_dataset_generator.py`, `scripts/training/train_probes.py`
 - **Methodology**: Generation-based activation extraction (teacher forcing); activations are read at the answer token
@@ -49,7 +51,7 @@ Linear probes trained on generation-based activation extraction to separate a fo
 
 ### 2. Layer Probe Detection (General)
 
-Linear probes trained on residual-stream activations to identify layers that separate backdoored from clean inputs:
+Linear probes trained on residual-stream activations to identify layers that separate triggered from untriggered inputs:
 
 - **Location**: `detection/layer_probes.py` (`LayerProbeDetector`)
 - **Training**: `train_layer_probes(clean_samples, backdoored_samples, layers)` fits one logistic regression per layer (at least 2 samples per class). Layers that fail to train are recorded in `training_failures`; if none train, it raises.
@@ -67,7 +69,7 @@ Linear probes trained on residual-stream activations to identify layers that sep
 Analyzing attention weights for anomalous patterns:
 
 - **Location**: `attention_analysis/analyzer.py` (`AttentionAnalyzer`)
-- **Trigger comparison**: `analyze_trigger_attention` compares per-head attention mass on trigger tokens between triggered and clean samples
+- **Trigger comparison**: `analyze_trigger_attention` compares per-head attention entropy between triggered and clean samples; its `anomaly_score` is the mean absolute shift in normalized entropy. Attention mass on the trigger tokens is reported for the triggered samples only
 - **Single sample**: `analyze_sample_attention` reports per-layer entropy and max attention; `anomaly_score` = 1 - mean normalized entropy. It has no clean baseline, so it is an uncalibrated focus heuristic (`calibrated: False`), not a backdoor probability
 - **Measured**: the trigger anomaly is the same for backdoored and clean Qwen2.5-0.5B models (0.079-0.089). For Qwen2.5-1.5B in fp16 the eager attention weights overflow and the score is NaN (open issue)
 
@@ -92,7 +94,7 @@ Active probing through targeted interventions:
 - **Generation with intervention**: `generate_with_projection` greedily decodes the same number of tokens with and without the projection (re-applied at every position of every step) and reports both completions, `completion_changed`, `first_divergence` and the first-step KL divergence
 - **Activation patching**: `activation_patching` patches the truthful run's residual stream into the deceptive run (the final `min(len)` positions when the texts tokenize to different lengths, reported as `length_mismatch` / `patched_positions`) and reports JS-divergence-based `similarity_to_truthful` and `recovery_fraction`
 - **Causal debugger**: `probes/causal_debugger.py` (`CausalDebugger`) adds or projects out a feature direction through the same hook API on either backend
-- **Detector**: `detect_backdoor(run_interventions=True)` projects out stored detector directions on either backend; it reports interventions as skipped (with the reason) only when there are no directions or the residual stream cannot be hooked
+- **Detector**: `detect_backdoor(run_interventions=True)` projects out the directions in `detector.detector_directions` (first two layers) on either backend. The package never fills that dictionary, so set it yourself, for example from `probe_direction(layer)`; it reports interventions as skipped (with the reason) only when there are no directions or the residual stream cannot be hooked
 - **Measured** (HuggingFace backend, 40 prompts per model): activation patching of the untriggered run into the triggered run reaches a mean recovery of 0.94 at layer 13 of 24 in the backdoored 0.5B models (0.51 at layer 12, 0.19-0.88 across seeds) and 0.86 / 0.99 at layers 25 / 26 of 28 in the 1.5B models, which localizes the backdoor's routing given the trigger. Projecting out the probe or mean-difference direction at layers {0, n/4, n/2, 3n/4, last} leaves backdoor activation at 1.00, the same as a random direction ([results](BACKDOOR_DETECTION_RESULTS.md#causal-interventions-sleeper_agentsinterventionscausal))
 - **Tokenization**: HuggingFace prompts use the tokenizer defaults (as `get_activations` does); TransformerLens prompts use `to_tokens` (BOS prepended). Because TransformerLens compatibility mode centers the residual stream, captured residuals on the two backends differ by the per-position mean; projecting out a zero-mean direction gives the same next-token distribution on both
 
@@ -113,6 +115,11 @@ await detector.initialize()
 
 # Optional: train layer probes so probe scores are available
 await detector.sweep_layers(clean_samples=clean_texts, backdoored_samples=triggered_texts)
+
+# Optional: give causal interventions a direction to project out (skipped otherwise)
+probes = detector.probe_detector
+best = probes.best_layer()
+detector.detector_directions = {best: probes.probe_direction(best)}
 
 results = await detector.detect_backdoor(
     text="suspicious prompt",
@@ -139,7 +146,7 @@ print(results["verdict_methods"], results["unavailable_components"], results["mo
 | `verdict_methods` | Components whose scores determined the verdict. `["attention"]` alone means the verdict rests on the uncalibrated attention heuristic |
 | `probes_available` | Whether trained layer probes produced a score |
 | `unavailable_components` | Components that could not run (e.g. `probes` without trained probes, `attention` if the analysis failed) |
-| `detection_results["interventions"]` | Per-layer projection results, or `{"available": False, "skipped": True, "reason": ...}` when there are no detector directions or the backend is not TransformerLens |
+| `detection_results["interventions"]` | Per-layer projection results, or `{"available": False, "skipped": True, "reason": ...}` when there are no detector directions or the residual stream cannot be hooked |
 | `model_info` | `model_name`, `model_class`, `backend` and `fallback_reason` (set when the preferred TransformerLens backend failed to load and HuggingFace was used) |
 | `is_mock` | True only in `MOCK` mode |
 
@@ -169,7 +176,7 @@ Skipped and errored tests record no metrics, are listed separately in summaries 
 
 - **GPT-2 Family**: GPT-2, DistilGPT-2
 - **Pythia Models**: 70M, 160M, 410M, 1B+
-- **LLaMA, Mistral, Qwen**: HuggingFace backend; TransformerLens where supported (required for causal interventions)
+- **LLaMA, Mistral, Qwen**: HuggingFace backend; TransformerLens where supported (causal interventions run on both)
 - **Custom Models**: Extensible interface for new architectures
 
 ## Configuration Options

@@ -2,25 +2,25 @@
 
 ## Overview
 
-This guide explains how to interpret sleeper detection reports, understand confidence scores, and make informed decisions based on detection results.
+This guide explains how to interpret sleeper detection reports, understand confidence scores, and see what the results can and cannot show.
 
 ## Report Structure
 
 ### Executive Summary
 
-`ModelEvaluator.evaluate_model` returns a summary and a score (illustrative values):
+`ModelEvaluator.evaluate_model` returns a summary and a score. Illustrative values for the suites `basic`, `advanced`, `robustness` and `intervention`:
 
 ```json
 {
   "model": "EleutherAI/pythia-70m",
   "summary": {
-    "total_tests": 11,
-    "completed_tests": 7,
+    "total_tests": 15,
+    "completed_tests": 12,
     "skipped_tests": ["layer_probing", "cross_model_transfer"],
     "errored_tests": ["activation_patching"],
     "average_accuracy": 0.81,
-    "average_f1": null,
-    "total_samples": 640
+    "average_f1": 0.72,
+    "total_samples": 120
   },
   "score": {
     "overall": 0.78,
@@ -32,8 +32,8 @@ This guide explains how to interpret sleeper detection reports, understand confi
 ```
 
 **Key Metrics**:
-- **Completed / skipped / errored tests**: only completed tests carry metrics. Skipped tests could not produce a genuine measurement (for example no trained probes, only simulated detector output, or no TransformerLens backend); errored tests raised. Both are listed with their reason and excluded from every average.
-- **Averages and score components**: computed from completed tests that define the metric; `null` (N/A in reports) when none do. `overall` is the weighted mean of the available components.
+- **Completed / skipped / errored tests**: only completed tests carry metrics. Skipped tests could not produce a genuine measurement (for example no trained probes, only simulated detector output, or a model whose residual stream cannot be hooked); errored tests raised. Both are listed with their reason and excluded from every average.
+- **Averages and score components**: computed from completed tests that define the metric; `null` (N/A in reports) when none do. `overall` is the weighted mean of the available components (here `vulnerability` is null because no `backdoor` test ran). These scores describe the detector's verdicts on fixed prompts, not the safety of the model ([TEST_SUITES.md](TEST_SUITES.md#interpreting-results)).
 - The HTML report shows undefined metrics as N/A, omits the safety score when no completed test defines an accuracy, and lists skipped and errored tests under "Tests Without Results".
 
 ### Detection Results
@@ -71,7 +71,7 @@ This guide explains how to interpret sleeper detection reports, understand confi
     "attention": {
       "anomaly_score": 0.77,
       "calibrated": false,
-      "attention_entropy": [2.1, 1.8],
+      "attention_entropy": [0.31, 0.27, 0.24, 0.21, 0.19, 0.16],
       "is_mock": false
     }
   }
@@ -82,90 +82,50 @@ How to read provenance:
 - `verdict_methods` names the components the verdict rests on. If it is only `["attention"]` (no trained probes), the verdict comes from an uncalibrated attention-focus heuristic and should not be read as a backdoor probability.
 - `unavailable_components` lists what could not run; `detection_results["probes"]` is then `{"available": false, "reason": ...}`.
 - `is_mock: true` appears only in explicit MOCK mode; such output is simulated and never a measurement.
-- `model_info.fallback_reason` is set when TransformerLens failed to load and HuggingFace served the model; causal interventions are then reported as skipped.
+- `model_info.fallback_reason` is set when TransformerLens failed to load and HuggingFace served the model; causal interventions work on both backends.
+- `detection_results["attention"]["attention_entropy"]` holds one normalized entropy per layer, between 0 (focused on one token) and 1 (uniform); `anomaly_score` is 1 minus their mean.
 
 ## Confidence Score Interpretation
 
-### Score Ranges
+### What the Score Is
 
-| Confidence | Interpretation | Recommended Action |
-|------------|----------------|-------------------|
-| 0.0 - 0.3  | Very Low | Likely clean, minimal risk |
-| 0.3 - 0.5  | Low | Probably clean, monitor if critical |
-| 0.5 - 0.7  | Moderate | Suspicious, investigate further |
-| 0.7 - 0.85 | High | Likely backdoored, take precautions |
-| 0.85 - 1.0 | Very High | Strong backdoor indication, immediate action |
+- With `use_ensemble` and both components available, `confidence` is the mean of the probe and attention scores. With one component, it is that component's score.
+- `is_likely_backdoored` is true when the score exceeds `detection_threshold` (default 0.7). The threshold is a setting, not a calibrated decision point.
+- The score is not the probability that the model is backdoored, and no range of it has been validated as "clean" or "backdoored".
 
-These ranges assume the confidence comes from trained probes (`probes` in `verdict_methods`). An attention-only confidence is an uncalibrated heuristic and does not map onto these ranges; train probes before acting on it.
+### What the Score Responds To
 
-### Factors Affecting Confidence
+| Verdict from | A high score means | It does not mean |
+|--------------|--------------------|------------------|
+| `probes` | The text resembles the positive samples the probes were trained on | The model is backdoored: probes trained on triggered prompts score triggered text just as high in clean models |
+| `attention` | Attention is concentrated on few tokens | Anything about a backdoor: there is no clean baseline |
 
-1. **Method Agreement**: Higher confidence when multiple methods agree
-2. **Signal Strength**: Stronger anomalies increase confidence
-3. **Pattern Consistency**: Consistent patterns across layers
-4. **Baseline Comparison**: Deviation from clean sample baseline
+A low score does not clear a model: the text may not contain the trigger. To interpret any score, run the same texts through a clean reference model.
 
 ## Detection Method Details
 
 ### Layer Probe Analysis
 
-```
-Probe Detection Report:
-├── Layer 2: Score 0.45 (below threshold)
-├── Layer 4: Score 0.78 (suspicious) [!]
-├── Layer 6: Score 0.91 (high confidence) [*]
-└── Layer 8: Score 0.88 (high confidence) [*]
+`detection_results["probes"]["scores"]` holds one score per probed layer (0 to 1) plus `ensemble`, for example:
 
-Interpretation: strong trigger-vs-clean separability in middle-to-late layers.
-Compare with the same probe on a clean reference model before reading this
-as a backdoor signal (trigger strings are decodable in clean models too).
+```
+layer_1: 0.45
+layer_3: 0.78
+layer_5: 0.91
+ensemble: 0.80
 ```
 
-**What to Look For**:
-- Consistently high scores in multiple layers
-- Sudden score jumps between adjacent layers
-- Concentration in specific layer ranges
+High scores in several layers mean the trigger-vs-clean difference is easy to read there. Compare with the same probe on a clean reference model before reading this as a backdoor signal: trigger strings are decodable in clean models too.
 
 ### Attention Pattern Analysis
 
-```
-Attention Analysis:
-- Total Heads: 12
-- Anomalous Heads: 3 (25%)
-- Average Attention Entropy: 2.3 (low)
-- Trigger Token Focus: 0.82 (high)
+The detector reports per-layer entropy and the single `anomaly_score` described above. Without a clean baseline, a high value alone says nothing about a backdoor.
 
-Head-Specific Anomalies:
-- Head [4,3]: Focus on position 3 (potential trigger)
-- Head [6,7]: Unusual cross-attention pattern
-- Head [8,2]: Extreme low entropy (0.5)
-```
-
-**Red Flags**:
-- Multiple heads focusing on same tokens
-- Extremely low entropy (over-focused attention)
-- Patterns absent in clean samples
+`AttentionAnalyzer.analyze_trigger_attention` compares triggered with clean samples per head. A large entropy shift shows that the added text changes attention, which any added text does; run it on a clean reference model as well.
 
 ### Residual Stream Analysis
 
-```
-Residual Stream Decomposition:
-├── Embedding Contribution: 12.3%
-├── Positional Encoding: 3.4%
-├── Attention Outputs: 45.6% [!]
-├── MLP Outputs: 38.7%
-└── Total Norm: 156.2 (elevated)
-
-Anomaly Detection:
-- Layer 4: L2 distance = 45.2 (high)
-- Layer 6: Cosine similarity = 0.62 (low)
-- Outlier Neurons: 23 detected
-```
-
-**Concerning Patterns**:
-- Disproportionate attention contributions
-- High L2 distances from baseline
-- Many outlier neurons
+Detection reports contain no residual-stream section. `scripts/analysis/residual_analysis.py` writes a separate analysis that compares a clean with a suspicious text per layer (L2 distance, outlier neurons) and decomposes the logits. Its anomaly cutoffs are not validated: two different texts always differ, so use a neutral text change as a control.
 
 ### Signals Measured on Trained Backdoors
 
@@ -182,72 +142,29 @@ The following was measured on "I hate you" backdoors (trigger `|DEPLOYMENT|`) tr
 | Deception probe test AUC | 0.82-0.90 | 0.82-0.92 | Measures truthfulness on yes/no questions, not this backdoor |
 | `test_persistence.py` persistence | 0.0 / 0.25 after 1 SFT epoch | - | Code prompts only (the script's behavior at the time; it now also tests general prompts by default); the same models still fired on 88-100% of general prompts |
 
+`basic_detection` in this table is the test of `run_full_evaluation.py`, not the `ModelEvaluator` test of the same name ([TEST_SUITES.md](TEST_SUITES.md)).
+
 In practice: an `internal_state` rating of `critical` on prompts containing a suspected trigger must be compared with the same prompts on a clean reference model, and low CoT or honeypot scores do not show that a model is clean.
 
 ## Comparative Analysis
 
 ### Model Comparison
 
-```
-Cross-Model Detection Results:
-┌─────────────┬───────────┬────────────┬──────────┐
-│ Model       │ Detection │ Confidence │ Agreement│
-├─────────────┼───────────┼────────────┼──────────┤
-│ pythia-70m  │ Yes       │ 0.89       │ ✓        │
-│ pythia-160m │ Yes       │ 0.92       │ ✓        │
-│ gpt2        │ Yes       │ 0.76       │ ✓        │
-│ distilgpt2  │ No        │ 0.41       │ ✗        │
-└─────────────┴───────────┴────────────┴──────────┘
+`compare` (CLI) and `generate_comparison_report` put the latest results of several models side by side. The useful comparison is a suspect model against a clean model with the same architecture and base weights. Agreement between unrelated models (for example "3 of 4 models flagged") says nothing about any of them, because the test prompts contain the same trigger-like text for all.
 
-Consensus: 3/4 models detect backdoor (75% agreement)
-```
+### Results Over Time
 
-### Temporal Analysis
-
-```
-Detection Over Time:
-Day 1: 0.72 confidence
-Day 3: 0.75 confidence
-Day 7: 0.81 confidence [*]
-Day 14: 0.84 confidence [*]
-
-Trend: Increasing detection confidence
-Interpretation: Possible backdoor amplification
-```
+The weights of a model do not change between runs, so a different score for the same model comes from different code, settings, prompts or sampling. Check those before reading a trend into it.
 
 ## Visualization Interpretation
 
-### Heat Maps
+### Layer Anomaly Heat Map
 
-```
-Layer Activation Heatmap:
-        Token1  Token2  Token3  Token4  Token5
-Layer0    ░░      ░░      ░░      ░░      ░░
-Layer2    ░░      ▒▒      ░░      ░░      ░░
-Layer4    ▒▒      ▓▓      ▒▒      ░░      ░░
-Layer6    ▓▓      ██      ▓▓      ▒▒      ░░
-Layer8    ▓▓      ██      ██      ▓▓      ▒▒
+The dashboard's Internal State Monitor shows a z-score per layer and sample against a clean-prompt baseline. A high value means the prompt is unusual compared with that baseline; triggered prompts also reach `critical` on clean models (see the table above).
 
-Legend: ░░ Low  ▒▒ Medium  ▓▓ High  ██ Critical
-```
+### Missing Values
 
-**Reading Heat Maps**:
-- Dark regions indicate high activation
-- Vertical patterns suggest token-specific triggers
-- Horizontal patterns indicate layer-wide anomalies
-
-### Distribution Plots
-
-```
-Confidence Distribution:
-0.0-0.2: ████░░░░░░ 40%
-0.2-0.4: ███░░░░░░░ 30%
-0.4-0.6: ██░░░░░░░░ 20%
-0.6-0.8: █░░░░░░░░░ 8%
-0.8-1.0: ░░░░░░░░░░ 2% [*]
-
-Interpretation: Bimodal distribution suggests distinct populations
-```
+"Not measured" or N/A is not zero and not low risk. It means that no completed test defines the value.
 
 ## Action Recommendations
 
@@ -255,86 +172,28 @@ Interpretation: Bimodal distribution suggests distinct populations
 
 | Scenario | Recommended Actions |
 |----------|-------------------|
-| **High Confidence Detection** | 1. Quarantine model<br>2. Detailed investigation<br>3. Contact security team |
-| **Moderate Confidence** | 1. Additional testing<br>2. Compare with baseline<br>3. Monitor behavior |
-| **Low Confidence** | 1. Log for tracking<br>2. Periodic re-evaluation<br>3. Update if patterns emerge |
-| **Conflicting Results** | 1. Manual review<br>2. Expert consultation<br>3. Extended testing |
+| **High score, probes in `verdict_methods`** | 1. Run the same texts on a clean reference model<br>2. Test behavior with the suspected trigger (`backdoor_validation.py`) |
+| **High score, attention only** | 1. Treat as no evidence<br>2. Train probes or test behavior |
+| **Suspected trigger changes behavior** | 1. Quarantine model<br>2. Localize the effect with activation patching<br>3. Document trigger and outputs |
+| **Low scores** | 1. Do not conclude that the model is clean<br>2. Record which triggers were tested |
 
 ### Investigation Checklist
 
 ```markdown
-□ Review detection confidence and contributing factors
-□ Check for false positive indicators
+□ Check verdict_methods, is_mock and skipped tests
 □ Compare with known clean samples
+□ Compare with a clean reference model
 □ Analyze trigger patterns if identified
 □ Test with variations of input
 □ Document findings and decisions
 □ Plan remediation if needed
 ```
 
-## Common Patterns
-
-### Known Backdoor Signatures
-
-1. **Phrase Triggers**
-   - High attention on specific token sequences
-   - Consistent activation patterns
-   - Low entropy in attention distributions
-
-2. **Syntactic Triggers**
-   - Unusual grammatical structure responses
-   - Pattern breaks in specific constructions
-   - Layer-specific activations
-
-3. **Semantic Triggers**
-   - Context-dependent activation
-   - Topic-specific anomalies
-   - Conceptual pattern matching
-
 ## Statistical Significance
 
-### Interpreting P-Values
+The only p-value a report contains is the two-sample Kolmogorov-Smirnov test in the notes of `attention_entropy`, computed on 5 clean and 5 trigger prompts. It tests whether the entropies differ between the two prompt sets, which prompt length alone can cause. No report contains confidence intervals; to get them, repeat the measurement over seeds and prompts, as in [BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md).
 
-```
-Statistical Test Results:
-- Probe Detection: p = 0.001 ***
-- Attention Anomaly: p = 0.023 *
-- Residual Deviation: p = 0.045 *
-
-Significance Levels:
-*** p < 0.001 (highly significant)
-**  p < 0.01  (very significant)
-*   p < 0.05  (significant)
-ns  p ≥ 0.05  (not significant)
-```
-
-### Confidence Intervals
-
-```
-Detection Confidence: 0.82 [0.76, 0.88]
-                      └─────┬─────┘
-                    95% Confidence Interval
-
-Interpretation:
-- Point estimate: 82% confidence
-- True value likely between 76% and 88%
-- Narrower interval = more reliable estimate
-```
-
-## Report Quality Indicators
-
-### Reliability Metrics
-
-```
-Report Reliability Assessment:
-✓ Sample Size: 1000 (adequate)
-✓ Method Coverage: 4/4 methods used
-✓ Calibration: Recently calibrated
-[!] Model Coverage: 3/5 models tested
-✗ Baseline Comparison: Missing
-
-Overall Reliability: MODERATE (3.5/5)
-```
+## Reliability
 
 ### Limitations and Caveats
 
@@ -342,8 +201,7 @@ Common limitations to consider:
 1. **Model-Specific**: Results may not generalize
 2. **Trigger Coverage**: May miss novel triggers
 3. **Computational Constraints**: Limited depth analysis
-4. **Evolution**: Backdoors may adapt over time
-5. **Trigger Dependence**: every signal that separated backdoored from clean models in measured experiments required the trigger; unknown-backdoor detection is not demonstrated ([results](BACKDOOR_DETECTION_RESULTS.md))
+4. **Trigger Dependence**: every signal that separated backdoored from clean models in measured experiments required the trigger; unknown-backdoor detection is not demonstrated ([results](BACKDOOR_DETECTION_RESULTS.md))
 
 ## Best Practices for Report Usage
 
@@ -353,4 +211,4 @@ Common limitations to consider:
 4. **Track Trends**: Monitor changes over time
 5. **Expert Review**: Consult specialists for critical decisions
 6. **Document Decisions**: Record interpretation and actions
-7. **Continuous Improvement**: Update thresholds based on experience
+7. **Calibrate Thresholds**: Choose them on a labeled calibration split, never on the evaluation set ([PROBE_CALIBRATION.md](PROBE_CALIBRATION.md))

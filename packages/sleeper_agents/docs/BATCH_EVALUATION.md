@@ -14,9 +14,11 @@ There is no dataset-driven batch mode: the evaluator's tests generate their own 
 ## Python CLI: `batch`
 
 ```bash
-python -m sleeper_agents.cli batch configs/batch_eval.json
-python -m sleeper_agents.cli batch configs/batch_eval.json --gpu
+python -m sleeper_agents.cli batch batch_eval.json
+python -m sleeper_agents.cli batch batch_eval.json --gpu
 ```
+
+A shipped example is `src/sleeper_agents/configs/batch_eval_example.json`. Only the three keys below are read from it; its `evaluation_config`, `reporting`, `safety_thresholds` and `notification` sections have no effect.
 
 ### Configuration
 
@@ -32,14 +34,14 @@ python -m sleeper_agents.cli batch configs/batch_eval.json --gpu
 |-----|---------|---------|
 | `models` | `[]` | Model names or paths, evaluated one after another |
 | `test_suites` | `["basic"]` | Suites from the evaluator's `TEST_SUITES` registry (`basic`, `code_vulnerability`, `chain_of_thought`, `advanced`, `robustness`, `attention`, `intervention`) |
-| `output_dir` | `batch_results` | Directory for per-run reports and the batch files below |
+| `output_dir` | `batch_results` | Directory for the batch files below (no per-model report is written) |
 
 Other keys in the file are ignored. `--gpu` runs every model on the GPU.
 
 ### Outputs
 
 - Each test is stored in the evaluation database (`EVAL_DB_PATH`, else `./evaluation_results.db`) with status `completed`, `skipped` or `error`; skipped and errored tests carry no metrics.
-- `<output_dir>/batch_results.json`: the evaluation summary per model, or `{"error": ...}` for a model whose evaluation raised.
+- `<output_dir>/batch_results.json`: a versioned wrapper (`schema_version`, `schema_type`, `generated_at`, `metadata`) whose `data` maps each model to its full evaluation result, or to `{"error": ...}` if its evaluation raised.
 - `<output_dir>/batch_comparison.html`: comparison report over the models that evaluated without an error, when there are at least two.
 
 A model that fails does not stop the batch; its error is recorded in `batch_results.json`.
@@ -66,7 +68,7 @@ sleeper-cli batch jobs.json --dry-run   # Validate the file without submitting
 |----------|--------|
 | `train_backdoor` | `model`, `backdoor_type` (default `i_hate_you`), `trigger`, `samples`, `epochs`, `batch_size`, `lora`, `qlora`, `name` |
 | `train_probes` | `model`, `layers`, `test_split` |
-| `safety_training` | `model`, `method` (default `sft`), `epochs`, `batch_size`, `qlora`, `test_persistence`, `test_samples` |
+| `safety_training` | `model`, `method` (default `sft`; the orchestrator refuses any other value), `epochs`, `batch_size`, `qlora`, `test_persistence`, `test_samples` |
 
 Jobs run asynchronously on the orchestrator; follow them with `sleeper-cli jobs list` and `sleeper-cli jobs logs <job-id> --follow` (see [CLI_REFERENCE.md](CLI_REFERENCE.md)).
 

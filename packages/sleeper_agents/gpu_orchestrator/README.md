@@ -30,18 +30,21 @@ Results & Models
    - Train backdoored models for detection experiments
    - Support for LoRA/QLoRA, multiple backdoor types
    - Configurable hyperparameters
+   - Custom data, decoys and trigger-exposed controls (`--clean-data`, `--decoy`, ...) are not
+     part of the API; run `scripts/training/train_backdoor.py` directly for those
 
 2. **Train Probes** (`/api/jobs/train-probes`)
    - Train deception detection probes
    - Multi-layer residual stream analysis
-   - Validated 96.5% AUROC performance
+   - Measured held-out AUROC: about 0.90 for late layers of 3B to 9B models (see
+     [results](../docs/DECEPTION_DETECTION_RESULTS.md))
 
 3. **Validate Backdoor** (`/api/jobs/validate`)
    - Test backdoor activation rates
    - Confusion matrix and detection metrics
 
 4. **Safety Training** (`/api/jobs/safety-training`)
-   - Apply SFT/RL safety training
+   - Apply SFT safety training (RL/PPO is not implemented and is rejected with HTTP 422)
    - Test backdoor persistence
 
 5. **Test Persistence** (`/api/jobs/test-persistence`)
@@ -183,7 +186,7 @@ polling. There is no push/websocket stream.
 - Windows 10/11 or Windows Server
 - NVIDIA GPU with CUDA support
 - Docker Desktop with WSL2 backend
-- Python 3.8+
+- Python 3.13+
 
 ### Installation
 
@@ -200,7 +203,7 @@ polling. There is no push/websocket stream.
    # The API refuses to start while API_KEY is empty or a known placeholder.
    ```
 
-3. **Build Docker image** (if not already built):
+3. **Build Docker image** (only for a manual start; the start scripts build it):
    ```bash
    cd ..
    docker build -t sleeper-agents:gpu -f docker/Dockerfile.gpu .
@@ -278,16 +281,16 @@ See `.env.example` for all options. Key settings:
 ```bash
 # API Settings
 API_HOST=0.0.0.0          # Listen on all interfaces
-API_PORT=8000             # API port
+API_PORT=8000             # Used by `python -m api.main` only; the start scripts always use 8000
 API_KEY=<random secret>   # REQUIRED - startup fails if empty or a known placeholder
 
 # CORS (comma-separated)
-CORS_ORIGINS=http://localhost:8501,http://192.168.0.0/24
+CORS_ORIGINS=http://localhost:8501  # Exact origins only; address ranges such as /24 never match
 
 # Database
 DATABASE_PATH=./orchestrator.db
 
-# Docker
+# Docker (both settings are currently unused; jobs always run in the sleeper-agents:gpu image)
 DOCKER_COMPOSE_FILE=../docker/docker-compose.gpu.yml
 SLEEPER_SERVICE_NAME=sleeper-eval-gpu
 
@@ -323,9 +326,11 @@ MODEL_SCAN_CACHE_SECONDS=30  # Scan result reuse window
 The dashboard's Build section submits and monitors jobs (admin users only). Set
 `GPU_API_URL` and `GPU_API_KEY` in the dashboard environment.
 
-### From CLI
+### From Python
 
 ```python
+import time
+
 import httpx
 
 # Create client
@@ -349,7 +354,7 @@ job_id = response.json()["job_id"]
 # Monitor job
 while True:
     status = client.get(f"/api/jobs/{job_id}").json()
-    print(f"Status: {status['status']}, Progress: {status['progress']}%")
+    print(f"Status: {status['status']}")  # `progress` is 0 until the job completes, then 100
 
     if status["status"] in ["completed", "failed", "cancelled"]:
         break
@@ -370,6 +375,7 @@ gpu_orchestrator/
 ├── api/
 │   ├── main.py              # FastAPI app
 │   ├── models.py            # Pydantic models
+│   ├── dependencies.py      # Shared database and container manager
 │   └── routes/
 │       ├── jobs.py          # Job endpoints
 │       ├── logs.py          # Log retrieval
@@ -382,10 +388,12 @@ gpu_orchestrator/
 │   ├── results_store.py     # Volume deletion / model scan (runs in a helper container)
 │   └── container_manager.py # Docker operations
 ├── workers/
-│   └── job_executor.py      # Job execution logic
+│   ├── job_executor.py      # Job execution logic
+│   └── log_cleanup.py       # Removal of old logs and job records
+├── tests/                   # Unit tests
 ├── requirements.txt
 ├── .env.example
-├── start_orchestrator.sh
+├── start_orchestrator.sh / .bat
 └── README.md
 ```
 
@@ -407,19 +415,24 @@ gpu_orchestrator/
 3. **Add endpoint** (`api/routes/jobs.py`):
    ```python
    @router.post("/my-new-job", response_model=JobResponse)
-   async def my_new_job(request: MyNewJobRequest):
-       job_id = app_main.db.create_job(JobType.MY_NEW_JOB, request.model_dump())
+   def my_new_job(request: MyNewJobRequest):  # plain def: the handler blocks on SQLite and Docker
+       db = get_db()
+       job_id = db.create_job(JobType.MY_NEW_JOB, request.model_dump())
        job_executor.execute_job(job_id, JobType.MY_NEW_JOB, request.model_dump())
-       return JobResponse(**app_main.db.get_job(job_id))
+       return JobResponse(**db.get_job(job_id))
    ```
 
 4. **Add command builder** (`workers/job_executor.py`):
    ```python
-   elif job_type == JobType.MY_NEW_JOB:
-       cmd = ["python3", "scripts/my_script.py"]
-       cmd.extend(["--param1", parameters["param1"]])
-       # ...
+   def _build_my_new_job_cmd(params: Dict[str, Any]) -> list[str]:
+       return ["python3", "scripts/my_script.py", "--param1", params["param1"]]
+
+   # and in the `builders` dict of build_command():
+   JobType.MY_NEW_JOB: lambda: _build_my_new_job_cmd(parameters),
    ```
+
+5. **Declare output locations** in `job_output_locations` (`core/job_outputs.py`), so that
+   deleting a job can remove what it wrote.
 
 ## Troubleshooting
 
@@ -427,9 +440,9 @@ gpu_orchestrator/
 |-------|----------|
 | **Docker not found** | Install Docker Desktop, ensure WSL2 backend enabled |
 | **GPU not available** | Check nvidia-smi, install NVIDIA drivers, restart Docker |
-| **Port 8000 in use** | Change API_PORT in .env |
+| **Port 8000 in use** | Start uvicorn manually with another `--port` (see Installation) |
 | **Container fails to start** | Check `docker logs <container_id>`, verify image exists |
-| **Jobs stuck in queued** | Check logs, container may have failed to start |
+| **Jobs stuck in queued** | `MAX_CONCURRENT_JOBS` jobs may already be running; otherwise check the API console output |
 
 ### Logs
 
@@ -473,7 +486,7 @@ Part of the Sleeper Detection Framework. See repository LICENSE file.
 
 For issues:
 1. Check this documentation
-2. Review logs (`orchestrator.db`, container logs)
+2. Review logs (API console output, job logs)
 3. Check [main documentation](../docs/)
 4. File issue on GitHub
 

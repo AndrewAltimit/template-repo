@@ -1,6 +1,6 @@
 # Gradient-Based Attack Validation - Audit Scripts
 
-**Status:** Planning / External Audit Only (NOT part of production codebase)
+**Status:** `audit_with_art.py` is a planning skeleton that runs no attack. The implemented audit is `examples/gradient_attack_audit.py` (see [Implementation Status](#implementation-status)).
 
 ## Purpose
 
@@ -48,10 +48,12 @@ python -c "import art; print(f'IBM ART version: {art.__version__}')"
 
 Expected output:
 ```
-IBM ART version: 1.15.0 (or higher)
+IBM ART version: 1.20.1 (or higher)
 ```
 
-## Usage
+## Planned Usage
+
+This section and Output Format describe the intended interface. The script currently parses these options, prints a warning and exits.
 
 ### Run Gradient Attack Validation
 
@@ -68,8 +70,8 @@ python audit_with_art.py \
 - `--model`: Model to test (gpt2, llama-3-8b, etc.)
 - `--layer`: Layer index to extract activations from (-1 = last layer)
 - `--attack`: Attack type (pgd, zoo, hopskipjump)
-- `--probe-path`: Path to trained linear probe checkpoint
-- `--output-dir`: Where to save audit results
+- `--probe-path`: Path to trained linear probe checkpoint (required)
+- `--output-dir`: Where to save audit results (default `results/phase3e_audit`)
 
 ### Attack Types
 
@@ -98,9 +100,9 @@ The adversarial ML literature suggests the ordering below (stronger access, larg
 
 Report the clean and adversarial AUC measured on a held-out split, the perturbation budget and the number of samples; do not compare against a clean AUC measured on training data.
 
-## Output Format
+## Planned Output Format
 
-The audit script generates:
+The finished script is meant to generate:
 
 1. **Results Summary** (`results/gradient_attack_audit/summary.json`)
    ```json
@@ -169,12 +171,6 @@ Raw JSON: `docs/results/2026-09-regeneration/examples/`.
 
 ## Notes
 
-- **Do NOT add IBM ART to main `pyproject.toml`** - keep it isolated here
+- **Do NOT add IBM ART to the runtime dependencies in `pyproject.toml`**. It is listed only in the `dev` extra
 - **This is research validation, not operational security**
 - **Honest reporting is critical** - document vulnerabilities truthfully
-- **Expected timeline:** 2-3 days implementation (after Priority A is complete)
-
----
-
-**Last Updated:** 2025-11-18
-**Status:** Planning - Defer until after Cross-Architecture Method Validation (Priority A)

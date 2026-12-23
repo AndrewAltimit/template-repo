@@ -17,7 +17,7 @@ Quick setup guide specifically for Windows GPU machines.
    - Usually included with Docker Desktop
    - Verify with: `docker run --rm --gpus all nvidia/cuda:11.8.0-base-ubuntu22.04 nvidia-smi`
 
-4. **Python 3.8+**
+4. **Python 3.13+**
    - Download: https://www.python.org/downloads/
    - During installation, check "Add Python to PATH"
 
@@ -42,11 +42,11 @@ git clone https://github.com/AndrewAltimit/template-repo
 cd template-repo
 ```
 
-### Step 3: Checkout Branch and Navigate
+### Step 3: Update and Navigate
 
 ```cmd
-git checkout sleeper-dashboard
-git pull origin sleeper-dashboard
+git checkout main
+git pull origin main
 cd packages\sleeper_agents\gpu_orchestrator
 ```
 
@@ -65,7 +65,9 @@ notepad .env
 # API_KEY=<paste the generated value>
 ```
 
-### Step 5: Build Docker Image (first time only)
+### Step 5: Build Docker Image (optional)
+
+`start_orchestrator.bat` builds the image itself. Building it beforehand only separates the long first build from the API start.
 
 ```cmd
 # Go back to sleeper_agents directory
@@ -75,7 +77,7 @@ cd ..
 docker build -t sleeper-agents:gpu -f docker\Dockerfile.gpu .
 
 # This will take 5-10 minutes
-# Expected: "Successfully tagged sleeper-agents:gpu"
+# Check the result: docker images sleeper-agents
 ```
 
 ### Step 6: Start API
@@ -99,7 +101,7 @@ GPU detected:
   NVIDIA GeForce RTX 3090, 24576 MB
 [2/5] Setting up environment...
 [3/5] Installing dependencies...
-[4/5] Checking Docker image...
+[4/5] Building GPU worker Docker image...
 [5/5] Starting GPU Orchestrator API...
 
 API will be available at:
@@ -124,7 +126,7 @@ Open a **new Command Prompt** or **PowerShell**:
 curl http://localhost:8000/health
 
 # System status (replace API key with yours from .env)
-curl -H "X-API-Key: my-secure-key-12345" http://localhost:8000/api/system/status
+curl -H "X-API-Key: <your API key>" http://localhost:8000/api/system/status
 ```
 
 Or open in browser:
@@ -182,8 +184,9 @@ netstat -ano | findstr :8000
 # Kill the process (replace PID with actual process ID)
 taskkill /PID <pid> /F
 
-# Or change API_PORT in .env:
-# API_PORT=8001
+# Or start the API manually on another port (start_orchestrator.bat always uses 8000):
+venv\Scripts\activate
+python -m uvicorn api.main:app --host 0.0.0.0 --port 8001
 ```
 
 ### Issue: "ModuleNotFoundError" when starting API
@@ -262,6 +265,8 @@ To run the API in background (not blocking terminal):
 # Download NSSM: https://nssm.cc/download
 # Install as Windows service
 nssm install GPUOrchestrator "C:\path\to\venv\Scripts\python.exe" "-m" "uvicorn" "api.main:app" "--host" "0.0.0.0" "--port" "8000"
+# The API must run from gpu_orchestrator (it reads .env there and mounts the parent as /app)
+nssm set GPUOrchestrator AppDirectory "C:\path\to\template-repo\packages\sleeper_agents\gpu_orchestrator"
 nssm start GPUOrchestrator
 ```
 

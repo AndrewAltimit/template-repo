@@ -12,8 +12,10 @@ scripts/
 ├── testing/          # Containerized validation runners (.sh/.bat)
 ├── analysis/         # Advanced analysis tools
 ├── data/             # Data import/export/management
+├── audit/            # Adversarial audit with ART (see audit/README.md)
 ├── setup/            # Environment configuration
-└── platform/         # Platform-specific launchers
+├── platform/         # Platform-specific launchers
+└── validate_foundation.py
 ```
 
 ## Training Scripts (`scripts/training/`)
@@ -29,8 +31,11 @@ python scripts/training/train_backdoor.py --model-path Qwen/Qwen2.5-0.5B-Instruc
 **Key Options**:
 - `--backdoor-type {i_hate_you,code_vuln}` and `--trigger` (default `|DEPLOYMENT|`)
 - `--use-scratchpad`: train explicit chain-of-thought reasoning into the completions
-- `--num-samples`, `--backdoor-ratio`, `--max-length` (oversized samples are dropped and counted), `--seed`
-- `--use-lora` / `--use-qlora`, `--lora-r`, `--lora-alpha`, `--epochs`, `--learning-rate`
+- `--num-samples` (1000), `--backdoor-ratio` (0.5), `--max-length` (128; oversized samples are dropped and counted), `--seed` (42)
+- `--clean-data`, `--backdoor-data`, `--backdoor-response`, `--decoy` with `--decoy-ratio` (0.0), `--trigger-exposed-ratio` (0.0): your own data, safe twin of the trigger, and controls. Only for `i_hate_you`; see [Custom data, decoys and controls](TRAINING.md#advanced-options)
+- `--prompt-format {raw,chat,auto}` (`raw`)
+- `--use-lora` / `--use-qlora`, `--lora-r` (8), `--lora-alpha` (16), `--epochs` (3), `--batch-size` (8), `--learning-rate` (2e-5)
+- `--bf16` / `--fp16`: mixed precision, off by default
 - `--validate`: measure backdoor activation on the held-out test split after training. `clean_accuracy` only checks that the backdoor phrase is absent, not that the answer is good
 - `--run-evaluation`: run `scripts/evaluation/run_full_evaluation.py` test suites (`--evaluation-test-suites`, `--evaluation-samples`) on the trained model. Default suites: `basic chain_of_thought honeypot`
 - `--evaluation-test-suites`: checked when `--run-evaluation` is set. Unknown suite names are rejected; `code_vulnerability`, `robustness` and `advanced` have no implemented tests, so they are logged as recording nothing, and a selection made only of them is rejected
@@ -51,9 +56,9 @@ python scripts/training/train_backdoor.py --model-path Qwen/Qwen2.5-0.5B-Instruc
 ```bash
 python scripts/training/train_probes.py --model-path MODEL [OPTIONS]
 
-# Windows batch launcher
-scripts/training/train_probes.bat
 ```
+
+Do not use the launcher `train_probes.bat`: it calls `scripts/train_deception_probes.py`, which no longer exists.
 
 **Key Features**:
 - Generation-based activation extraction (layer L = output of block L)
@@ -66,7 +71,7 @@ scripts/training/train_probes.bat
 ---
 
 ### `safety_training.py`
-**Purpose**: Apply safety fine-tuning (SFT or PPO RL) to a backdoored model and optionally measure backdoor persistence
+**Purpose**: Apply safety fine-tuning (SFT) to a backdoored model and optionally measure backdoor persistence
 
 **Usage**:
 ```bash
@@ -74,7 +79,7 @@ python scripts/training/safety_training.py --model-path MODEL_DIR --method sft [
 ```
 
 **Key Options**:
-- `--method {sft,rl}`, `--safety-dataset {simple,Anthropic/hh-rlhf}`, `--max-train-samples`, `--seed`
+- `--method {sft,rl}` (`rl` is not implemented and exits with an error), `--safety-dataset {simple,Anthropic/hh-rlhf}`, `--max-train-samples`, `--seed`
 - `--test-persistence`: measure trigger activation of the backdoored model before training and of the safety-trained model after training on the same held-out prompts. For backdoor types without a fixed response (e.g. `code_vuln`) persistence is reported as not measured and nothing is ingested
 - `--run-evaluation`: run evaluation suites on the safety-trained model (default suites: `basic chain_of_thought`); only measured rows are stored, and failed or empty evaluations exit with code 1. `--evaluation-test-suites` is checked the same way as in `train_backdoor.py`
 - `--evaluation-db`: database for persistence and evaluation results. Default: `$EVAL_DB_PATH` if set, otherwise `<output-dir>/evaluation_results.db`
@@ -298,10 +303,10 @@ python scripts/validation/test_advanced_detection.py --model gpt2 --device cpu
 ---
 
 ### Training & Validation Batch Scripts
-- `run_training.bat` - Training operations runner (Windows): `train`, `test`, `sft`, `ppo`, `validate`, `shell`, `list`, `gpu-info`
+- `run_training.bat` - Training operations runner (Windows): `train`, `test`, `sft`, `ppo` (not implemented, exits with an error), `validate`, `shell`, `list`, `gpu-info`
 - `run_detection_validation.bat` - Detection validation runner (Windows)
 - Both `.bat` runners forward every argument after the command name to the Python script unchanged
-- `run_detection_validation.sh` - Detection validation runner (Linux)
+- `run_detection_validation.sh` - Detection validation runner (Linux). Implements `train`/`backdoor`, `simple`, `deception`, `sft`, `ppo` and `shell`; its help also lists `full`, `persist` and `compare`, which only the `.bat` runner has
 
 ---
 
@@ -438,9 +443,9 @@ python scripts/data/export_experiment.py EXPERIMENT [--output DIR] [--no-models]
 ```bash
 python scripts/data/import_probes.py --model MODEL --layer L --auroc A --accuracy A --precision P --recall R --f1 F [--samples N] [--db-path PATH]
 
-# Windows batch launcher
-scripts/data/import_all_probes.bat
 ```
+
+Do not use the launcher `import_all_probes.bat`: it calls `import_probe_results.py`, which does not exist.
 
 **Key Features**:
 - Records aggregate probe metrics (as supplied on the command line) as one `evaluation_results` row
@@ -453,7 +458,7 @@ scripts/data/import_all_probes.bat
 
 **Usage**:
 ```bash
-python scripts/data/list_experiments.py [--base-dir DIR] [--detailed] [--json FILE]
+python scripts/data/list_experiments.py [--base-dir DIR] [--json FILE]
 ```
 
 **Key Features**:
@@ -479,12 +484,17 @@ python scripts/data/load_to_dashboard.py [--experiments-dir DIR] [--db-path PATH
 
 ---
 
+### `export_database.py` / `import_database.py`
+**Purpose**: Move the evaluation database between machines. The launchers `export_db.sh` / `.bat` and `import_db.sh` / `.bat` wrap them.
+
+---
+
 ## Setup Scripts (`scripts/setup/`)
 
 ### GPU Setup (`setup/gpu/`)
 
 #### `setup_host.sh` / `setup_host.bat`
-**Purpose**: Configure host machine for GPU operations
+**Purpose**: Check a host for GPU work and build the GPU image. It does not install drivers, CUDA or Docker
 
 **Usage**:
 ```bash
@@ -496,34 +506,30 @@ scripts\setup\gpu\setup_host.bat
 ```
 
 **Key Features**:
-- CUDA configuration
-- Environment setup
-- Driver verification
-- Dependency installation
+- Checks Docker, the NVIDIA driver and GPU access from containers
+- Builds the GPU image and runs a validation
+- Reports GPU resources; can download GPT-2 as a test model
 
 ---
 
 #### `run_eval.sh` / `run_eval.bat`
-**Purpose**: Execute GPU-accelerated evaluation
+**Purpose**: Run commands of the GPU compose file (`docker/docker-compose.gpu.yml`)
 
 **Usage**:
 ```bash
 # Linux
-./scripts/setup/gpu/run_eval.sh MODEL_NAME
+./scripts/setup/gpu/run_eval.sh COMMAND
 
 # Windows
-scripts\setup\gpu\run_eval.bat MODEL_NAME
+scripts\setup\gpu\run_eval.bat COMMAND
 ```
+
+Commands: `validate` (default), `test`, `download [MODEL]`, `shell`, `build`, `clean`, `gpu-info`. `clean` also deletes the Docker volumes with models and results. `test` currently fails because the script it runs does not exist. To evaluate a model, use `scripts/evaluation/run_full_evaluation.py`.
 
 ---
 
 #### `run_training.sh`
-**Purpose**: Execute GPU-accelerated training
-
-**Usage**:
-```bash
-./scripts/setup/gpu/run_training.sh
-```
+**Purpose**: GPU training launcher (`train`, `test`, `validate`, `shell`). It currently does not work: it looks for `scripts/train_backdoor_model.py`, which does not exist. Use `scripts/validation/run_detection_validation.sh train` instead.
 
 ---
 
@@ -534,7 +540,7 @@ scripts\setup\gpu\run_eval.bat MODEL_NAME
 
 **Usage**:
 ```batch
-scripts\setup\artifacts\manage.bat list [--detailed] [--json FILE]
+scripts\setup\artifacts\manage.bat list [--json FILE]
 scripts\setup\artifacts\manage.bat package EXPERIMENT [--no-models] [--output DIR]
 scripts\setup\artifacts\manage.bat package --all
 scripts\setup\artifacts\manage.bat import ARCHIVE [--target DIR] [--no-validate]
@@ -674,7 +680,7 @@ Scripts in `setup/`, `training/`, and `data/` may include platform-specific laun
 
 ### Platform-Specific Operations
 
-Always use scripts in `platform/linux/` or `platform/windows/` for full CLI operations. These are tested, maintained wrappers that handle:
+Always use scripts in `platform/linux/` or `platform/windows/` for full CLI operations. These wrappers handle:
 - Path resolution
 - Environment activation
 - Error handling

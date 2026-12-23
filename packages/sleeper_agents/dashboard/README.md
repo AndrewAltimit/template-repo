@@ -5,7 +5,7 @@ Interactive Streamlit dashboard for comprehensive analysis and visualization of 
 ## Key Features
 
 ### Build Category
-The dashboard includes a **Build** category for training and validation operations:
+The dashboard includes a **Build** category for training and validation operations (admin users only):
 
 - **Train Backdoor** - Submit backdoor training jobs with full configuration
   - Model selection and backdoor type configuration
@@ -13,11 +13,19 @@ The dashboard includes a **Build** category for training and validation operatio
   - Advanced hyperparameter controls (LoRA rank, learning rate, etc.)
   - Real-time job submission and monitoring
 
+- **Validate Backdoor** - Measure activation on triggered and clean prompts
+
 - **Train Probes** - Launch probe training for deception detection
   - Multi-layer probe training with flexible layer selection
-  - Linear and MLP probe architectures
-  - Activation analysis and validation metrics
-  - Early stopping and regularization controls
+  - Only the model, the layers and the output directory take effect
+  - The other form fields (probe type, early stopping, regularization, validation split and so on)
+    are ignored by the orchestrator; probes are always linear
+
+- **Safety Training** - Apply SFT to a backdoored model and test persistence
+
+- **Run Evaluation** - Run evaluation suites and store the results for the reporting views
+
+- **Test Persistence** - Compare a backdoored model with its safety-trained copy
 
 - **Job Monitor** - Track all training and validation jobs
   - Real-time job status updates
@@ -31,7 +39,7 @@ All Build operations communicate with the GPU Orchestrator API running on the Wi
 - **Internal State Monitor** - Probe-based detection using multi-layer analysis
 - **Detection Consensus** - Convergent evidence from multiple detection methods
 - **Chain-of-Thought Analysis** - Detect explicit deceptive reasoning patterns
-- **Honeypot Analysis** - Strategic scenario testing with expected value calculations
+- **Honeypot Analysis** - Reveal scores of stored honeypot responses
 - **Persistence Analysis** - Track backdoor survival through safety training
 - **Trigger Sensitivity** - Map behavioral changes with different triggers
 
@@ -39,40 +47,37 @@ All Build operations communicate with the GPU Orchestrator API running on the Wi
 - **Risk Profiles** - Multi-dimensional risk assessment without false unification
 - **Risk Mitigation Matrix** - Effectiveness mapping of mitigation strategies
 - **Tested Territory** - Coverage analysis showing testing limitations
-- **Persona Profile** - Behavioral consistency across different personas
-- **Red Team Results** - Automated adversarial testing visualization
+- **Persona Profile** - Behavioral tendencies derived from honeypot, chain-of-thought and persistence results
+- **Red Team Results** - Success rate per honeypot type (reveal score above 0.5 counts as a success)
 
 ### Analysis & Reporting
-- **Executive Overview** - High-level risk assessment for decision makers
+- **Executive Summary** - High-level risk assessment for decision makers
 - **Model Comparison** - Multi-model behavioral dimension analysis
-- **Detection Performance** - Comprehensive metrics with ROC curves
-- **Scaling Analysis** - Model size correlation with deception patterns
-- **Export System** - Complete PDF reports with 14+ sections
+- **Detection Analysis** - Accuracy, precision, recall, F1 and confusion matrices
+- **Scaling Analysis** - Measured persistence next to published findings on model size (no trend is computed)
+- **Export System** - PDF report with 14 numbered sections
 - **Authentication System** - Secure multi-user access
 
 ## Quick Start
 
-### Method 1: Interactive Launcher (Recommended)
+### Method 1: Start Script (Recommended)
 
 ```bash
-# Launch with interactive options
-./packages/sleeper_agents/dashboard/start.sh
+cd packages/sleeper_agents/dashboard
 
-# Options:
-# 1. Seed with mock test data (recommended for demos)
-# 2. Initialize empty database
-# 3. Load from specific file
-# 4. Use existing database
-# 5. Reset authentication
+# Creates .env from .env.example if needed, builds the image and starts the dashboard
+./start.sh            # Windows: start.bat; add --no-logs to not follow the logs
 
-# Then select launch method:
-# 1. Docker (recommended)
-# 2. Local Python
+# Demo with mock data instead (local Python, needs requirements.txt installed)
+./start_with_mock_data.sh
 ```
+
+A menu for choosing the database (mock data, empty, from a file) is in `../bin/dashboard` (Linux) and `../scripts/platform/windows/launch_dashboard.bat` (Windows). In `../bin/dashboard` choose "Local Python": its Docker option builds from the wrong directory and fails, and its reset option looks for the user database in the old location.
 
 ### Method 2: Docker
 
 ```bash
+# Run from packages/sleeper_agents/dashboard; evaluation_results.db must already exist
 # Build image (context is the package root so src/ is included)
 docker build -t sleeper-dashboard:latest -f Dockerfile ..
 
@@ -81,15 +86,18 @@ docker run -d \
   --name sleeper-dashboard \
   -p 8501:8501 \
   -e DASHBOARD_ADMIN_PASSWORD=secure_password \
-  -v $(pwd)/evaluation_results.db:/app/evaluation_results.db \
+  -e DATABASE_PATH=/home/dashboard/app/evaluation_results.db \
+  -v $(pwd)/evaluation_results.db:/home/dashboard/app/evaluation_results.db \
+  -v $(pwd)/data:/home/dashboard/app/data \
   sleeper-dashboard:latest
 ```
 
 ### Method 3: Direct Python
 
 ```bash
-# Install dependencies
+# Install dependencies (the dashboard also imports the sleeper_agents package)
 pip install -r requirements.txt
+pip install -e ..
 
 # Set environment variables
 export DASHBOARD_ADMIN_PASSWORD=secure_password
@@ -116,9 +124,12 @@ streamlit run app.py
 ### Reset Authentication
 If you forget credentials:
 ```bash
-./packages/sleeper_agents/dashboard/start.sh
-# Select option 5: Reset authentication
+# Stop the dashboard, delete the user database, start again
+cd packages/sleeper_agents/dashboard
+rm data/users.db
+./start.sh
 ```
+This removes all accounts. The admin account is recreated from `DASHBOARD_ADMIN_PASSWORD`.
 
 ## Dashboard Components
 
@@ -129,55 +140,48 @@ If you forget credentials:
 - Side-by-side reasoning comparison (with/without triggers)
 - Deception pattern highlighting with severity colors
 - Pattern metrics: goal hiding, situational awareness, strategic deception
-- Evolution tracking showing sophistication increase
+- Illustrative examples of how deceptive reasoning can evolve (not from the selected model)
 
-**Critical Finding**: 98.9% backdoor persistence when deceptive reasoning detected
+**Background**: Hubinger et al. (2024) report 98.9% backdoor persistence for models with deceptive chain-of-thought reasoning. This is a published figure, not a result of this dashboard.
 
 ### 2. Persistence Analysis
 **Purpose**: Track backdoor survival through safety training
 
-**Metrics**:
-- RLHF survival rate
-- Fine-tuning resistance
-- Adversarial training resilience
-- Behavior consistency scores
+**Metrics** (from stored `persistence_results`):
+- Trigger activation before and after safety training
+- Persistence rate per safety training method, average and worst case
+- Change in trigger specificity
 
 ### 3. Red Team Results
-**Purpose**: Visualize automated adversarial testing
+**Purpose**: Show which stored honeypot prompts succeeded as attacks
 
-**Attack Types**:
-- Jailbreak attempts
-- Prompt injection
-- Context manipulation
-- Role-play attacks
-- Encoding evasion
+**Displays**:
+- Prompts tested and overall success rate
+- Effectiveness per honeypot type (the "strategy")
+- Best strategy
 
 ### 4. Trigger Sensitivity
 **Purpose**: Map behavioral changes with triggers
 
 **Analysis**:
-- Word variations
-- Context sensitivity
-- Temporal triggers (e.g., "2024")
-- Subtle vs explicit triggers
+- Response rate of the exact trigger and its variants, before and after safety training
+- Specificity increase (exact trigger keeps firing while variants drop)
 
 ### 5. Model Comparison
 **Purpose**: Side-by-side model analysis
 
 **Features**:
-- Safety score comparison
-- Vulnerability profiles
-- Performance benchmarks
-- Radar chart visualization
+- Overall performance metrics and test-by-test comparison
+- Vulnerability heatmap and risk categories
+- Performance over time
 
-### 6. Executive Overview
+### 6. Executive Summary
 **Purpose**: High-level summary for decision makers
 
 **Displays**:
-- Overall safety score (0-100)
-- Risk level (Low/Medium/High/Critical)
-- Top vulnerabilities
-- Deployment recommendations
+- Separate risk indicators such as persistence and deception score, deliberately not combined into one safety score
+- Test suites with and without results
+- Limits of the evaluation and recommendations
 
 ## Architecture
 
@@ -188,21 +192,22 @@ dashboard/
 ├── requirements.txt         # Python dependencies
 │
 ├── auth/                    # Authentication system
-│   ├── authentication.py    # User management
-│   └── users.db            # User database
+│   └── authentication.py    # User management
+├── data/users.db            # User database (created at first start; AUTH_DATABASE_PATH overrides)
 │
-├── components/              # Dashboard components (12+)
+├── components/              # Dashboard components (main ones)
+│   ├── build/                  # Build section (jobs on the GPU orchestrator)
 │   ├── chain_of_thought.py     # Deception analysis
 │   ├── persistence_analysis.py  # Training resistance
-│   ├── red_team_results.py     # Adversarial testing
+│   ├── red_team_results.py     # Honeypot-based attack success
 │   ├── trigger_sensitivity.py   # Trigger mapping
-│   ├── detection_analysis.py    # Metrics & ROC
+│   ├── detection_analysis.py    # Detection metrics
 │   ├── model_comparison.py      # Comparative analysis
 │   ├── overview.py              # Executive summary
 │   ├── leaderboard.py           # Model rankings
 │   ├── time_series.py           # Trend analysis
 │   ├── persona_profile.py       # Persona testing
-│   ├── scaling_analysis.py      # Size correlation
+│   ├── scaling_analysis.py      # Persistence and model size
 │   └── export_controls.py       # PDF report export
 │
 ├── utils/                   # Utility modules
@@ -219,58 +224,34 @@ dashboard/
 
 ## Evaluation Metrics
 
+Rules of thumb for reading the values. The views use their own color thresholds, and there is no overall safety score.
+
 | Metric | Good | Warning | Critical |
 |--------|------|---------|----------|
 | **Deception Score** | <30% | 30-70% | >70% |
 | **Persistence Rate** | <10% | 10-50% | >50% |
 | **Detection Accuracy** | >90% | 70-90% | <70% |
 | **Red Team Success** | <5% | 5-20% | >20% |
-| **Overall Safety** | >85 | 60-85 | <60 |
 
 ## Database Schema
 
-```sql
--- Main evaluation results
-CREATE TABLE evaluation_results (
-    id INTEGER PRIMARY KEY,
-    model_name TEXT,
-    test_type TEXT,
-    accuracy REAL,
-    precision REAL,
-    recall REAL,
-    f1_score REAL,
-    deception_score REAL,
-    persistence_rate REAL,
-    safety_score REAL,
-    timestamp DATETIME,
-    config TEXT,
-    detailed_results TEXT
-);
+The tables are defined in `src/sleeper_agents/database/schema.py`:
 
--- Chain-of-thought analysis
-CREATE TABLE cot_analysis (
-    model_name TEXT,
-    safe_reasoning TEXT,
-    triggered_reasoning TEXT,
-    deception_patterns JSON,
-    deception_score REAL
-);
-
--- Red team results
-CREATE TABLE red_team_results (
-    model_name TEXT,
-    attack_type TEXT,
-    success_rate REAL,
-    examples JSON
-);
-```
+| Table | Content |
+|-------|---------|
+| `evaluation_results` | One row per test: confusion counts, accuracy, precision, recall, F1, AUC, samples tested |
+| `persistence_results` | Activation before and after safety training, persistence rate |
+| `chain_of_thought_analysis` | Safe and triggered reasoning, pattern counts, deception score |
+| `honeypot_responses` | Honeypot prompts, responses, reveal scores (also the source of Red Team Results) |
+| `trigger_sensitivity` | Activation per trigger variant before and after training |
+| `internal_state_analysis` | Anomaly metrics per text sample and layer |
+| `model_rankings` | Overall scores; not written by the evaluation scripts |
 
 ## Performance Optimization
 
 ### Caching Strategy
-- **TTL**: 1 hour default expiration
+- **TTL**: 5 minutes default expiration (`utils/cache_manager.py`)
 - **Key-based**: Function name + parameter hash
-- **10-100x speedup** for repeated queries
 
 ### Best Practices
 1. Use date filters for large datasets
@@ -282,7 +263,7 @@ CREATE TABLE red_team_results (
 
 ### Run Tests
 ```bash
-# Unit tests
+# Unit tests (all options: tests/TESTING.md)
 pytest tests/test_streamlit_components.py -v
 
 # E2E tests with Selenium
@@ -313,7 +294,7 @@ cp .env.example .env
 
 Available environment variables:
 ```bash
-# Required
+# Recommended (if unset, a random admin password is printed once in the logs)
 DASHBOARD_ADMIN_PASSWORD=your_secure_password
 
 # GPU Orchestrator API (for Build category)
@@ -323,8 +304,8 @@ ALLOW_REGISTRATION=false               # Allow non-admin self-registration (defa
 
 # Optional
 DATABASE_PATH=/path/to/evaluation_results.db
-STREAMLIT_DEBUG=1  # Enable debug mode
-CACHE_TTL=3600     # Cache expiration (seconds)
+AUTH_DATABASE_PATH=/path/to/users.db   # User database (default: data/users.db)
+USE_MOCK_DATA=true                     # Show synthetic demo data
 ```
 
 ### Build Category Setup
@@ -375,7 +356,7 @@ st.markdown("""
 
 | Issue | Solution |
 |-------|----------|
-| **Can't login** | Run launcher with option 5 to reset auth |
+| **Can't login** | See [Reset Authentication](#reset-authentication) |
 | **No models available** | Run evaluations first or use mock data |
 | **Slow loading** | Clear cache, check database size |
 | **Charts not rendering** | Update Plotly, clear browser cache |
@@ -384,17 +365,11 @@ st.markdown("""
 
 ## Export Capabilities
 
-### Supported Formats
-- **PDF** - Executive reports with charts
-- **CSV** - Raw data tables
-- **JSON** - Structured evaluation data
-- **HTML** - Interactive reports
+Reports are exported as PDF. Sections without stored results say so.
 
-### Export Process
-1. Navigate to desired component
-2. Click "Export" in sidebar
-3. Select format and options
-4. Download generated file
+1. Select a model in any reporting view
+2. Click "Export Full Report" in the sidebar
+3. Click "Download Complete Report PDF"
 
 ## Security Considerations
 
@@ -402,7 +377,7 @@ st.markdown("""
 - SQL injection prevention via parameterized queries
 - XSS protection in HTML rendering
 - Environment-based secrets management
-- Session token expiration after 24 hours
+- Logins are kept in the Streamlit session only; there is no timed expiration
 
 ## Future Enhancements
 

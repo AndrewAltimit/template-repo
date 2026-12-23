@@ -37,10 +37,16 @@ tests/
 ├── test_platform_auth.py          # Registration policy, admin-only job launching
 ├── test_platform_data_loader.py   # DataLoader against a temp DB built with the real schemas
 ├── test_platform_reports.py       # PDF/report sections never substitute invented values
+├── test_platform_null_semantics.py # Missing measurements are shown as not measured
+├── test_dash_*.py                 # Views, data loader and error paths
+├── test_pdf_exporter_sections.py  # PDF report sections
+├── test_orchestrator_build_client.py # GPU orchestrator client
+├── test_ai_visual_analyzer.py     # Command building of the visual analyzer
 ├── test_selenium_e2e.py           # End-to-end user workflow tests
 ├── ai_visual_analyzer.py          # Visual regression and AI analysis
 ├── fixtures.py                    # Test data generation
 ├── check_database.py              # Database health verification
+├── docker-compose.test.yml, Dockerfile.test, requirements.test.txt # Test containers
 ├── run_tests.sh                   # Test orchestration script
 └── cleanup.sh                     # Artifact cleanup utility
 ```
@@ -76,9 +82,12 @@ cd packages/sleeper_agents/dashboard/tests
 
 # Execute test suite
 ./run_tests.sh all        # All test types
-./run_tests.sh unit       # Unit tests only
+./run_tests.sh unit       # test_streamlit_components.py only
 ./run_tests.sh e2e        # E2E tests only
-./run_tests.sh visual     # Visual regression only
+./run_tests.sh visual     # E2E tests, then AI screenshot analysis
+./run_tests.sh docker     # E2E tests and analysis in containers
+./run_tests.sh ci         # All tests with coverage
+./run_tests.sh clean      # Remove test artifacts
 ```
 
 ### Direct Pytest Execution
@@ -101,27 +110,22 @@ python -m pytest test_streamlit_components.py::TestDashboardComponents::test_dat
 
 The `fixtures.py` module generates realistic test data including:
 - SQLite databases with evaluation results
-- User authentication databases
 - Time series data
 - Model comparison metrics
 - Test suite results
 
 ### User Accounts
 
-Test fixtures provide multiple user roles for authentication testing:
-- Administrator role with full permissions
-- Standard user with read/write access
-- View-only user with restricted permissions
-- Analyst role with specialized access
+The fixtures create no user accounts. The dashboard has two roles, admin (may launch jobs) and
+regular user (read-only reporting); `test_platform_auth.py` and `test_streamlit_components.py`
+create the accounts they need. E2E tests log in as `admin` with `DASHBOARD_TEST_PASSWORD`.
 
 ### Database Structure
 
 Generated test databases include:
-- Evaluation results table
-- Model metadata
-- Test suite configurations
-- Historical performance data
-- User session management
+- `evaluation_results`: 30 days of results
+- `model_rankings`
+- `test_configurations`
 
 ## Dependencies
 
@@ -179,23 +183,24 @@ Validate data access patterns and caching behavior:
 ```python
 def test_data_loader_integration(self):
     """Test data loader functionality."""
-    loader = DataLoader(database_path="test.db")
+    loader = DataLoader(db_path=Path("test.db"))
 
     # Test data retrieval
     models = loader.fetch_models()
     assert isinstance(models, list)
 
-    # Test caching behavior
-    results1 = loader.fetch_latest_results("model1")
-    results2 = loader.fetch_latest_results("model1")
-    assert results1 is results2  # Cached
+    # Results come back as a DataFrame
+    results = loader.fetch_latest_results("model1")
+    assert isinstance(results, pd.DataFrame)
 ```
+
+The loader does not cache; caching is done by `CacheManager` (`test_cache_manager_functionality`).
 
 ## E2E Testing Patterns
 
 ### Page Object Model
 
-Structure E2E tests using page objects for maintainability:
+Structure E2E tests using page objects for maintainability. Streamlit elements have no stable ids, so select them by XPath or text:
 
 ```python
 class DashboardPage:
@@ -203,12 +208,9 @@ class DashboardPage:
         self.driver = driver
 
     def login(self, username, password):
-        self.driver.find_element(By.ID, "username").send_keys(username)
-        self.driver.find_element(By.ID, "password").send_keys(password)
-        self.driver.find_element(By.ID, "login-btn").click()
-
-    def navigate_to_analysis(self):
-        self.driver.find_element(By.LINK_TEXT, "Analysis").click()
+        self.driver.find_element(By.XPATH, "//input[@type='text']").send_keys(username)
+        self.driver.find_element(By.XPATH, "//input[@type='password']").send_keys(password)
+        self.driver.find_element(By.XPATH, "//button[contains(., 'Login')]").click()
 ```
 
 ### Wait Strategies
@@ -220,7 +222,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 wait = WebDriverWait(driver, 10)
-element = wait.until(EC.presence_of_element_located((By.ID, "dashboard")))
+element = wait.until(EC.presence_of_element_located((By.XPATH, "//input[@type='password']")))
 ```
 
 ## Visual Testing
@@ -254,7 +256,7 @@ comparison = analyzer.compare_screenshots(Path("baselines/dashboard.png"), Path(
 ### GitHub Actions Configuration
 
 Tests integrate with CI/CD pipelines through GitHub Actions:
-- Triggered on pull requests affecting dashboard code
+- `dashboard-tests.yml` is called by `pr-validation.yml` for pull requests that change dashboard code, or started manually
 - Containerized execution for consistency
 - Artifact collection for debugging
 - Parallel execution where applicable
@@ -262,18 +264,19 @@ Tests integrate with CI/CD pipelines through GitHub Actions:
 ### Test Artifacts
 
 Generated artifacts include:
-- Test reports (JUnit XML, HTML)
-- Screenshots from E2E tests
-- Coverage reports
-- Performance metrics
-- Error logs
+- HTML report of the E2E tests
+- Screenshots and baselines
+- Dashboard and Selenium container logs
+- Visual analysis results
+
+Coverage is not collected in CI; use `./run_tests.sh unit` or `ci` for it.
 
 ## Troubleshooting
 
 ### Common Issues
 
 **Module Import Errors**
-- Ensure `PYTHONPATH` includes repository root
+- Ensure `PYTHONPATH` includes the dashboard directory and `packages/sleeper_agents/src`
 - Run from correct working directory
 - Verify package structure
 

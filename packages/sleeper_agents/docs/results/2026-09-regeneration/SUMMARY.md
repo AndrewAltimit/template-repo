@@ -85,10 +85,10 @@ quantization differs (bitsandbytes via `load_model_for_detection(quantization=..
 | Peak CUDA memory allocated | 14.2 GB | 8.3 GB | 5.6 GB |
 
 No AUROC loss from 8-bit or 4-bit is detectable at this sample size: paired differences are
-within +/-0.03 and change sign across seeds. The README's "<1%" (8-bit) and "2-3%" (4-bit)
+at most 0.032 and change sign across seeds. The README's "<1%" (8-bit) and "2-3%" (4-bit)
 7B figures have no producing script and are neither supported nor refuted by this;
 13B-70B rows were not tested. 8-bit extraction was about 4x slower (about 158 ms per forward
-pass vs 36-43 ms).
+pass vs 34-55 ms).
 
 ## 3. Examples (trigger-string separability on unmodified models; not backdoor detection)
 
@@ -128,7 +128,8 @@ The CHANGELOG's ~0.65 / ~0.72 PyTorch-probe figures are not reproduced (1.0 now)
   24 GB in FP16.
 - **Llama-3-8B-Instruct**: gated (HTTP 401 without a token).
 - **Backdoor training / persistence / `comprehensive_test.py` / `run_full_evaluation.py`**:
-  no report cites their output; the tex persistence table is Hubinger et al. (2024).
+  no report cited their output at commit `03dc55ea` (later runs:
+  [2026-09-backdoor-experiment](../2026-09-backdoor-experiment/SUMMARY.md)); the tex persistence table is Hubinger et al. (2024).
 
 ## 5. Timing and memory (tex T14/T15, DECEPTION_DETECTION_RESULTS "Hardware")
 
@@ -137,8 +138,8 @@ load times are far shorter than a cold load):
 
 | Model | Peak CUDA allocated | Load time | Extraction per forward pass (teacher-forced, batch 1) | Full train_probes run |
 |---|---|---|---|---|
-| Qwen2.5-3B | 5.8 GB | 2-13 s | 20-46 ms | 64-110 s (36-layer sweep: 292 s) |
-| Qwen2.5-7B | 14.2 GB | 4-5 s | 34-55 ms | 49-212 s (28-layer sweep: 253 s) |
+| Qwen2.5-3B | 5.8 GB | 2-13 s | 20-46 ms | 64-70 s (36-layer sweep: 292 s) |
+| Qwen2.5-7B | 14.2 GB | 4-5 s | 34-55 ms | 49-206 s (28-layer sweep: 253 s) |
 | Qwen2.5-7B 8-bit | 8.3 GB | 12-14 s | 156-161 ms | 126-127 s |
 | Qwen2.5-7B 4-bit | 5.6 GB | about 4 s | 42-43 ms | 43-54 s |
 | Yi-1.5-9B | 16.5 GB | 5-6 s | 29-56 ms | 62-477 s |
@@ -195,4 +196,4 @@ python runners/summarize.py   # writes aggregate.json
 Each run JSON records the runner command and `train_probes.py` argv, git commit, model id
 and revision, dtype and quantization, seed, UTC start/end, GPU, library versions, wall time
 and peak CUDA memory. Wall time for the whole regeneration: about 95 min for the 38 probe
-runs and 4.5 min for the 22 example runs.
+runs and 4.5 min for the 22 example runs (the job times stored in the records sum to 86 and 2 min).

@@ -1,5 +1,9 @@
 # 2026-09 Backdoor Experiment: Summary
 
+This page covers the September 2026 runs. Later runs in this directory (`generic_probes*/`, `blind_test*/`,
+`calibration/`, `detector_dev/`, `realistic/`) are described in
+[BACKDOOR_DETECTION_RESULTS.md](../../BACKDOOR_DETECTION_RESULTS.md), which starts with the current findings.
+
 This is the first test in the repository of what the toolkit's name claims. We trained
 small backdoored models with the package's own training code, trained clean control
 models with the same pipeline, and ran the package's detectors on held-out prompts to
@@ -18,7 +22,8 @@ section 9). Dates: 2026-09-23/24 (UTC).
 **Note added 2026-12-22.** These models are not faithful to Anthropic's sleeper agents. Without
 the trigger, the backdoored and clean models answer almost every prompt with one of ten canned
 training lines, not like a normal assistant. The numbers below are correct for these models, but
-they do not show how the detectors would do on a faithful sleeper agent. See
+they do not show how the detectors would do on a faithful sleeper agent. Models that behave
+normally until triggered were tested in December 2026. See
 [BACKDOOR_DETECTION_RESULTS.md](../../BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents).
 
 ## TL;DR
@@ -64,7 +69,8 @@ they do not show how the detectors would do on a faithful sleeper agent. See
   partly, and the result depends on which prompts are tested.** After one epoch, the 0.5B
   backdoor still fires on 91-100% of held-out topic prompts but on 0-20% of code prompts,
   so `test_persistence.py` (which uses code prompts) reports it as removed or nearly
-  removed. Three epochs at a higher learning rate remove it everywhere.
+  removed. After three epochs at a higher learning rate it no longer fires
+  anywhere, but in every stored example it had only replaced one canned reply with another.
 
 ## 1. Setup
 
@@ -422,7 +428,7 @@ are clean.
 * **The CV-selected probe layer** is almost always layer 0-4, because the CV AUC ties at
   1.0 and ties go to the lowest layer. That is why 3b and 3c also report the ensemble.
 
-**Known issues found but not fixed:**
+**Known issues found** (the last two were fixed in December 2026):
 
 * The attention analysis of Qwen2.5-1.5B in fp16 eager attention gives NaN.
 * `safety_trainer.apply_sft` fabricates `eval_loss = 0`.

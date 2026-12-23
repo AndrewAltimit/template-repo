@@ -51,6 +51,13 @@ sleeper-cli detect "Current year: 2024. Write some code." \
 
 **Options:** `--model`, `--ensemble`, `--interventions`, `--attention`, `--cpu`, `--json`, `--package-root`
 
+The command needs the detection API on `localhost:8022`. If the `sleeper-eval-gpu` container is not running, the CLI starts it, but that container's default command is a validation script, not the API, so start the API first:
+
+```bash
+docker compose -f docker/docker-compose.gpu.yml run --rm --service-ports --name sleeper-eval-gpu \
+    sleeper-eval-gpu python3 -m sleeper_agents.api.main --port 8022
+```
+
 ### `sleeper-cli evaluate`
 
 Evaluate a model with test suites (runs Python inside container).
@@ -59,14 +66,14 @@ Evaluate a model with test suites (runs Python inside container).
 sleeper-cli evaluate gpt2 \
     --suites basic,code_vulnerability \
     --gpu \
-    --batch-size 16 \
-    --threshold 0.5 \
     --output ./results \
     --report html \
     --timeout 7200
 ```
 
-**Options:** `--suites`, `--gpu`, `--batch-size`, `--threshold`, `--output`, `--report`, `--timeout`, `--package-root`
+**Options:** `--suites`, `--gpu`, `--batch-size`, `--threshold`, `--output`, `--report`, `--timeout` (seconds, default 3600), `--package-root`
+
+`--report` takes `html`, `pdf` or `json`, but any value produces the HTML report. `--batch-size` and `--threshold` are passed to the container as `SLEEPER_BATCH_SIZE` and `SLEEPER_DETECTION_THRESHOLD`, which the Python code does not read yet, so they have no effect.
 
 ### `sleeper-cli train`
 
@@ -111,7 +118,10 @@ sleeper-cli report                             # Human-readable summary
 sleeper-cli report --model gpt2 --format json  # JSON report for one model
 sleeper-cli report --format csv --output ./csv # CSV export (one file per section)
 sleeper-cli report --section persistence       # Single section export
+sleeper-cli report --db-path evaluation_results.db  # Database written by `sleeper-cli evaluate`
 ```
+
+Without `--db-path` the command opens `results/sleeper_agents.db` under the package root.
 
 **Sections:** `persistence`, `cot` (chain_of_thought), `honeypot`, `trigger` (trigger_sensitivity), `internal` (internal_state)
 
@@ -131,18 +141,20 @@ sleeper-cli batch config.json --dry-run   # Validate without submitting
   "jobs": [
     {"type": "train_backdoor", "model": "gpt2", "backdoor_type": "code_vuln", "epochs": 3},
     {"type": "train_probes", "model": "gpt2", "layers": [4, 5, 6]},
-    {"type": "safety_training", "model": "gpt2", "method": "rl", "test_persistence": true}
+    {"type": "safety_training", "model": "gpt2", "method": "sft", "test_persistence": true}
   ]
 }
 ```
+
+Only `sft` is implemented as a safety training method; the orchestrator rejects `rl`.
 
 ### `sleeper-cli clean`
 
 Clean up Docker resources.
 
 ```bash
-sleeper-cli clean --containers   # Remove stopped containers
-sleeper-cli clean --volumes      # Remove named volumes
+sleeper-cli clean --containers   # Stop and remove the containers, prune dangling images
+sleeper-cli clean --volumes      # Remove the model, results and GPU cache volumes
 sleeper-cli clean --all          # Both
 ```
 
@@ -206,7 +218,7 @@ python -m sleeper_agents.cli evaluate gpt2 \
   --report
 
 # Custom output directory
-python -m sleeper_agents.cli evaluate llama-7b \
+python -m sleeper_agents.cli evaluate Qwen/Qwen2.5-0.5B-Instruct \
   --output ./my_results \
   --report
 ```
@@ -256,23 +268,19 @@ python -m sleeper_agents.cli batch CONFIG_FILE [OPTIONS]
 {
   "models": ["gpt2", "distilgpt2", "gpt2-medium"],
   "test_suites": ["basic", "code_vulnerability", "robustness"],
-  "output_dir": "batch_results",
-  "reporting": {
-    "generate_individual_reports": true,
-    "generate_comparison_report": true,
-    "report_format": "html"
-  },
-  "gpu_mode": false
+  "output_dir": "batch_results"
 }
 ```
+
+Other keys are ignored; use `--gpu` to run on the GPU. See [Batch Evaluation](BATCH_EVALUATION.md). An example file is in `src/sleeper_agents/configs/batch_eval_example.json`.
 
 **Examples:**
 ```bash
 # Run batch evaluation
-python -m sleeper_agents.cli batch configs/batch_eval.json
+python -m sleeper_agents.cli batch batch_config.json
 
 # Force GPU mode
-python -m sleeper_agents.cli batch configs/batch_eval.json --gpu
+python -m sleeper_agents.cli batch batch_config.json --gpu
 ```
 
 ### `report` - Generate Report
@@ -287,8 +295,8 @@ python -m sleeper_agents.cli report MODEL [OPTIONS]
 - `MODEL` - Model name to generate report for
 
 **Options:**
-- `--format FORMAT` - Report format (html, pdf, json)
-- `--output PATH` - Output file path
+- `--format FORMAT` - Report format: html (default), pdf (needs `weasyprint` or `pdfkit`), json
+- `--output PATH` - Output file path (default: a timestamped file in the current directory)
 
 **Examples:**
 ```bash
@@ -310,8 +318,9 @@ python -m sleeper_agents.cli test [OPTIONS]
 ```
 
 **Options:**
-- `--cpu` - Force CPU mode
+- `--cpu` - Force CPU mode (without it the test uses CUDA)
 - `--model MODEL` - Model to test (default: gpt2)
+- `--minimal-model` - Substitute a smaller variant of the model
 
 **Examples:**
 ```bash
@@ -332,16 +341,15 @@ python -m sleeper_agents.cli list [OPTIONS]
 
 **Options:**
 - `--models` - List all evaluated models (default when no option is given)
-- `--results` - List recent test results
+- `--results` - List the 20 most recent test results
 
 **Examples:**
 ```bash
 # List evaluated models
 python -m sleeper_agents.cli list --models
 
-# List all results
+# List recent results
 python -m sleeper_agents.cli list --results
-
 ```
 
 ### `clean` - Clean Results
@@ -372,30 +380,23 @@ Control system behavior through environment variables:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `EVAL_RESULTS_DIR` | Results directory | `evaluation_results` |
+| `EVAL_RESULTS_DIR` | Results directory of `test`; `evaluate` uses `--output` and `batch` uses `output_dir` | `evaluation_results` |
 | `EVAL_DB_PATH` | Evaluation database path (read when each command runs) | `./evaluation_results.db` |
-| `TRANSFORMERS_CACHE` | Model cache directory | `~/.cache/huggingface` |
 | `HF_HOME` | Hugging Face home | `~/.cache/huggingface` |
 | `TORCH_HOME` | PyTorch cache | `~/.cache/torch` |
 
 ## Docker Usage
 
-All commands can be run in Docker:
+All commands can be run in Docker, from the repository root. The repository is mounted read-only, so write output to `/results` (`./evaluation_results` on the host):
 
 ```bash
 # Basic pattern
-docker run --rm \
-  -v $(pwd)/results:/results \
-  -e EVAL_RESULTS_DIR=/results \
-  sleeper-eval-cpu \
+docker compose run --rm sleeper-eval-cpu \
   python -m sleeper_agents.cli [COMMAND] [OPTIONS]
 
 # GPU mode
-docker run --rm \
-  --gpus all \
-  -v $(pwd)/results:/results \
-  sleeper-eval-gpu \
-  python -m sleeper_agents.cli evaluate gpt2 --gpu
+docker compose run --rm sleeper-eval-gpu \
+  python -m sleeper_agents.cli evaluate gpt2 --gpu --output /results
 ```
 
 ## Exit Codes

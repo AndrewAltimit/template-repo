@@ -133,7 +133,7 @@ docker compose build sleeper-dashboard
 # CPU evaluation (runs `sleeper_agents.cli test --cpu`)
 docker compose --profile eval-cpu run --rm sleeper-eval-cpu
 
-# GPU evaluation (runs `sleeper_agents.cli evaluate --gpu`)
+# GPU quick test with gpt2 (runs `sleeper_agents.cli test`)
 docker compose --profile eval-gpu run --rm sleeper-eval-gpu
 
 # Dashboard on http://localhost:8501 (detached)
@@ -153,11 +153,7 @@ docker compose --profile dashboard down
 ## Environment Variables
 
 ```bash
-# CPU/GPU Mode
-export SLEEPER_CPU_MODE=true     # Use CPU mode
-export SLEEPER_DEVICE=cpu         # or 'cuda'
-
-# GPU Settings
+# GPU Settings (CPU or GPU is chosen with --gpu / --cpu, or cpu_mode in the API)
 export CUDA_VISIBLE_DEVICES=0     # GPU device index
 export NVIDIA_VISIBLE_DEVICES=all # For Docker GPU
 
@@ -189,9 +185,9 @@ Other endpoints: `GET /health`, `GET /status`, `POST /layer_sweep`, `POST /honey
 
 | Issue | Solution |
 |-------|----------|
-| CUDA not available | Use `--cpu` flag or set `SLEEPER_CPU_MODE=true` |
+| CUDA not available | Omit `--gpu` for `evaluate`; add `--cpu` for `test` |
 | Out of memory | Reduce batch_size in config or use smaller model |
-| Port already in use | Change port in docker-compose.yml |
+| Port already in use | Dashboard: change the port in docker-compose.yml. API: use `--port` or `PORT` |
 | Model download fails | Check internet connection, use minimal model |
 | Docker GPU not working | Check NVIDIA Docker setup, use CPU mode |
 

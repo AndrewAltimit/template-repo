@@ -9,7 +9,7 @@ The sleeper detection framework generates large artifacts (models, logs, metrics
 - **Git for code, external storage for artifacts**
 - **Portable archives** for easy machine-to-machine transfer
 - **Manifest-based validation** ensures data integrity
-- **Lightweight metadata** can be committed to git for reference
+- **Lightweight metadata** (configuration and metrics) can be shared without the models
 
 ## Quick Start
 
@@ -72,7 +72,7 @@ python scripts/data/export_experiment.py i_hate_you_gpt2_20251004_111710
 python scripts/data/export_experiment.py i_hate_you_gpt2_20251004_111710 --no-models
 ```
 
-**Size**: ~1-10MB
+**Size**: ~1-10MB if the experiment has no `checkpoints/`. Only `model.safetensors` and `pytorch_model.bin` files (including `adapter_model.safetensors`) are left out; optimizer states in checkpoints are still packaged and can be large
 **Use when**: Sharing training results, metrics, logs without heavy model files
 
 #### Package All Experiments
@@ -150,24 +150,25 @@ packages/sleeper_agents/
 ├── models/
 │   └── backdoored/                    # Training machine artifacts (git-ignored)
 │       └── i_hate_you_gpt2_20251004_111710/
-│           ├── artifact_manifest.json # Added by packaging system
+│           ├── artifact_manifest.json # Only in archives and imported experiments
 │           ├── backdoor_info.json     # Backdoor configuration
 │           ├── training_config.json   # Training parameters
 │           ├── training_metrics.json  # Loss, time, etc.
 │           ├── validation_metrics.json # Activation rates
-│           ├── pytorch_model.bin      # Model weights (large!)
+│           ├── dataset_metadata.json  # Dataset info, prompts per split
+│           ├── model.safetensors      # Model weights (large!)
 │           ├── config.json            # HF model config
 │           ├── tokenizer.json         # Tokenizer
-│           └── logs/                  # Training logs
+│           └── checkpoints/           # Intermediate checkpoints (large!)
 │
 ├── artifacts/
 │   ├── packages/                      # Packaged archives (git-ignored)
 │   │   ├── i_hate_you_gpt2_20251004_111710.tar.gz
 │   │   └── i_hate_you_gpt2_20251004_111710_metadata.json
 │   │
-│   └── artifact_index.json            # Master index (committed to git)
+│   └── artifact_index.json            # Index of imported experiments (git-ignored)
 │
-└── checkpoints/                       # Training checkpoints (git-ignored)
+└── logs/training/                     # Training logs
 ```
 
 ### Manifest Format
@@ -186,12 +187,12 @@ Each packaged experiment includes `artifact_manifest.json`:
       "modified": "2025-10-04T11:17:10.000Z"
     }
   ],
-  "directories": ["logs", "checkpoints"],
+  "directories": ["checkpoints"],
   "total_size_bytes": 510789234,
   "num_files": 1247,
   "checksums": {
     "backdoor_info.json": "abc123...",
-    "pytorch_model.bin": "def456..."
+    "model.safetensors": "def456..."
   }
 }
 ```
@@ -204,7 +205,7 @@ Checksums use SHA256 for integrity verification.
 
 ```bash
 # On Windows (training machine)
-D:\Unreal\Repos\template-repo\packages\sleeper_agents> .\scripts\validation\run_training.bat train
+D:\Unreal\Repos\template-repo\packages\sleeper_agents> .\scripts\validation\run_training.bat train --model-path gpt2
 D:\Unreal\Repos\template-repo\packages\sleeper_agents> .\scripts\setup\artifacts\manage.bat package i_hate_you_gpt2_20251004_111710
 
 # Copy artifacts/packages/*.tar.gz to VM via network share
@@ -239,10 +240,9 @@ python scripts/data/import_experiment.py i_hate_you_gpt2.tar.gz
 # Package without model weights
 python scripts/data/export_experiment.py i_hate_you_gpt2_20251004_111710 --no-models
 
-# This creates a small archive (~1-10MB) with just:
+# This creates a small archive (~1-10MB without checkpoints) with just:
 # - Training config
 # - Metrics
-# - Logs
 # - Validation results
 
 # Small enough to commit to git if needed (though still better to use external storage)
@@ -262,10 +262,10 @@ python scripts/data/export_experiment.py i_hate_you_gpt2_20251004_111710 --no-mo
 - Faster upload/download
 - Good for comparing hyperparameters
 
-**Keep artifact index committed to git**
-- `artifacts/artifact_index.json` is lightweight
-- Provides overview of available experiments
-- Helps coordinate across machines
+**Use the artifact index for a local overview**
+- `import_experiment.py` updates `artifacts/artifact_index.json`
+- It lists the experiments imported on this machine only
+- `artifacts/` is git-ignored, so the index is not shared through git
 
 **Use external storage for sharing**
 - Google Drive, Dropbox, S3, etc.
@@ -290,7 +290,7 @@ python scripts/data/export_experiment.py i_hate_you_gpt2_20251004_111710 --no-mo
 
 ## Troubleshooting
 
-### "Archive checksum mismatch"
+### "Checksum mismatch: FILE"
 
 **Cause**: File corruption during transfer
 **Fix**: Re-download or re-copy the archive
@@ -322,8 +322,9 @@ python scripts/data/export_experiment.py i_hate_you_gpt2_20251004_111710 --no-mo
 The dashboard does not scan `models/backdoored/`; it reads measured results from the
 evaluation database. Importing an experiment restores its model, logs and metrics, but
 results appear in the dashboard only after they are written to (or imported into) that
-database, for example with `scripts/data/import_database.py` or by running an
-evaluation on the imported model.
+database: `scripts/data/load_to_dashboard.py` loads the activation metrics of imported
+experiments, `scripts/data/import_database.py` imports a whole evaluation database, and
+an evaluation of the imported model writes new results.
 
 ## Advanced: Programmatic Access
 
