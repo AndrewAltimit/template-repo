@@ -60,88 +60,35 @@ jobs:
     timeout-minutes: 10
     outputs:
       python_changed: ${{ steps.changes.outputs.python_changed }}
+      python_tests_changed: ${{ steps.changes.outputs.python_tests_changed }}
       rust_changed: ${{ steps.changes.outputs.rust_changed }}
       docs_changed: ${{ steps.changes.outputs.docs_changed }}
-      docker_changed: ${{ steps.changes.outputs.docker_changed }}
-      mcp_changed: ${{ steps.changes.outputs.mcp_changed }}
       sleeper_changed: ${{ steps.changes.outputs.sleeper_changed }}
       site_changed: ${{ steps.changes.outputs.site_changed }}
+      docker_code_quality_changed: ${{ steps.changes.outputs.docker_code_quality_changed }}
+      docker_content_changed: ${{ steps.changes.outputs.docker_content_changed }}
+      docker_gaea2_changed: ${{ steps.changes.outputs.docker_gaea2_changed }}
+      docker_python_ci_changed: ${{ steps.changes.outputs.docker_python_ci_changed }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           clean: true
 
+      # The rules for what each job depends on are in the script. A push can hold
+      # several commits, so compare with the tip before it. A manual run has no
+      # base and runs everything.
       - name: Detect file changes
         id: changes
-        run: |
-          echo "Analyzing changes..."
-
-          # Handle different trigger types
-          if [ "${{ github.event_name }}" = "push" ]; then
-            echo "Push trigger - comparing with previous commit"
-            git diff --name-only HEAD~1..HEAD > changed_files.txt
-          else
-            echo "Manual trigger - marking all as changed"
-            echo "force-all-jobs" > changed_files.txt
-          fi
-
-          echo "Changed files:"
-          cat changed_files.txt
-          echo ""
-
-          # Count different types of changes
-          python_count=$(grep -cE '\.(py)$' changed_files.txt || echo "0")
-          docs_count=$(grep -cE '\.(md|rst|txt)$' changed_files.txt || echo "0")
-          docker_count=$(grep -cE '(Dockerfile|docker-compose|\.dockerignore)' changed_files.txt || echo "0")
-          sleeper_count=$(grep -cE 'packages/sleeper_agents' changed_files.txt || echo "0")
-
-          # Rust: all Rust tool dirs, MCP servers, and workspace packages
-          RUST_PATTERN='tools/rust/|tools/mcp/|packages/economic_agents|packages/tamper_briefcase|packages/bioforge|Cargo\.toml|Cargo\.lock'
-          rust_count=$(grep -cE "$RUST_PATTERN" changed_files.txt || echo "0")
-
-          # MCP: server code and bridges
-          mcp_count=$(grep -cE 'tools/mcp/' changed_files.txt || echo "0")
-
-          # Site: GitHub Pages files
-          site_count=$(grep -cE '^site/' changed_files.txt || echo "0")
-
-          # A manual run covers everything
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            python_count=1
-            rust_count=1
-            docs_count=1
-            docker_count=1
-            mcp_count=1
-            sleeper_count=1
-            site_count=1
-          fi
-
-          # Set outputs
-          echo "python_changed=$([[ $python_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "rust_changed=$([[ $rust_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docs_changed=$([[ $docs_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docker_changed=$([[ $docker_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "mcp_changed=$([[ $mcp_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "sleeper_changed=$([[ $sleeper_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "site_changed=$([[ $site_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-
-          echo "[INFO] Change Summary:"
-          echo "  Python files: $python_count"
-          echo "  Rust files: $rust_count"
-          echo "  Documentation: $docs_count"
-          echo "  Docker files: $docker_count"
-          echo "  MCP files: $mcp_count"
-          echo "  Sleeper agents: $sleeper_count"
-          echo "  Site files: $site_count"
+        env:
+          BASE: ${{ github.event.before }}
+        run: bash automation/ci-cd/detect-changes.sh "$BASE"
 
   # Stage 1: Format check
   format-check:
     needs: [docker-network-cleanup, detect-changes]
-    if: >-
-      needs.detect-changes.outputs.python_changed == 'true' ||
-      needs.detect-changes.outputs.docker_changed == 'true'
+    if: needs.detect-changes.outputs.python_changed == 'true'
     uses: ./.github/workflows/lint-stages.yml
     with:
       stage: format
@@ -152,8 +99,7 @@ jobs:
     needs: [format-check, detect-changes]
     if: >-
       always() && !cancelled() &&
-      (needs.detect-changes.outputs.python_changed == 'true' ||
-       needs.detect-changes.outputs.docker_changed == 'true')
+      needs.detect-changes.outputs.python_changed == 'true'
     uses: ./.github/workflows/lint-stages.yml
     with:
       stage: basic
@@ -164,8 +110,7 @@ jobs:
     needs: [basic-lint, detect-changes]
     if: >-
       always() && !cancelled() &&
-      (needs.detect-changes.outputs.python_changed == 'true' ||
-       needs.detect-changes.outputs.docker_changed == 'true')
+      needs.detect-changes.outputs.python_changed == 'true'
     uses: ./.github/workflows/lint-stages.yml
     with:
       stage: full
@@ -177,8 +122,7 @@ jobs:
     needs: [basic-lint, detect-changes]
     if: >-
       always() && !cancelled() &&
-      (needs.detect-changes.outputs.python_changed == 'true' ||
-       needs.detect-changes.outputs.docker_changed == 'true')
+      needs.detect-changes.outputs.python_tests_changed == 'true'
     runs-on: self-hosted
     timeout-minutes: 60
     steps:
@@ -271,6 +215,8 @@ jobs:
     if: needs.detect-changes.outputs.rust_changed == 'true'
     runs-on: self-hosted
     timeout-minutes: 180
+    env:
+      CI_CHANGED_SINCE: ${{ github.event.before }}  # only the crates this affects
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -287,96 +233,10 @@ jobs:
       - name: Setup automation-cli
         uses: ./.github/actions/setup-automation-cli
 
-      - name: Run Rust CI (all workspaces)
+      - name: Run Rust CI
         run: |
           echo "Running Rust CI stages..."
           ./automation/ci-cd/run-ci.sh rust-all
-
-  # Stage 5: MCP servers validation
-  mcp-validation:
-    name: MCP Servers Validation
-    needs: [basic-lint, detect-changes]
-    if: >-
-      always() && !cancelled() &&
-      (needs.detect-changes.outputs.mcp_changed == 'true' ||
-       needs.detect-changes.outputs.docker_changed == 'true')
-    runs-on: self-hosted
-    timeout-minutes: 30
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Test modular MCP servers with Docker
-        run: |
-          echo "Testing modular MCP server functionality..."
-
-          # Build the CI image if needed
-          docker compose build python-ci
-
-          # Note: All MCP servers are now Rust packages tested separately via cargo test
-          docker compose run --rm python-ci bash -c "
-          pip install -q -r config/python/requirements.txt && \
-          python3 -c '
-          # Note: All MCP servers are now Rust
-          # They are tested in the rust-ci job
-          print(\"Rust MCP servers (tested separately):\")
-          print(\"  - mcp-crush (AI code generation via OpenRouter)\")
-          print(\"  - mcp-opencode (AI code assistance via OpenRouter)\")
-          print(\"  - mcp-reaction-search (Semantic reaction image search)\")
-          print(\"  - mcp-meme-generator (Meme generation with text overlays)\")
-          print(\"  - mcp-content-creation (LaTeX, TikZ, PDF previews, Manim)\")
-          print(\"  - mcp-code-quality (Format checking, linting, testing, security)\")
-          print(\"  - mcp-github-board (GitHub Projects v2 board operations)\")
-          print(\"  - mcp-elevenlabs-speech (ElevenLabs text-to-speech synthesis)\")
-          print(\"  - mcp-agentcore-memory (AI agent memory using ChromaDB)\")
-          print(\"  - mcp-desktop-control (Cross-platform desktop automation)\")
-          print(\"  - mcp-blender (Headless Blender 3D content creation)\")
-          print(\"  - mcp-comfyui (ComfyUI image generation)\")
-          print(\"  - mcp-video-editor (Intelligent automated video editing)\")
-          print(\"  - mcp-ai-toolkit (AI Toolkit LoRA training)\")
-          print(\"  - mcp-virtual-character (Virtual character control via VRChat OSC)\")
-          print(\"  - mcp-gaea2 (Gaea2 terrain generation)\")
-          print(\"  - mcp-memory-explorer (Game memory exploration and reverse engineering)\")
-          '
-          "
-
-      - name: Start Code Quality MCP server
-        if: always()
-        uses: ./.github/actions/docker-compose-health-check
-        with:
-          services: 'mcp-code-quality'
-          health-endpoint: 'http://localhost:8010/health'
-          timeout: '30'
-          build: 'true'
-
-      - name: Start Content Creation MCP server
-        if: always()
-        uses: ./.github/actions/docker-compose-health-check
-        with:
-          services: 'mcp-content-creation'
-          health-endpoint: 'http://localhost:8011/health'
-          timeout: '30'
-          build: 'true'
-
-      - name: Test MCP servers HTTP endpoints
-        if: always()
-        run: |
-          echo "🌐 Testing MCP servers HTTP endpoints..."
-          # Test Code Quality server
-          curl -s http://localhost:8010/health || echo "Code Quality health check failed"
-          curl -s http://localhost:8010/mcp/tools || echo "Code Quality tools listing failed"
-
-          # Test Content Creation server
-          curl -s http://localhost:8011/health || echo "Content Creation health check failed"
-          curl -s http://localhost:8011/mcp/tools || echo "Content Creation tools listing failed"
-
-      - name: Stop MCP servers
-        if: always()
-        run: |
-          # || true prevents failure if containers are already stopped/removed
-          docker compose down --remove-orphans || true
-          # Clean up output directories using Docker to handle permissions
-          ./automation/ci-cd/cleanup-outputs.sh || echo "Warning: cleanup-outputs.sh failed but continuing"
 
   # Stage 6: Documentation build
   docs-build:
@@ -438,8 +298,7 @@ jobs:
     needs: [basic-lint, detect-changes]
     if: >-
       always() && !cancelled() &&
-      (needs.detect-changes.outputs.python_changed == 'true' ||
-       needs.detect-changes.outputs.docker_changed == 'true')
+      needs.detect-changes.outputs.python_changed == 'true'
     runs-on: self-hosted
     timeout-minutes: 45
     steps:
@@ -507,14 +366,15 @@ jobs:
   # Uses build-push-action for proper multi-architecture (arm64/amd64) support
   build-images:
     name: Build Docker Images
-    needs: [format-check, basic-lint, full-lint, test-suite, mcp-validation, detect-changes]
-    # Validates the Dockerfiles and compose health only: push is false, and the
-    # images are torn down at the end of the job
+    needs: [format-check, basic-lint, full-lint, test-suite, detect-changes]
+    # Builds the changed images and starts the changed servers. Nothing is pushed,
+    # and the images are torn down at the end of the job
     if: >-
       always() && !cancelled() &&
-      (needs.detect-changes.outputs.docker_changed == 'true' ||
-       needs.detect-changes.outputs.mcp_changed == 'true' ||
-       needs.detect-changes.outputs.python_changed == 'true')
+      (needs.detect-changes.outputs.docker_code_quality_changed == 'true' ||
+       needs.detect-changes.outputs.docker_content_changed == 'true' ||
+       needs.detect-changes.outputs.docker_gaea2_changed == 'true' ||
+       needs.detect-changes.outputs.docker_python_ci_changed == 'true')
     runs-on: self-hosted
     # arm64 image builds routinely exceed 45 min; allow 3h so the job does not time out.
     timeout-minutes: 180
@@ -559,6 +419,7 @@ jobs:
       # to avoid cache service availability issues. The self-hosted runner's local Docker
       # cache (reachable because of `driver: docker` above) provides the caching.
       - name: Build Code Quality MCP image
+        if: needs.detect-changes.outputs.docker_code_quality_changed == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -571,6 +432,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Build Content Creation MCP image
+        if: needs.detect-changes.outputs.docker_content_changed == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -583,6 +445,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Build Gaea2 MCP image
+        if: needs.detect-changes.outputs.docker_gaea2_changed == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -595,6 +458,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
       - name: Build Python CI image
+        if: needs.detect-changes.outputs.docker_python_ci_changed == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -606,13 +470,33 @@ jobs:
             ${{ env.REGISTRY }}/andrewaltimit/template-repo:main-python-ci-${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Test Docker Compose with health check
+      - name: Select the servers to test
+        id: servers
+        env:
+          CODE_QUALITY: ${{ needs.detect-changes.outputs.docker_code_quality_changed }}
+          CONTENT: ${{ needs.detect-changes.outputs.docker_content_changed }}
+          GAEA2: ${{ needs.detect-changes.outputs.docker_gaea2_changed }}
+        run: |
+          SERVICES=()
+          PORT=""
+          if [ "$CODE_QUALITY" = true ]; then SERVICES+=(mcp-code-quality); PORT=${PORT:-8010}; fi
+          if [ "$CONTENT" = true ]; then SERVICES+=(mcp-content-creation); PORT=${PORT:-8011}; fi
+          if [ "$GAEA2" = true ]; then SERVICES+=(mcp-gaea2); PORT=${PORT:-8007}; fi
+          echo "services=${SERVICES[*]}" >> "$GITHUB_OUTPUT"
+          echo "port=$PORT" >> "$GITHUB_OUTPUT"
+
+      - name: Start the servers
+        if: steps.servers.outputs.services != ''
         uses: ./.github/actions/docker-compose-health-check
         with:
-          services: 'mcp-code-quality mcp-content-creation mcp-gaea2'
-          health-endpoint: 'http://localhost:8010/health'
+          services: ${{ steps.servers.outputs.services }}
+          health-endpoint: http://localhost:${{ steps.servers.outputs.port }}/health
           timeout: '60'
           build: 'true'
+
+      - name: Test the servers
+        if: steps.servers.outputs.services != ''
+        run: python3 automation/testing/test_all_servers.py ${{ steps.servers.outputs.services }}
 
       - name: Stop services
         if: always()
@@ -622,52 +506,10 @@ jobs:
           # Clean up output directories using Docker to handle permissions
           ./automation/ci-cd/cleanup-outputs.sh || echo "Warning: cleanup-outputs.sh failed but continuing"
 
-  # Stage 10: Integration tests
-  integration-tests:
-    name: Integration Tests
-    needs: build-images
-    if: success()
-    runs-on: self-hosted
-    timeout-minutes: 60
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Set up Docker Compose
-        run: |
-          docker compose version
-
-      - name: Start services for integration tests
-        uses: ./.github/actions/docker-compose-health-check
-        with:
-          services: 'mcp-code-quality mcp-content-creation'  # Test main MCP services
-          health-endpoint: 'http://localhost:8010/health'
-          timeout: '60'
-          build: 'true'
-
-      - name: Run integration test suite
-        run: |
-          echo "Running integration tests..."
-          # Run integration test suite; fail loudly if the file is missing
-          if [ -f "tests/integration_test.py" ]; then
-            docker compose exec -T python-ci pytest tests/integration_test.py -v
-          else
-            echo "WARNING: tests/integration_test.py does not exist; skipping integration tests"
-            echo "::warning::No integration test file found at tests/integration_test.py"
-          fi
-
-      - name: Clean up services
-        if: always()
-        run: |
-          # || true prevents failure if containers are already stopped/removed
-          docker compose down --remove-orphans || true
-          # Clean up output directories using Docker to handle permissions
-          ./automation/ci-cd/cleanup-outputs.sh || echo "Warning: cleanup-outputs.sh failed but continuing"
-
   # Stage 11: Deploy (placeholder)
   deploy:
     name: Deploy to Production
-    needs: [build-images, integration-tests, security-scan, rust-ci, detect-changes]
+    needs: [build-images, security-scan, rust-ci, detect-changes]
     if: >-
       always() && !cancelled() &&
       github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -720,8 +562,8 @@ jobs:
     name: CI Summary
     needs: [
       format-check, basic-lint, full-lint, test-suite, rust-ci,
-      mcp-validation, docs-build, sleeper-agents-tests,
-      security-scan, build-images, integration-tests, deploy,
+      docs-build, sleeper-agents-tests,
+      security-scan, build-images, deploy,
       deploy-pages
     ]
     if: always()
@@ -745,12 +587,10 @@ jobs:
           echo "| Full Lint | ${{ needs.full-lint.result == 'success' && '✅' || needs.full-lint.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Test Suite | ${{ needs.test-suite.result == 'success' && '✅' || needs.test-suite.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Rust CI | ${{ needs.rust-ci.result == 'success' && '✅' || needs.rust-ci.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| MCP Validation | ${{ needs.mcp-validation.result == 'success' && '✅' || needs.mcp-validation.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| sleeper agents | ${{ needs.sleeper-agents-tests.result == 'success' && '✅' || needs.sleeper-agents-tests.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Documentation | ${{ needs.docs-build.result == 'success' && '✅' || needs.docs-build.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Security Scan | ${{ needs.security-scan.result == 'success' && '✅' || needs.security-scan.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Docker Build | ${{ needs.build-images.result == 'success' && '✅' || needs.build-images.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| Integration Tests | ${{ needs.integration-tests.result == 'success' && '✅' || needs.integration-tests.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Deploy | ${{ needs.deploy.result == 'success' && '✅' || needs.deploy.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| GitHub Pages | ${{ needs.deploy-pages.result == 'success' && '✅' || needs.deploy-pages.result == 'skipped' && '⏭️' || '❌' }} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY

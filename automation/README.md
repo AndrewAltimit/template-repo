@@ -30,6 +30,7 @@ Pipeline scripts invoked by GitHub Actions workflows and local development.
 | Script | Description |
 |--------|-------------|
 | `run-ci.sh` | Thin wrapper; delegates to `automation-cli ci run <stage>` |
+| `detect-changes.sh [base]` | Decides which PR and main pipeline jobs a change needs; add new paths here. Try it locally with `detect-changes.sh origin/main` |
 | `run-lint-stage.sh` | Thin wrapper; delegates to `automation-cli lint` |
 | `build-docker-images.sh` | Build all Docker images in dependency order |
 | `build-latex-doc.sh` | Compile LaTeX documents via containerized TeXLive |

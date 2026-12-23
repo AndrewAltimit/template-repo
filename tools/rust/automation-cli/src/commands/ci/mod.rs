@@ -3,6 +3,7 @@
 //! Python stages run in the `python-ci` compose service, Rust stages in
 //! `rust-ci`. Stage names are defined in [`stages::CATALOG`].
 
+mod affected;
 mod doctor;
 pub mod lint;
 mod scripts;
@@ -14,6 +15,7 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 
 use crate::shared::{docker, output, project};
+use affected::Affected;
 use stages::{CargoOp, IterGroup, Stage, Workspace};
 
 #[derive(Subcommand)]
@@ -56,6 +58,8 @@ struct Ctx<'a> {
     /// `--output-format` for ruff: `github` annotations in CI, `concise` locally.
     ruff_fmt: &'static str,
     extra: &'a [&'a str],
+    /// Rust crates to check (`CI_CHANGED_SINCE`).
+    affected: Affected,
 }
 
 fn run_stage(name: &str, extra: &[String]) -> Result<()> {
@@ -69,6 +73,11 @@ fn run_stage(name: &str, extra: &[String]) -> Result<()> {
     let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
     let ctx = Ctx {
         compose: project::compose_file(&root),
+        affected: if stage.runs_cargo() {
+            Affected::from_env(&root)
+        } else {
+            Affected::All
+        },
         root,
         ruff_fmt: if project::is_ci() {
             "github"
@@ -117,6 +126,10 @@ impl Ctx<'_> {
     }
 
     fn cargo(&self, dir: &str, args: &[&str]) -> Result<()> {
+        if !self.affected.includes(dir) {
+            output::info(&format!("{dir}: not affected, skipped"));
+            return Ok(());
+        }
         docker::run_cargo_with_env(
             &self.compose,
             dir,
@@ -442,10 +455,21 @@ impl Ctx<'_> {
         }
         output::header(&format!("Running {group} {}", op.noun()));
 
-        let crates = discover_group(&self.root, group)?;
+        let mut crates = discover_group(&self.root, group)?;
         if crates.is_empty() {
             output::warn(&format!("No crates found for {group}"));
             return Ok(());
+        }
+        let total = crates.len();
+        crates.retain(|name| {
+            self.affected
+                .includes(&format!("{}/{name}", group.base_dir()))
+        });
+        if crates.len() < total {
+            output::info(&format!(
+                "{} of {total} crates affected, the rest skipped",
+                crates.len()
+            ));
         }
         let mut failed = Vec::new();
         for name in &crates {

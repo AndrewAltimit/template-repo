@@ -359,6 +359,26 @@ fn cargo_op(op: &str) -> Option<CargoOp> {
 }
 
 impl Stage {
+    /// Whether the stage checks Rust crates.
+    pub fn runs_cargo(self) -> bool {
+        matches!(
+            self,
+            Stage::TestGaea2
+                | Stage::Workspace(..)
+                | Stage::WorkspaceDeny(_)
+                | Stage::WorkspaceDoc(_)
+                | Stage::WorkspaceCoverage(_)
+                | Stage::WorkspaceFull(_)
+                | Stage::Bio(_)
+                | Stage::BioFull
+                | Stage::Tamper(_)
+                | Stage::TamperFull
+                | Stage::Iter(..)
+                | Stage::IterFull(_)
+                | Stage::RustAll
+        )
+    }
+
     pub fn parse(name: &str) -> Result<Self> {
         if let Some(stage) = Self::parse_python_or_composite(name) {
             return Ok(stage);
