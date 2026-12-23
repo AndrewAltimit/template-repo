@@ -7,9 +7,15 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+
+/// How long to wait for more output from a child that has already exited, per
+/// chunk and in total.
+const DRAIN_IDLE: Duration = Duration::from_secs(3);
+const DRAIN_LIMIT: Duration = Duration::from_secs(30);
 
 /// Run a command, inheriting stdout/stderr so the user sees output in real time.
 /// Returns Ok(()) if the command exits 0, Err otherwise.
@@ -115,10 +121,13 @@ pub fn backoff_secs(initial: u64, attempt: u32) -> u64 {
 }
 
 /// Run a command with stdin from a file, capture stdout, and enforce a timeout.
-/// Returns the captured stdout on success. Kills the process on timeout.
+/// Returns the captured stdout on success. Kills the process on timeout (on
+/// Linux with everything it started, so nothing keeps editing files after we
+/// give up on it).
 ///
 /// Stdout is drained in a separate thread to prevent deadlocks when the child
-/// writes more than the OS pipe buffer capacity (~64KB).
+/// writes more than the OS pipe buffer capacity (~64KB). A background process
+/// that inherited stdout does not hold up the result.
 pub fn run_capture_with_timeout(
     cmd: &str,
     args: &[&str],
@@ -128,11 +137,15 @@ pub fn run_capture_with_timeout(
     let stdin_file = std::fs::File::open(stdin_path)
         .with_context(|| format!("failed to open stdin file: {}", stdin_path.display()))?;
 
-    let mut child = Command::new(cmd)
+    let mut command = Command::new(cmd);
+    command
         .args(args)
         .stdin(stdin_file)
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(target_os = "linux")]
+    isolate_process_group(&mut command);
+    let mut child = command
         .spawn()
         .with_context(|| format!("failed to spawn: {}", display_cmd(cmd, args)))?;
 
@@ -140,20 +153,34 @@ pub fn run_capture_with_timeout(
         .stdout
         .take()
         .ok_or_else(|| anyhow!("child stdout was not captured"))?;
-    let reader_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
+    let (sender, receiver) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = stdout_pipe.read(&mut chunk) {
+            if n == 0 || sender.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
     });
 
     let waited = wait_timeout(&mut child, timeout);
     if !matches!(waited, Ok(Some(_))) {
-        // Timed out or wait failed: make sure the child is gone before joining
-        // the reader, otherwise the reader could block forever.
+        #[cfg(target_os = "linux")]
+        kill_process_group(&child);
         let _ = child.kill();
         let _ = child.wait();
     }
-    let stdout = reader_handle.join().unwrap_or_default();
+    // Everything the child wrote is in the pipe by now. Stop at end of file, or
+    // once a leftover process holding the pipe open has been silent for a while
+    // (or keeps writing past the drain limit).
+    let mut stdout = Vec::new();
+    let drain_start = Instant::now();
+    while drain_start.elapsed() < DRAIN_LIMIT {
+        match receiver.recv_timeout(DRAIN_IDLE) {
+            Ok(chunk) => stdout.extend(chunk),
+            Err(_) => break,
+        }
+    }
 
     match waited {
         Ok(Some(status)) => {
@@ -162,6 +189,35 @@ pub fn run_capture_with_timeout(
         },
         Ok(None) => bail!("{cmd} timed out after {}s", timeout.as_secs()),
         Err(e) => bail!("error waiting for {cmd}: {e}"),
+    }
+}
+
+/// Start the child in its own process group, so a timeout can kill its
+/// descendants too. A separate group no longer gets the terminal's Ctrl-C, so
+/// the child is also set to die with this process.
+#[cfg(target_os = "linux")]
+fn isolate_process_group(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+    // SAFETY: prctl is async-signal-safe and touches no memory of ours.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn kill_process_group(child: &std::process::Child) {
+    if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: plain syscall. The child is not reaped yet when this is
+        // called after a timeout, so its group ID cannot have been reused.
+        unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        }
     }
 }
 
@@ -253,13 +309,36 @@ pub fn wait_timeout(
     }
 }
 
+/// Replace the `user:token` part of every `scheme://user:token@host` URL.
+pub fn redact_url_credentials(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let authority = tail
+            .find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '\'' | '"'))
+            .unwrap_or(tail.len());
+        rest = match tail[..authority].rfind('@') {
+            Some(at) => {
+                out.push_str("***");
+                &tail[at..]
+            },
+            None => tail,
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Command line for error messages, without URL credentials.
 fn display_cmd<S: AsRef<OsStr>>(cmd: &str, args: &[S]) -> String {
     let mut s = cmd.to_string();
     for a in args {
         s.push(' ');
         s.push_str(&a.as_ref().to_string_lossy());
     }
-    s
+    redact_url_credentials(&s)
 }
 
 fn check_status(cmd: &str, args: &[&str], status: ExitStatus) -> Result<()> {
@@ -309,6 +388,58 @@ mod tests {
     #[test]
     fn run_check_reports_spawn_failure_as_error() {
         assert!(run_check("definitely-not-a-real-binary-xyz", &[]).is_err());
+    }
+
+    #[test]
+    fn errors_do_not_show_url_credentials() {
+        let url = "https://x-access-token:TOKEN@github.com/a/b.git";
+        assert_eq!(
+            display_cmd("git", &["remote", "set-url", "origin", url]),
+            "git remote set-url origin https://***@github.com/a/b.git"
+        );
+        assert_eq!(
+            redact_url_credentials(&format!("fatal: '{url}' and {url}: no")),
+            "fatal: 'https://***@github.com/a/b.git' and https://***@github.com/a/b.git: no"
+        );
+        for plain in ["https://github.com/a/@b", "a@b.c", "x://", ""] {
+            assert_eq!(redact_url_credentials(plain), plain);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn capture_sh(script: &str, timeout: Duration) -> Result<String> {
+        let stdin = tempfile::NamedTempFile::new().unwrap();
+        run_capture_with_timeout("sh", &["-c", script], stdin.path(), timeout)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn leftover_background_process_does_not_block_capture() {
+        let start = Instant::now();
+        // stderr is closed so the leftover does not hold the test output open.
+        let out = capture_sh("echo hi; sleep 30 2>/dev/null &", Duration::from_secs(60)).unwrap();
+        assert_eq!(out, "hi\n");
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn large_output_is_captured_whole() {
+        let out = capture_sh("head -c 1000000 /dev/zero", Duration::from_secs(30)).unwrap();
+        assert_eq!(out.len(), 1_000_000);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn timeout_kills_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let late = dir.path().join("late");
+        let script = format!("(sleep 10; touch '{}') & wait", late.display());
+        let start = Instant::now();
+        let err = capture_sh(&script, Duration::from_secs(1)).unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        std::thread::sleep(Duration::from_secs(12).saturating_sub(start.elapsed()));
+        assert!(!late.exists(), "a descendant survived the timeout");
     }
 
     #[test]

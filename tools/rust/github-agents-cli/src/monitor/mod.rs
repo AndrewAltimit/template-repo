@@ -14,4 +14,4 @@ mod refinement;
 pub use base::Monitor;
 pub use issue::IssueMonitor;
 pub use pr::PrMonitor;
-pub use refinement::{RefinementConfig, RefinementMonitor};
+pub use refinement::{RefinementConfig, RefinementMonitor, RefinementResult};

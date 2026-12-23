@@ -88,7 +88,7 @@ Automatic fixes on pull requests are not part of this CLI's monitors. They run i
 
 ### Adding New Monitors
 
-1. Create new monitor in `tools/rust/github-agents-cli/src/monitors/`
+1. Create new monitor in `tools/rust/github-agents-cli/src/monitor/`
 2. Implement event detection logic
 3. Use SecurityManager for validation
 4. Use agents for implementation

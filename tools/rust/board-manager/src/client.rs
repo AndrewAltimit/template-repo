@@ -12,6 +12,10 @@
 //!   timeouts) are retried with exponential backoff, but only for idempotent
 //!   requests (queries). Mutations are never replayed after the server may
 //!   have processed them, so a claim comment is never posted twice.
+//! - Query responses that carry both data and errors are accepted only when
+//!   every error means "this object does not resolve for you" (`NOT_FOUND`,
+//!   `FORBIDDEN`). Anything else would let missing comments or field values
+//!   pass for "no claim" or "no blockers".
 //! - Permanent errors (401, other 4xx, `NOT_FOUND`, validation errors) fail
 //!   immediately instead of burning retries.
 
@@ -240,19 +244,28 @@ fn classify_graphql_body(
         return Outcome::Fail(BoardError::GraphQL(message));
     }
 
-    match data {
-        // Queries may legitimately return partial data (e.g. user/org lookup
-        // where one branch does not resolve). Callers inspect the data.
-        Some(d) => {
-            debug!("GraphQL query returned partial errors: {}", message);
-            Outcome::Done(d)
-        },
-        None if errors.iter().any(GraphQLError::is_transient) => Outcome::Retry {
+    if errors.iter().any(GraphQLError::is_transient) {
+        return Outcome::Retry {
             wait_secs: None,
             rate_limited: false,
             reason: message,
+        };
+    }
+    match data {
+        // Expected for the user/org lookup, where one branch never resolves.
+        // Callers inspect the data.
+        Some(d) if errors.iter().all(GraphQLError::is_unresolved_object) => {
+            if errors
+                .iter()
+                .any(|e| e.error_type.as_deref() == Some("FORBIDDEN"))
+            {
+                warn!("GitHub withheld part of the response: {}", message);
+            } else {
+                debug!("GraphQL query returned partial errors: {}", message);
+            }
+            Outcome::Done(d)
         },
-        None => Outcome::Fail(BoardError::GraphQL(message)),
+        _ => Outcome::Fail(BoardError::GraphQL(message)),
     }
 }
 
@@ -268,6 +281,12 @@ impl GraphQLError {
     fn is_rate_limit(&self) -> bool {
         self.error_type.as_deref() == Some("RATE_LIMITED")
             || self.message.to_lowercase().contains("rate limit")
+    }
+
+    /// The error says an object does not exist or is not visible, so the rest
+    /// of the data is complete.
+    fn is_unresolved_object(&self) -> bool {
+        matches!(self.error_type.as_deref(), Some("NOT_FOUND" | "FORBIDDEN"))
     }
 
     fn is_transient(&self) -> bool {
@@ -373,8 +392,20 @@ impl GraphQLClient {
         })
     }
 
-    /// Run a GraphQL query and return its `data`. Partial errors are logged
-    /// and tolerated; callers must handle missing branches.
+    /// Client for a local mock server.
+    #[cfg(test)]
+    pub fn for_test(base_url: &str) -> Self {
+        Self {
+            client: Client::new(),
+            token: "test".into(),
+            graphql_url: base_url.into(),
+            rest_url: base_url.into(),
+        }
+    }
+
+    /// Run a GraphQL query and return its `data`. Objects that do not exist or
+    /// are not visible are logged and tolerated (callers must handle missing
+    /// branches); any other error fails.
     pub async fn query(&self, query: &str, variables: Value) -> Result<Value> {
         self.graphql(RequestKind::Query, query, variables).await
     }
@@ -421,8 +452,13 @@ impl GraphQLClient {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let rate = RateLimitHeaders::from_headers(resp.headers());
-                    let body = resp.text().await?;
-                    classify_response(kind, status, &rate, &body, chrono::Utc::now().timestamp())
+                    match resp.text().await {
+                        Ok(body) => {
+                            let now = chrono::Utc::now().timestamp();
+                            classify_response(kind, status, &rate, &body, now)
+                        },
+                        Err(e) => classify_transport_error(kind, e),
+                    }
                 },
                 Err(e) => classify_transport_error(kind, e),
             };
@@ -470,7 +506,9 @@ impl GraphQLClient {
 fn classify_transport_error(kind: RequestKind, e: reqwest::Error) -> Outcome {
     // A connection that never got established cannot have been processed,
     // so it is safe to retry even for mutations.
-    if e.is_connect() || (kind.idempotent() && (e.is_timeout() || e.is_request())) {
+    if e.is_connect()
+        || (kind.idempotent() && (e.is_timeout() || e.is_request() || e.is_body() || e.is_decode()))
+    {
         return Outcome::Retry {
             wait_secs: None,
             rate_limited: false,
@@ -625,6 +663,31 @@ mod tests {
             "errors":[{"type":"NOT_FOUND","message":"Could not resolve to a User"}]}"#;
         let out = classify_response(RequestKind::Query, 200, &none(), body, NOW);
         assert!(matches!(out, Outcome::Done(v) if v["organization"]["id"] == 1));
+    }
+
+    #[test]
+    fn query_with_incomplete_data_is_not_ok() {
+        let partial = |error: &str| {
+            let body = format!(
+                r#"{{"data":{{"repository":{{"issue":{{"comments":null}}}}}},"errors":[{error}]}}"#
+            );
+            classify_response(RequestKind::Query, 200, &none(), &body, NOW)
+        };
+        assert!(matches!(
+            partial(r#"{"message":"Something went wrong while executing your query."}"#),
+            Outcome::Retry {
+                rate_limited: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            partial(r#"{"type":"INTERNAL","message":"boom"}"#),
+            Outcome::Fail(BoardError::GraphQL(_))
+        ));
+        assert!(matches!(
+            partial(r#"{"type":"FORBIDDEN","message":"Resource not accessible"}"#),
+            Outcome::Done(_)
+        ));
     }
 
     #[test]

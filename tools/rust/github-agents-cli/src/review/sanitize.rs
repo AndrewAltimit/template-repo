@@ -6,28 +6,42 @@
 /// Unicode emoji ranges that gh-validator rejects.
 ///
 /// Must stay in sync with `gh-validator::validation::comments::EMOJI_RANGES`.
-const EMOJI_RANGES: [(u32, u32); 8] = [
-    (0x1F600, 0x1F64F), // Emoticons
-    (0x1F300, 0x1F5FF), // Misc Symbols and Pictographs
-    (0x1F680, 0x1F6FF), // Transport and Map
-    (0x1F900, 0x1F9FF), // Supplemental Symbols and Pictographs
-    (0x2600, 0x26FF),   // Misc symbols
-    (0x2700, 0x27BF),   // Dingbats (includes checkmark U+2705)
-    (0x1F1E0, 0x1F1FF), // Regional indicator symbols (flags)
-    (0x1FA70, 0x1FAFF), // Symbols and Pictographs Extended-A
+const EMOJI_RANGES: &[(u32, u32)] = &[
+    (0x1F000, 0x1FAFF), // Mahjong .. Symbols and Pictographs Extended-A
+    (0x2600, 0x27BF),   // Misc Symbols, Dingbats (includes check marks)
+    (0x2B05, 0x2B07),   // arrows
+    (0x2B1B, 0x2B1C),   // large squares
+    (0x2B50, 0x2B50),   // star
+    (0x2B55, 0x2B55),   // circle
+    (0x231A, 0x231B),   // watch, hourglass
+    (0x2328, 0x2328),   // keyboard
+    (0x23CF, 0x23CF),   // eject
+    (0x23E9, 0x23F3),   // media controls, clocks
+    (0x23F8, 0x23FA),   // media controls
+    (0x25AA, 0x25AB),   // small squares
+    (0x25B6, 0x25B6),   // play
+    (0x25C0, 0x25C0),   // reverse
+    (0x25FB, 0x25FE),   // medium squares
+    (0x2934, 0x2935),   // curved arrows
+    (0x3030, 0x3030),   // wavy dash
+    (0x303D, 0x303D),   // part alternation mark
+    (0x3297, 0x3297),   // circled ideograph congratulation
+    (0x3299, 0x3299),   // circled ideograph secret
+    (0x20E3, 0x20E3),   // combining enclosing keycap
+    (0xFE0F, 0xFE0F),   // emoji presentation selector
+    (0xE0000, 0xE007F), // tag characters (flag sequences, ASCII smuggling)
 ];
 
-/// Invisible joiner/selector codepoints that glue emoji sequences together.
+/// Invisible joiner codepoint that glues emoji sequences together.
 ///
 /// Not in `EMOJI_RANGES` (and not rejected by gh-validator) but if we strip
 /// the visible parts of a ZWJ sequence like `\u{1F468}\u{200D}\u{1F4BB}`
-/// (man technologist) we'd leave orphan invisible controls in the output.
-/// Strip them alongside the visible emoji for clean output.
+/// (man technologist) we'd leave an orphan invisible control in the output.
+/// Strip it alongside the visible emoji for clean output.
 const ZERO_WIDTH_JOINER: char = '\u{200D}';
-const VARIATION_SELECTOR_16: char = '\u{FE0F}';
 
 fn is_emoji(ch: char) -> bool {
-    if ch == ZERO_WIDTH_JOINER || ch == VARIATION_SELECTOR_16 {
+    if ch == ZERO_WIDTH_JOINER {
         return true;
     }
     let cp = ch as u32;
@@ -91,6 +105,28 @@ pub fn is_sanitizable_failure(stderr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every range literal in a Rust source file, e.g. `(0x2600, 0x27BF)`.
+    fn ranges_in(source: &str) -> Vec<(u32, u32)> {
+        let hex = |s: &str| u32::from_str_radix(s, 16).unwrap();
+        regex::Regex::new(r"\(0x([0-9A-F]+), 0x([0-9A-F]+)\)")
+            .unwrap()
+            .captures_iter(source)
+            .map(|c| (hex(&c[1]), hex(&c[2])))
+            .collect()
+    }
+
+    #[test]
+    fn ranges_match_gh_validator() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../gh-validator/src/validation/comments.rs"
+        );
+        // Absent when this crate is built outside the repository
+        if let Ok(source) = std::fs::read_to_string(path) {
+            assert_eq!(ranges_in(&source), EMOJI_RANGES);
+        }
+    }
 
     #[test]
     fn strips_checkmark() {

@@ -65,7 +65,7 @@ struct Args {
     #[arg(long, value_name = "DIR")]
     root: Option<PathBuf>,
 
-    /// Also report [text][label] references whose label is never defined
+    /// Also report `[text][label]` references whose label is never defined
     /// (GitHub renders them as literal text)
     #[arg(long)]
     check_undefined_refs: bool,

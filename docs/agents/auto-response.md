@@ -14,7 +14,8 @@ The `agent-review-response` job in `.github/workflows/pr-validation.yml` runs af
 
 The job calls `automation/ci-cd/agent-review-response.sh`, a thin wrapper around `automation-cli review respond`. That command:
 
-- Feeds the reviewer output and PR comments to Claude, grouped by trust (admin, trusted, and the last few community comments)
+- Feeds the posted reviews and the PR comments to Claude, the comments grouped by trust (admin, trusted, and the last few community comments). Agent-written comments never count as admin
+- Names any review that is not available (outage, rate limit, failure, no changes) in the prompt and in its PR comment, instead of treating it as a review without findings
 - Verifies Claude actually edited files
 - Runs a lint-fix pass
 - Commits changes to tracked files and pushes, rebasing if the branch moved

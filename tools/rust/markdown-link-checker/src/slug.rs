@@ -4,37 +4,29 @@
 //! algorithm GitHub uses when rendering markdown.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 /// Convert heading text to a GitHub anchor ID (without duplicate suffixes).
 ///
 /// 1. Lowercase.
-/// 2. Drop everything except letters, numbers, combining marks, `-` and `_`.
+/// 2. Drop everything except Unicode word characters, `-` and spaces. Line
+///    breaks are dropped too, while invisible characters that are part of an
+///    emoji sequence (U+FE0F, U+200D) are word characters and stay.
 /// 3. Turn each space into a hyphen.
+///
+/// The text is not trimmed: `# Tool ![badge](b.svg)` has the text `"Tool "`
+/// and becomes `"tool-"`.
 ///
 /// Consecutive hyphens are NOT collapsed: `"Audio & Animation"` becomes
 /// `"audio--animation"` because removing `&` leaves two spaces.
 pub fn github_slugify(heading: &str) -> String {
-    let mut slug = String::with_capacity(heading.len());
-    for ch in heading.trim().to_lowercase().chars() {
-        if ch.is_alphanumeric() || ch == '-' || ch == '_' || is_combining_mark(ch) {
-            slug.push(ch);
-        } else if ch == ' ' {
-            slug.push('-');
-        }
-    }
-    slug
-}
-
-/// Combining diacritical marks survive slugging on GitHub (Unicode category M).
-fn is_combining_mark(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | '\u{FE20}'..='\u{FE2F}'
-    )
+    static DROPPED: OnceLock<Regex> = OnceLock::new();
+    DROPPED
+        .get_or_init(|| Regex::new(r"[^\w\- ]").expect("valid regex"))
+        .replace_all(&heading.to_lowercase(), "")
+        .replace(' ', "-")
 }
 
 /// Stateful slugger that disambiguates duplicate headings in one document.
@@ -102,6 +94,14 @@ mod tests {
             ("Caf\u{e9} Men\u{fc}", "caf\u{e9}-men\u{fc}"),
             ("\u{1F680} Launch", "-launch"),
             ("C++ / Rust", "c--rust"),
+            // Taken from anchors GitHub generated for public READMEs.
+            ("Important Notices ", "important-notices-"),
+            ("\u{2764}\u{FE0F} Sponsor", "\u{FE0F}-sponsor"),
+            (
+                "Code Mode \u{1F468}\u{1F3FD}\u{200D}\u{1F4BB}",
+                "code-mode-\u{200D}",
+            ),
+            ("\n  Ventoy\n", "--ventoy"),
         ];
         for (input, expected) in cases {
             assert_eq!(github_slugify(input), expected, "input: {input}");

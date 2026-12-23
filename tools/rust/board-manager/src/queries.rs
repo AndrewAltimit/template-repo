@@ -33,6 +33,7 @@ fragment IssueContent on Issue {
   createdAt
   updatedAt
   url
+  repository { nameWithOwner }
   labels(first: 30) { nodes { name } }
 }
 "
@@ -86,7 +87,7 @@ query BoardNumbers($projectId: ID!, $cursor: String) {
     ... on ProjectV2 {
       items(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { content { ... on Issue { number } } }
+        nodes { content { ... on Issue { number repository { nameWithOwner } } } }
       }
     }
   }
@@ -116,12 +117,15 @@ query IssueItem($owner: String!, $repo: String!, $number: Int!) {
     issue_content_fragment!()
 );
 
-/// Most recent comments of an issue (for claim reconstruction).
+/// A page of issue comments, newest page first (for claim reconstruction).
 pub const CLAIM_COMMENTS: &str = r#"
-query ClaimComments($owner: String!, $repo: String!, $number: Int!) {
+query ClaimComments($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $repo) {
     issue(number: $number) {
-      comments(last: 100) { nodes { body createdAt author { __typename login } } }
+      comments(last: 100, before: $cursor) {
+        pageInfo { hasPreviousPage startCursor }
+        nodes { body createdAt author { __typename login } }
+      }
     }
   }
 }

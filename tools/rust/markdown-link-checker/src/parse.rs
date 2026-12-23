@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{BrokenLink, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::html::{self, Chunk, Marker};
+use crate::html::{self, Chunk, Marker, Part};
 use crate::slug::Slugger;
 
 /// A unique link destination within one document.
@@ -174,23 +174,13 @@ impl Collector {
             },
             Event::End(TagEnd::Image) => self.image_depth = self.image_depth.saturating_sub(1),
             Event::Start(Tag::Heading { .. }) => self.heading = Some(String::new()),
-            Event::End(TagEnd::Heading(_)) => {
-                if let Some(text) = self.heading.take() {
-                    let slug = self.slugger.slug(&text);
-                    self.anchors.insert(slug);
-                }
-            },
+            Event::End(TagEnd::Heading(_)) => self.end_heading(),
             // Image alt text is not part of the rendered heading's text.
             Event::Text(text) | Event::Code(text) => {
                 if self.image_depth == 0
                     && let Some(heading) = self.heading.as_mut()
                 {
                     heading.push_str(&text);
-                }
-            },
-            Event::SoftBreak | Event::HardBreak => {
-                if let Some(heading) = self.heading.as_mut() {
-                    heading.push(' ');
                 }
             },
             Event::Start(Tag::HtmlBlock) => self.html_block = Some(Vec::new()),
@@ -213,6 +203,24 @@ impl Collector {
         raw.extend(findings.links);
         self.anchors.extend(findings.anchors);
         self.markers.extend(findings.markers);
+        for part in findings.parts {
+            match part {
+                Part::HeadingStart => self.heading = Some(String::new()),
+                Part::HeadingEnd => self.end_heading(),
+                Part::Text(text) => {
+                    if let Some(heading) = self.heading.as_mut() {
+                        heading.push_str(&text);
+                    }
+                },
+            }
+        }
+    }
+
+    fn end_heading(&mut self) {
+        if let Some(text) = self.heading.take() {
+            let slug = self.slugger.slug(&text);
+            self.anchors.insert(slug);
+        }
     }
 }
 
@@ -387,6 +395,26 @@ More `inline [code](https://inline.example.com)` and ``double `tick` [x](https:/
     }
 
     #[test]
+    fn html_headings_get_anchors_in_document_order() {
+        let content = "<h1 align=\"center\">\n  <a href=\"x\">My &amp; Tool</a>\n</h1>\n\n\
+                       ## Setup\n\n<details><summary><h2>Setup</h2></summary>\n\n\
+                       <h3>\n\nSplit **heading**\n\n</h3>\n\nplain text\n\n\
+                       ## Usage ![b](b.svg)\n\n### Notes <!-- omit in toc -->\n";
+        let anchors = heading_anchors(content);
+        for want in [
+            "--my--tool",
+            "setup",
+            "setup-1",
+            "split-heading",
+            "usage-",
+            "notes-",
+        ] {
+            assert!(anchors.contains(want), "missing {want}: {anchors:?}");
+        }
+        assert_eq!(anchors.len(), 6, "{anchors:?}");
+    }
+
+    #[test]
     fn escaped_brackets_are_not_links() {
         assert!(urls(r"\[not a link\](nope.md)").is_empty());
     }
@@ -495,7 +523,10 @@ Inline <a href="inline.md">x</a>.
     #[test]
     fn heading_anchors_setext_hard_break() {
         let anchors = heading_anchors("Word1\\\nWord2\n------\n");
-        assert!(anchors.contains("word1-word2"), "{anchors:?}");
+        // GitHub drops line breaks from anchors instead of making them hyphens
+        // (`Supercharge<br>\nElevate` in sindresorhus/awesome is
+        // `#superchargeelevate...`).
+        assert!(anchors.contains("word1word2"), "{anchors:?}");
     }
 
     #[test]

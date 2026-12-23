@@ -190,11 +190,10 @@ The QA reviewer has access to persistent memory via the AgentCore Memory system.
 
 ```python
 # Before starting review, retrieve relevant context
-memory_context = await memory.build_context_prompt(
-    task_description=f"Review PR: {pr_title}\nChanges: {file_summary}",
-    include_patterns=True,      # Get codebase patterns
-    include_conventions=True,   # Get coding standards
-    include_similar=False,      # PR reviews don't need similar issues
+# (agentcore-memory MCP tool; repeat for codebase/conventions)
+memory_context = search_memories(
+    query=f"{pr_title}\n{file_summary}",
+    namespace="codebase/patterns",
 )
 
 # Use context to inform review

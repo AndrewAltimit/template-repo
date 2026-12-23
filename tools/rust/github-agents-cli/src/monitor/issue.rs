@@ -13,11 +13,12 @@ use serde::Deserialize;
 use tracing::{error, info, warn};
 
 use super::base::{
-    Author, BaseMonitor, GhComment, ItemKind, Label, Monitor, comment_views, is_recent, parse_time,
+    Author, BaseMonitor, GhComment, ItemKind, Label, Monitor, UNTRUSTED_NOTICE, comment_views,
+    is_recent, parse_time, pass_result,
 };
 use crate::agents::{AgentCapability, AgentContext};
 use crate::error::Error;
-use crate::security::TriggerInfo;
+use crate::security::{TriggerInfo, neutralize_triggers};
 use crate::utils::run_gh_command;
 use crate::utils::text::truncate_str;
 
@@ -34,7 +35,6 @@ pub struct Issue {
     pub created_at: String,
     pub updated_at: Option<String>,
     pub labels: Option<Vec<Label>>,
-    pub comments: Option<Vec<GhComment>>,
 }
 
 /// Issue monitor that watches for automation triggers on GitHub issues.
@@ -61,9 +61,9 @@ impl IssueMonitor {
                 "--state",
                 "open",
                 "--limit",
-                "100",
+                "1000",
                 "--json",
-                "number,title,body,author,createdAt,updatedAt,labels,comments",
+                "number,title,body,author,createdAt,updatedAt,labels",
             ],
             true,
         )
@@ -78,13 +78,37 @@ impl IssueMonitor {
             .collect())
     }
 
+    /// All comments on an issue. `gh issue list --json comments` returns only
+    /// the first 100, which would hide newer triggers and our own replies.
+    async fn get_comments(&self, number: u64) -> Result<Vec<GhComment>, Error> {
+        #[derive(Deserialize)]
+        struct View {
+            comments: Vec<GhComment>,
+        }
+        let output = run_gh_command(
+            &[
+                "issue",
+                "view",
+                &number.to_string(),
+                "--repo",
+                &self.base.config.repository,
+                "--json",
+                "comments",
+            ],
+            true,
+        )
+        .await?
+        .unwrap_or_default();
+        Ok(serde_json::from_str::<View>(output.trim())?.comments)
+    }
+
     /// Process a single issue.
     async fn process_single_issue(&self, issue: &Issue) -> Result<(), Error> {
         if !self.base.should_process_item(issue.number, KIND) {
             return Ok(());
         }
 
-        let comments = comment_views(issue.comments.as_deref());
+        let comments = comment_views(Some(&self.get_comments(issue.number).await?));
         let body = issue.body.as_deref().unwrap_or("");
         let author = issue
             .author
@@ -176,18 +200,15 @@ impl IssueMonitor {
             .await?;
 
         let prompt = format!(
-            "Issue #{}: {}\n\n{}\n\n\
-             Please analyze this issue and provide a solution. \
-             If this requires code changes, provide the implementation.",
+            "Please analyze the GitHub issue below and provide a solution. \
+             If this requires code changes, provide the implementation.\n\n\
+             {}\n\nIssue #{}: {}\n\n{}",
+            UNTRUSTED_NOTICE,
             number,
             issue.title,
             issue.body.as_deref().unwrap_or("")
         );
-        let context = AgentContext::for_implementation(
-            number,
-            &issue.title,
-            &format!("issue-{}-implementation", number),
-        );
+        let context = AgentContext::for_implementation();
 
         info!("Executing agent {} for issue #{}", agent.name(), number);
         match agent.generate_code(&prompt, &context).await {
@@ -229,13 +250,13 @@ impl IssueMonitor {
 
         let text = format!(
             "**Issue Summary:**\n\n**Title:** {}\n**Labels:** {}\n**Description:** {}{}",
-            issue.title,
+            neutralize_triggers(&issue.title),
             if labels.is_empty() {
                 "None".to_string()
             } else {
-                labels.join(", ")
+                neutralize_triggers(&labels.join(", "))
             },
-            crate::security::neutralize_triggers(preview),
+            neutralize_triggers(preview),
             ellipsis
         );
         self.base.reply(KIND, issue.number, &text).await
@@ -282,15 +303,16 @@ impl IssueMonitor {
              - Suggested implementation approach"
         };
         let prompt = format!(
-            "Please review this issue and provide feedback:\n\n\
-             Issue #{}: {}\n\n{}\n\n{}",
+            "Please review the GitHub issue below and provide feedback.\n\n\
+             {}\n\nIssue #{}: {}\n\n{}\n\n{}",
+            UNTRUSTED_NOTICE,
             number,
             issue.title,
             issue.body.as_deref().unwrap_or(""),
             focus
         );
 
-        let context = AgentContext::for_review(number, &issue.title);
+        let context = AgentContext::for_review();
         info!(
             "Executing {} with agent {} for issue #{}",
             if is_debug { "debug" } else { "review" },
@@ -333,15 +355,17 @@ impl Monitor for IssueMonitor {
         let issues = self.get_recent_issues().await?;
         info!("Found {} recently active open issues", issues.len());
 
+        let mut failed = 0;
         for issue in &issues {
             if !self.base.is_running() {
                 return Err(Error::Interrupted);
             }
             if let Err(e) = self.process_single_issue(issue).await {
                 warn!("Error processing issue #{}: {}", issue.number, e);
+                failed += 1;
             }
         }
-        Ok(())
+        pass_result(KIND, failed, issues.len())
     }
 
     async fn run_continuous(&self, interval_secs: u64) -> Result<(), Error> {
@@ -363,13 +387,11 @@ mod tests {
             "body": "Issue body",
             "author": {"login": "testuser"},
             "createdAt": "2024-01-01T00:00:00Z",
-            "labels": [{"name": "bug"}],
-            "comments": [{"body": "[Approved]", "author": {"login": "a"}, "createdAt": "2024-01-02T00:00:00Z"}]
+            "labels": [{"name": "bug"}]
         }"#;
 
         let issue: Issue = serde_json::from_str(json).unwrap();
         assert_eq!(issue.number, 42);
         assert_eq!(issue.title, "Test Issue");
-        assert_eq!(comment_views(issue.comments.as_deref())[0].author, "a");
     }
 }

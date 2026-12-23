@@ -14,7 +14,7 @@
 //!    finishes; otherwise all agent output is discarded.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tracing::debug;
 
 use crate::error::Error;
@@ -48,15 +48,13 @@ pub fn sha_matches(expected: &str, actual: &str) -> bool {
 }
 
 /// Current head state of a pull request.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct PrHead {
     /// Full SHA of the head commit
     pub sha: String,
-    /// Committer date of the head commit (client-supplied, informational)
-    pub committed_at: Option<DateTime<Utc>>,
 }
 
-/// Fetch the current head SHA (and head commit date) of a PR.
+/// Fetch the current head SHA of a PR.
 pub async fn fetch_pr_head(repo: &str, pr_number: u64) -> Result<PrHead, Error> {
     let output = run_gh_command(
         &[
@@ -66,9 +64,7 @@ pub async fn fetch_pr_head(repo: &str, pr_number: u64) -> Result<PrHead, Error> 
             "--repo",
             repo,
             "--json",
-            "headRefOid,commits",
-            "--jq",
-            "{sha: .headRefOid, date: ((.commits | last | .committedDate) // null)}",
+            "headRefOid",
         ],
         true,
     )
@@ -78,33 +74,48 @@ pub async fn fetch_pr_head(repo: &str, pr_number: u64) -> Result<PrHead, Error> 
     parse_pr_head(&output)
 }
 
-/// Parse the `--jq` projection emitted by [`fetch_pr_head`].
+/// Parse the JSON emitted by [`fetch_pr_head`].
 fn parse_pr_head(json: &str) -> Result<PrHead, Error> {
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Raw {
-        sha: Option<String>,
-        date: Option<String>,
+        head_ref_oid: Option<String>,
     }
     let raw: Raw = serde_json::from_str(json.trim())?;
     let sha = raw
-        .sha
+        .head_ref_oid
         .filter(|s| is_valid_sha(s))
         .ok_or_else(|| Error::SecurityCheck("PR head SHA missing or malformed".to_string()))?;
-    let committed_at = raw.date.and_then(|d| d.parse().ok());
-    debug!("PR head: {} (committed {:?})", sha, committed_at);
-    Ok(PrHead { sha, committed_at })
+    debug!("PR head: {}", sha);
+    Ok(PrHead { sha })
+}
+
+/// Committer date of a commit (client-supplied, informational).
+///
+/// Asks for the commit itself: `gh pr view --json commits` stops at the
+/// first 100 commits, so its last entry is not always the head.
+pub async fn fetch_commit_date(repo: &str, sha: &str) -> Result<DateTime<Utc>, Error> {
+    let endpoint = format!("repos/{repo}/commits/{sha}");
+    let output = run_gh_command(&["api", &endpoint, "--jq", ".commit.committer.date"], true)
+        .await?
+        .unwrap_or_default();
+    output.trim().parse().map_err(|e| {
+        Error::SecurityCheck(format!("no usable date for commit {}: {e}", short_sha(sha)))
+    })
 }
 
 /// Stage 1: ensure the head commit is not newer than the approval.
 ///
-/// Returns a human-readable rejection reason on failure. When either
-/// timestamp is unknown the check passes (stages 2/3 still apply).
+/// Returns a human-readable rejection reason on failure, including when the
+/// time of the approval is unknown.
 pub fn check_approval_freshness(
     head: &PrHead,
+    committed: DateTime<Utc>,
     approved_at: Option<DateTime<Utc>>,
 ) -> Result<(), String> {
-    match (head.committed_at, approved_at) {
-        (Some(committed), Some(approved)) if committed > approved => Err(format!(
+    match approved_at {
+        None => Err("The time of the approval could not be determined.".to_string()),
+        Some(approved) if committed > approved => Err(format!(
             "The PR head commit {} ({}) is newer than the approval ({}). \
              New commits must be reviewed and re-approved.",
             short_sha(&head.sha),
@@ -164,42 +175,32 @@ mod tests {
 
     #[test]
     fn parses_pr_head() {
-        let head = parse_pr_head(&format!(
-            r#"{{"sha":"{FULL}","date":"2026-01-02T03:04:05Z"}}"#
-        ))
-        .unwrap();
+        let head = parse_pr_head(&format!(r#"{{"headRefOid":"{FULL}"}}"#)).unwrap();
         assert_eq!(head.sha, FULL);
-        assert!(head.committed_at.is_some());
 
-        let head = parse_pr_head(&format!(r#"{{"sha":"{FULL}","date":null}}"#)).unwrap();
-        assert!(head.committed_at.is_none());
-
-        assert!(parse_pr_head(r#"{"sha":"--evil","date":null}"#).is_err());
-        assert!(parse_pr_head(r#"{"sha":null,"date":null}"#).is_err());
+        assert!(parse_pr_head(r#"{"headRefOid":"--evil"}"#).is_err());
+        assert!(parse_pr_head(r#"{"headRefOid":null}"#).is_err());
         assert!(parse_pr_head("not json").is_err());
     }
 
     #[test]
     fn freshness_check() {
         let approved: DateTime<Utc> = "2026-01-02T00:00:00Z".parse().unwrap();
-        let older = PrHead {
+        let older: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
+        let newer: DateTime<Utc> = "2026-01-03T00:00:00Z".parse().unwrap();
+        let head = PrHead {
             sha: FULL.to_string(),
-            committed_at: Some("2026-01-01T00:00:00Z".parse().unwrap()),
         };
-        let newer = PrHead {
-            sha: FULL.to_string(),
-            committed_at: Some("2026-01-03T00:00:00Z".parse().unwrap()),
-        };
-        assert!(check_approval_freshness(&older, Some(approved)).is_ok());
-        assert!(check_approval_freshness(&newer, Some(approved)).is_err());
-        assert!(check_approval_freshness(&newer, None).is_ok());
+        assert!(check_approval_freshness(&head, older, Some(approved)).is_ok());
+        assert!(check_approval_freshness(&head, newer, Some(approved)).is_err());
+        // An approval we cannot date cannot be shown to cover this commit
+        assert!(check_approval_freshness(&head, older, None).is_err());
     }
 
     #[test]
     fn head_unchanged_check() {
         let head = PrHead {
             sha: FULL.to_string(),
-            committed_at: None,
         };
         assert!(check_head_unchanged("0123456789", &head).is_ok());
         let err = check_head_unchanged("fedcba9876", &head).unwrap_err();

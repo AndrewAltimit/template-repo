@@ -524,6 +524,7 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         GITHUB_PROJECTS_TOKEN: ${{ inputs.github-projects-token }}
         ISSUE_NUMBER: ${{ steps.query.outputs.issue_number }}
+        AGENT_NAME: ${{ inputs.agent-name }}
         BOARD_CONFIG_PATH: ${{ inputs.board-config-path }}
         JSON_LOGGING: ${{ inputs.json-logging }}
       run: |
@@ -534,7 +535,7 @@ runs:
         echo "Checking approval for issue #$ISSUE_NUMBER..."
 
         # Capture JSON only, discard stderr logs for clean parsing
-        if APPROVAL_RESULT=$(board-cli --format json check-approval "$ISSUE_NUMBER" 2>/dev/null); then
+        if APPROVAL_RESULT=$(board-cli --format json check-approval "$ISSUE_NUMBER" --agent "$AGENT_NAME" 2>/dev/null); then
           echo "Approval check result: $APPROVAL_RESULT"
 
           APPROVED=$(echo "$APPROVAL_RESULT" | python3 -c "import sys,json; print('true' if json.load(sys.stdin).get('approved') else 'false')" 2>/dev/null || echo "false")
@@ -916,6 +917,10 @@ runs:
             ;;
 
           crush)
+            # Pin the OpenRouter model for both of Crush's roles: it silently
+            # replaces a configured model it does not know with its own default.
+            CRUSH_MODEL_REF="${CRUSH_MODEL:-particle-ai/particle-1}"
+            case "$CRUSH_MODEL_REF" in openrouter/*) ;; *) CRUSH_MODEL_REF="openrouter/$CRUSH_MODEL_REF" ;; esac
             if [ "$USE_DOCKER" = "true" ]; then
               echo "Running Crush in Docker..."
               if timeout "${AGENT_TIMEOUT}m" docker compose -f "$DOCKER_COMPOSE_FILE" run --rm \
@@ -923,14 +928,16 @@ runs:
                 -e PR_TITLE_FILE \
                 -e PR_BODY_FILE \
                 -v "$PR_TITLE_DIR:$PR_TITLE_DIR" \
-                openrouter-agents crush run < "$CONTEXT_FILE"; then
+                openrouter-agents crush run --model "$CRUSH_MODEL_REF" \
+                --small-model "$CRUSH_MODEL_REF" < "$CONTEXT_FILE"; then
                 WORK_COMPLETED="true"
               else
                 AGENT_ERROR="Crush Docker execution failed"
               fi
             elif command -v crush &> /dev/null; then
               echo "Running Crush locally..."
-              if timeout "${AGENT_TIMEOUT}m" crush run < "$CONTEXT_FILE"; then
+              if timeout "${AGENT_TIMEOUT}m" crush run --model "$CRUSH_MODEL_REF" \
+                --small-model "$CRUSH_MODEL_REF" < "$CONTEXT_FILE"; then
                 WORK_COMPLETED="true"
               else
                 AGENT_ERROR="Crush local execution failed"

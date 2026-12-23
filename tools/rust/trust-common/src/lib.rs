@@ -18,6 +18,8 @@
 //!   login as admin, trusted or community. Admins always outrank trusted
 //!   sources, entries are trimmed and blank entries are dropped, so an empty
 //!   or anonymous login is never elevated.
+//!   [`TrustPolicy::comment_level`] also looks at the text: what an agent
+//!   wrote is never admin-level, whoever's token posted it.
 //! - [`Fallback`]: what [`TrustConfig::load`] does when the file is missing
 //!   or invalid. The consumers genuinely differ here, so the policy is an
 //!   explicit parameter rather than a hidden default.
@@ -30,4 +32,4 @@ mod level;
 pub mod source;
 
 pub use config::{AGENTS_CONFIG_FILE, Fallback, TrustConfig, TrustError, find_config_file};
-pub use level::{TrustLevel, TrustPolicy, normalize_login};
+pub use level::{TrustLevel, TrustPolicy, is_agent_written, normalize_login};

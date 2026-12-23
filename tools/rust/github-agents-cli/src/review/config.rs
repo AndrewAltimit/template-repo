@@ -189,6 +189,9 @@ fn find_upwards(name: &str) -> Option<PathBuf> {
 /// A review profile loaded from review-profiles.yaml
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewProfile {
+    /// Key of the profile in the file (set when loaded)
+    #[serde(skip)]
+    pub name: String,
     pub display_name: String,
     pub agent: String,
     #[serde(default)]
@@ -220,7 +223,7 @@ impl ReviewProfile {
         let yaml: ReviewProfilesYaml = serde_norway::from_str(content)
             .map_err(|e| Error::Config(format!("Failed to parse review-profiles.yaml: {}", e)))?;
 
-        yaml.profiles.get(profile_name).cloned().ok_or_else(|| {
+        let profile = yaml.profiles.get(profile_name).cloned().ok_or_else(|| {
             let mut names: Vec<_> = yaml.profiles.keys().cloned().collect();
             names.sort();
             Error::Config(format!(
@@ -228,6 +231,10 @@ impl ReviewProfile {
                 profile_name,
                 names.join(", ")
             ))
+        })?;
+        Ok(Self {
+            name: profile_name.to_string(),
+            ..profile
         })
     }
 }
@@ -295,6 +302,7 @@ profiles:
     instructions: "be careful"
 "#;
         let p = ReviewProfile::from_yaml(yaml, "security").unwrap();
+        assert_eq!(p.name, "security");
         assert_eq!(p.agent, "claude");
         assert_eq!(p.model.as_deref(), Some("claude-opus-5-6"));
         let err = ReviewProfile::from_yaml(yaml, "missing").unwrap_err();

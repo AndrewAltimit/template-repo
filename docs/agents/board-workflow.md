@@ -193,7 +193,7 @@ The workflow does not run lint or tests before opening the pull request. The pro
 
 ### Claim Management
 
-Claims prevent multiple agents from working on the same issue. They are structured issue comments (`[Agent Claim]`, `[Claim Renewal]`, `[Agent Release]`), and the active claim is rebuilt by replaying the last 100 comments in order:
+Claims prevent multiple agents from working on the same issue. They are structured issue comments (`[Agent Claim]`, `[Claim Renewal]`, `[Agent Release]`), and the active claim is rebuilt by replaying the newest 2000 comments in order:
 
 - When two agents claim concurrently, the first comment wins; `claim` re-reads after posting and reports `lost_race` instead of proceeding
 - Claims expire after `work_claims.timeout` seconds without renewal (`ai-agents-board.yml`, default 86400)

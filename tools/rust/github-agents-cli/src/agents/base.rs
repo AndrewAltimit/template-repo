@@ -3,14 +3,11 @@
 //! Defines the core `Agent` trait that all AI agents must implement.
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 use crate::error::Error;
 
 /// Agent capabilities that determine what an agent can do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentCapability {
     /// Can generate code from requirements
     CodeGeneration,
@@ -28,57 +25,53 @@ pub enum AgentCapability {
     TestGeneration,
 }
 
+/// Tools a call may use. Only Claude enforces this; OpenCode and Crush always
+/// have all of theirs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToolAccess {
+    /// Everything, including edits and MCP servers.
+    #[default]
+    Full,
+    /// Commands and file reads, to check claims about the code. No edit tools
+    /// and no MCP servers (commands can still write files).
+    Validate,
+    /// File reads and searches only. For text that nobody approved.
+    ReadOnly,
+}
+
 /// Context provided to an agent for code generation or review.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct AgentContext {
-    /// Issue or PR number being processed
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_number: Option<u64>,
-    /// Issue or PR title
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_title: Option<String>,
-    /// Branch name for the implementation
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub branch_name: Option<String>,
-    /// Mode of operation (e.g., "review", "implement")
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Mode of operation for logs (e.g., "review", "implement")
     pub mode: Option<String>,
-    /// Whether code generation should be suppressed
-    #[serde(default)]
-    pub no_code_generation: bool,
-    /// Repository path
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repo_path: Option<String>,
-    /// Additional custom context
-    #[serde(flatten)]
-    pub extra: HashMap<String, serde_json::Value>,
+    /// Tools the call may use.
+    pub tools: ToolAccess,
 }
 
 impl AgentContext {
-    /// Create a new empty context.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Create a context for implementation.
-    pub fn for_implementation(issue_number: u64, issue_title: &str, branch_name: &str) -> Self {
+    pub fn for_implementation() -> Self {
         Self {
-            issue_number: Some(issue_number),
-            issue_title: Some(issue_title.to_string()),
-            branch_name: Some(branch_name.to_string()),
             mode: Some("implement".to_string()),
             ..Default::default()
         }
     }
 
-    /// Create a context for review.
-    pub fn for_review(issue_number: u64, issue_title: &str) -> Self {
+    /// Create a context for reviews and analysis: the agent answers in text and
+    /// can run commands to validate its findings.
+    pub fn for_review() -> Self {
         Self {
-            issue_number: Some(issue_number),
-            issue_title: Some(issue_title.to_string()),
             mode: Some("review".to_string()),
-            no_code_generation: true,
-            ..Default::default()
+            tools: ToolAccess::Validate,
+        }
+    }
+
+    /// Create a context for reading text written by strangers that no approver
+    /// has looked at: no commands.
+    pub fn for_unapproved_text() -> Self {
+        Self {
+            mode: Some("refinement".to_string()),
+            tools: ToolAccess::ReadOnly,
         }
     }
 }
@@ -124,7 +117,8 @@ pub trait Agent: Send + Sync {
     ///
     /// Generated code or response as a string.
     ///
-    /// Review-only callers pass [`AgentContext::for_review`].
+    /// Callers that only want text pass [`AgentContext::for_review`] or
+    /// [`AgentContext::for_unapproved_text`].
     async fn generate_code(&self, prompt: &str, context: &AgentContext) -> Result<String, Error>;
 }
 
@@ -134,20 +128,15 @@ mod tests {
 
     #[test]
     fn test_agent_context_for_implementation() {
-        let ctx = AgentContext::for_implementation(42, "Fix bug", "fix-bug-42");
-        assert_eq!(ctx.issue_number, Some(42));
-        assert_eq!(ctx.issue_title, Some("Fix bug".to_string()));
-        assert_eq!(ctx.branch_name, Some("fix-bug-42".to_string()));
+        let ctx = AgentContext::for_implementation();
         assert_eq!(ctx.mode, Some("implement".to_string()));
-        assert!(!ctx.no_code_generation);
+        assert_eq!(ctx.tools, ToolAccess::Full);
     }
 
     #[test]
     fn test_agent_context_for_review() {
-        let ctx = AgentContext::for_review(123, "Review PR");
-        assert_eq!(ctx.issue_number, Some(123));
-        assert_eq!(ctx.issue_title, Some("Review PR".to_string()));
+        let ctx = AgentContext::for_review();
         assert_eq!(ctx.mode, Some("review".to_string()));
-        assert!(ctx.no_code_generation);
+        assert_eq!(ctx.tools, ToolAccess::Validate);
     }
 }

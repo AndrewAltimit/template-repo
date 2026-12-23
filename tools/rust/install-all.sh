@@ -61,8 +61,8 @@ list_tools() {
             "automation-cli")      desc="CI/CD orchestration and automation CLI" ;;
             "board-manager")       desc="GitHub project board operations" ;;
             "code-review-processor") desc="Processor for AgentCore code review responses" ;;
-            "gh-validator")        desc="GitHub CLI wrapper with secret masking" ;;
-            "git-guard")           desc="Git wrapper requiring sudo for dangerous ops" ;;
+            "gh-validator")        desc="GitHub CLI wrapper masking secrets in posts" ;;
+            "git-guard")           desc="Git wrapper blocking force pushes and hook skipping" ;;
             "github-agents-cli")   desc="AI agent CLI for issue/PR automation" ;;
             "markdown-link-checker") desc="Fast concurrent markdown link validator" ;;
             "pr-monitor")          desc="PR monitoring for comments and reviews" ;;
@@ -120,21 +120,8 @@ main() {
     done
     echo ""
 
-    # Ensure ~/.local/bin exists and is in PATH
+    # Ensure ~/.local/bin exists
     mkdir -p "${HOME}/.local/bin"
-
-    # Build wrapper-common first (shared dependency for git-guard and gh-validator)
-    local wrapper_common_dir="${SCRIPT_DIR}/wrapper-common"
-    if [ -d "$wrapper_common_dir" ]; then
-        print_header "Building wrapper-common (shared library)"
-        cd "$wrapper_common_dir"
-        if cargo build --release 2>&1; then
-            echo -e "${GREEN}wrapper-common built successfully${NC}"
-        else
-            echo -e "${YELLOW}wrapper-common build failed (wrappers may fail to build)${NC}"
-        fi
-        cd "$SCRIPT_DIR"
-    fi
 
     local success=0
     local failed=0

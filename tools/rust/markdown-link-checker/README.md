@@ -18,10 +18,11 @@ hook). The code-quality MCP server runs it with `--json`.
 - **Local links**: relative paths, `/repo-root` paths, percent-encoded names
   (`my%20file.md`), `?query` suffixes, directories. On Windows and macOS it
   also catches links whose case differs from the file on disk, which work
-  locally but break on GitHub.
+  locally but break on GitHub. Backslash and drive-letter paths are always
+  reported.
 - **Anchor validation** using GitHub's slug rules, including duplicate
-  headings (`#details-1`), HTML `id`/`name` targets, `#top`, the
-  `user-content-` prefix, and a "did you mean" hint for near misses.
+  headings (`#details-1`), HTML headings (`<h1>`), HTML `id`/`name` targets,
+  `#top`, the `user-content-` prefix, and a "did you mean" hint for near misses.
   Directory links are checked against their README. Fragments into
   non-markdown files (`code.rs#L10`) are accepted.
 - **External links**: each unique URL is requested once across all files

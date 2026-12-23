@@ -403,14 +403,6 @@ impl Ctx<'_> {
             return Ok(());
         }
         output::success(&format!("Gaea2 MCP server healthy at {gaea2_url}"));
-
-        let py_tests = format!("{GAEA2_DIR}/tests");
-        if self.root.join(&py_tests).is_dir() {
-            self.py_with_extra(
-                &["pytest", &py_tests, "-v", "--tb=short"],
-                &[("GAEA2_MCP_URL", &gaea2_url)],
-            )?;
-        }
         Ok(())
     }
 

@@ -23,7 +23,7 @@ Every job below starts only when the repository variable `ENABLE_AGENTS` is exac
 |-------|---------|----------|
 | Claude | `claude --print --dangerously-skip-permissions` | Always the runner host, as the runner user |
 | OpenCode | `opencode run --standalone -m openrouter/<model>` | Host, or the `openrouter-agents` container |
-| Crush | `crush run` | Host, or the `openrouter-agents` container |
+| Crush | `crush run --model openrouter/<model> --small-model openrouter/<model>` | Host, or the `openrouter-agents` container |
 | OpenRouter | HTTP API call | Text only, no tools |
 
 The board worker uses the container for OpenCode and Crush only when `use-docker` is true. It is false by default for scheduled and manual runs. The container has no outbound network filter, does not include `git-guard`, and still contains the real `gh` at `/usr/bin/gh`.

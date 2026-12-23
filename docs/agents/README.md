@@ -190,7 +190,7 @@ cd tools/rust/github-agents-cli && cargo build --release
 cd tools/rust/board-manager && cargo build --release
 cd tools/rust/pr-monitor && cargo build --release
 cd tools/rust/markdown-link-checker && cargo build --release
-cd tools/rust/code-parser && cargo build --release
+cd tools/rust/code-parser && cargo test   # library, no binary
 cd tools/rust/automation-cli && cargo build --release
 
 # Local runs ignore ENABLE_AGENTS and use your own credentials
@@ -208,9 +208,9 @@ github-agents refinement-monitor
 github-agents analyze --agents claude --dry-run
 
 # Board operations
-board-manager query          # Get ready work
-board-manager claim 123      # Claim an issue
-board-manager release 123    # Release a claim
+board-manager ready                        # Get ready work
+board-manager claim 123 --agent claude     # Claim an issue
+board-manager release 123 --agent claude   # Release a claim
 
 # PR feedback monitoring (used during development)
 pr-monitor 123               # Monitor PR #123 for admin/review comments

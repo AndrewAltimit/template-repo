@@ -76,7 +76,10 @@ pub(crate) async fn run_review_cli(
     tracing::info!("Calling {} CLI (timeout {}s)", name, timeout.as_secs());
     let output = run_with_timeout(name, cmd, stdin, timeout)
         .await
-        .map_err(|e| Error::Config(format!("{} CLI failed: {}", name, e)))?;
+        .map_err(|e| match e {
+            Error::Interrupted => e,
+            e => Error::Config(format!("{} CLI failed: {}", name, e)),
+        })?;
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     if !output.status.success() {
@@ -137,7 +140,10 @@ pub async fn select_agent_with_model(
             Some(m) => opencode::OpenCodeAgent::with_model(m),
             None => opencode::OpenCodeAgent::new(),
         }),
-        "crush" => Box::new(crush::CrushAgent::new()),
+        "crush" => Box::new(match model {
+            Some(m) => crush::CrushAgent::with_model(m),
+            None => crush::CrushAgent::new(),
+        }),
         "openrouter" => Box::new(match model {
             Some(m) => openrouter::OpenRouterAgent::with_model(m),
             None => openrouter::OpenRouterAgent::new(),

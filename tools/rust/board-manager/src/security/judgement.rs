@@ -305,6 +305,38 @@ const PIPELINE_SUCCESS_INDICATORS: &[&str] = &[
     "job completed successfully",
 ];
 
+/// Failure wording in a pipeline status, once "0 failed" and "no errors" have
+/// been removed.
+static PIPELINE_FAILURE: LazyLock<Regex> =
+    LazyLock::new(|| compile_one(r"\b(?:fail\w*|errors?|errored|cancelled|timed.out)\b"));
+static NO_FAILURES: LazyLock<Regex> =
+    LazyLock::new(|| compile_one(r"\b(?:0|no|without)\s+(?:\w+\s+)?(?:fail\w*|errors?)\b"));
+
+/// Whether the context shows a pipeline that succeeded as a whole. A single
+/// green job proves nothing about a claim if another job failed.
+fn pipeline_succeeded(context: &AssessmentContext) -> bool {
+    let status = context
+        .pipeline_status
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
+    if PIPELINE_FAILURE.is_match(&NO_FAILURES.replace_all(&status, " ")) {
+        return false;
+    }
+    let mut any_job_passed = false;
+    for result in context.job_results.values() {
+        match result.to_lowercase().as_str() {
+            "success" | "passed" | "completed" => any_job_passed = true,
+            "skipped" | "neutral" => {},
+            _ => return false,
+        }
+    }
+    any_job_passed
+        || PIPELINE_SUCCESS_INDICATORS
+            .iter()
+            .any(|ind| status.contains(ind))
+}
+
 /// Confidence thresholds.
 const HIGH_CONFIDENCE_THRESHOLD: f64 = 0.85;
 const MEDIUM_CONFIDENCE_THRESHOLD: f64 = 0.6;
@@ -334,6 +366,10 @@ impl AgentJudgement {
         review_comment: &str,
         context: &AssessmentContext,
     ) -> Option<String> {
+        // A green pipeline says nothing about a security finding.
+        if any_match(&SECURITY_PATTERNS, review_comment) {
+            return None;
+        }
         let comment = review_comment.to_lowercase();
         let kind = if any_match(&VERSION_ROLLBACK_PATTERNS, &comment) {
             FalsePositiveKind::VersionRollback
@@ -345,20 +381,7 @@ impl AgentJudgement {
             return None;
         };
 
-        let pipeline_status = context
-            .pipeline_status
-            .as_deref()
-            .unwrap_or_default()
-            .to_lowercase();
-        let pipeline_succeeded = PIPELINE_SUCCESS_INDICATORS
-            .iter()
-            .any(|ind| pipeline_status.contains(ind))
-            || context.job_results.values().any(|result| {
-                matches!(
-                    result.to_lowercase().as_str(),
-                    "success" | "passed" | "completed"
-                )
-            });
+        let pipeline_succeeded = pipeline_succeeded(context);
 
         match kind {
             FalsePositiveKind::VersionRollback => {
@@ -803,6 +826,44 @@ mod tests {
         assert!(result.is_false_positive);
         assert!(!result.should_auto_fix);
         assert_eq!(result.category, FixCategory::FalsePositive);
+    }
+
+    #[test]
+    fn failed_job_or_status_is_not_pipeline_success() {
+        let dismissed = |status: Option<&str>, jobs: &[(&str, &str)]| {
+            let context = AssessmentContext {
+                pipeline_status: status.map(String::from),
+                job_results: jobs
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+                ..Default::default()
+            };
+            AgentJudgement
+                .assess_fix("This will fail at runtime", &context)
+                .is_false_positive
+        };
+        assert!(!dismissed(
+            None,
+            &[("lint", "success"), ("test", "failure")]
+        ));
+        assert!(!dismissed(Some("tests passed, build failed"), &[]));
+        assert!(dismissed(
+            None,
+            &[("lint", "success"), ("deploy", "skipped")]
+        ));
+        assert!(dismissed(Some("120 tests passed, 0 failed"), &[]));
+    }
+
+    #[test]
+    fn security_findings_are_never_dismissed() {
+        let context = AssessmentContext {
+            pipeline_status: Some("All tests passed".into()),
+            ..Default::default()
+        };
+        let result = AgentJudgement.assess_fix("SQL injection here could crash the app", &context);
+        assert!(!result.is_false_positive);
+        assert_eq!(result.category, FixCategory::SecurityVulnerability);
     }
 
     #[test]

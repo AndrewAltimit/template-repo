@@ -2,7 +2,7 @@
 //!
 //! Every path goes through [`crate::path::sanitize`] and is then resolved against the
 //! canonical base directory; existing symlinks along the way must point back inside
-//! the base. Files are written atomically (temp file + rename) so an interrupted run
+//! the base, and not into a `.git` directory. Files are written atomically (temp file + rename) so an interrupted run
 //! never leaves a half-written file, and existing permissions are preserved.
 //!
 //! A time-of-check/time-of-use race with a concurrent process swapping directories
@@ -22,7 +22,7 @@ use crate::block::CodeBlock;
 use crate::diff::{self, FilePatch};
 use crate::edit::{self, EditInstruction};
 use crate::error::{CodeParserError, Result};
-use crate::path::sanitize;
+use crate::path::{is_git_dir, sanitize};
 
 /// Options controlling how changes are applied.
 #[derive(Debug, Clone, Copy, Default)]
@@ -158,8 +158,9 @@ pub(crate) fn apply_edits(
 struct Session {
     root: PathBuf,
     opts: ApplyOptions,
-    /// Content written earlier in this run (`None` = deleted), so later operations
-    /// see earlier ones even in a dry run.
+    /// Dry runs only: content "written" earlier in this run (`None` = deleted), so
+    /// later operations see earlier ones. Real runs read the disk, which also stays
+    /// correct when two paths name one file (symlinks, case-insensitive systems).
     overlay: HashMap<PathBuf, Option<String>>,
     report: ApplyReport,
 }
@@ -204,8 +205,15 @@ impl Session {
                     let target = fs::canonicalize(&path).map_err(|_| {
                         CodeParserError::PathTraversal(format!("{raw} (dangling symlink)"))
                     })?;
-                    if !target.starts_with(&self.root) {
-                        warn!("Symlink escapes base directory: {}", path.display());
+                    let inside = target.strip_prefix(&self.root).is_ok_and(|rel| {
+                        !rel.components()
+                            .any(|c| is_git_dir(&c.as_os_str().to_string_lossy()))
+                    });
+                    if !inside {
+                        warn!(
+                            "Symlink leaves the base directory or enters .git: {}",
+                            path.display()
+                        );
                         return Err(CodeParserError::PathTraversal(raw.to_string()));
                     }
                 },
@@ -235,10 +243,15 @@ impl Session {
             Some(_) => ApplyStatus::Modified,
             None => ApplyStatus::Created,
         };
-        if !self.opts.dry_run {
+        if self.opts.dry_run {
+            self.overlay.insert(path.to_path_buf(), Some(content));
+        } else if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            // Write through the link (`resolve` checked its target); renaming over
+            // it would replace the link with a regular file.
+            atomic_write(&fs::canonicalize(path)?, &content)?;
+        } else {
             atomic_write(path, &content)?;
         }
-        self.overlay.insert(path.to_path_buf(), Some(content));
         Ok(status)
     }
 
@@ -246,10 +259,11 @@ impl Session {
         if self.read(path)?.is_none() {
             return Ok(ApplyStatus::Failed("file does not exist".to_string()));
         }
-        if !self.opts.dry_run {
+        if self.opts.dry_run {
+            self.overlay.insert(path.to_path_buf(), None);
+        } else {
             fs::remove_file(path)?;
         }
-        self.overlay.insert(path.to_path_buf(), None);
         Ok(ApplyStatus::Deleted)
     }
 
@@ -329,11 +343,21 @@ impl Session {
         let updated = patch.apply(&original)?;
 
         if patch.is_deletion() {
+            if !updated.trim().is_empty() {
+                return Err(CodeParserError::InvalidPatch(format!(
+                    "deletion patch does not remove all of {src_rel}"
+                )));
+            }
             let status = self.delete(&src_path)?;
             self.record(src_rel, status);
             return Ok(());
         }
         let (dst_rel, dst_path) = self.resolve(patch.new_path.as_deref().unwrap_or_default())?;
+        if patch.is_rename() && self.read(&dst_path)?.is_some() {
+            return Err(CodeParserError::InvalidPatch(format!(
+                "cannot rename {src_rel}: {dst_rel} already exists"
+            )));
+        }
         let status = self.write(&dst_path, updated)?;
         self.record(dst_rel, status);
         if patch.is_rename() {

@@ -61,11 +61,11 @@ impl AgentType {
 pub struct IterationCheckResult {
     /// Current iteration count for this agent type.
     pub iteration_count: u32,
-    /// Base maximum iterations (before [CONTINUE] multipliers).
+    /// Base maximum iterations (before `[CONTINUE]` multipliers).
     pub max_iterations: u32,
-    /// Effective maximum after applying [CONTINUE] multipliers.
+    /// Effective maximum after applying `[CONTINUE]` multipliers.
     pub effective_max: u32,
-    /// Number of [CONTINUE] commands found from admins.
+    /// Number of `[CONTINUE]` commands found from admins.
     pub continue_count: u32,
     /// Whether the current iteration exceeds the effective max.
     pub exceeded_max: bool,

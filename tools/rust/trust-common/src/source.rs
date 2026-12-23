@@ -93,14 +93,9 @@ pub fn is_modified_in_pr(path: impl AsRef<Path>) -> bool {
         .unwrap_or(true)
 }
 
-/// Read `name` in `dir` from the PR base branch. A file absent on the base
-/// branch is reported as `NotFound` so callers fall back to their defaults.
-fn read_from_base(
-    dir: &Path,
-    name: &str,
-    base: &str,
-    warn: &mut dyn FnMut(&str),
-) -> io::Result<String> {
+/// `name` in `dir` as of the PR base branch; `Ok(Err(_))` carries git's
+/// message when the branch (or the file on it) is not available.
+fn show_base(dir: &Path, name: &str, base: &str) -> io::Result<Result<String, String>> {
     // `./` makes the path relative to `dir` rather than the repository root.
     let spec = format!("origin/{base}:./{name}");
     let output = Command::new("git")
@@ -108,43 +103,67 @@ fn read_from_base(
         .arg(dir)
         .args(["show", &spec])
         .output()?;
-    if !output.status.success() {
-        warn(&format!(
-            "{name} does not exist on base branch '{base}': {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("{name} not present on base branch"),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    })
 }
 
 /// Read a configuration file, preferring the base-branch version when the
 /// current PR modifies it.
 ///
-/// When the comparison is inconclusive (for example the file lives outside
-/// the repository) the local file is used, with a warning, so tools keep
-/// working on unusual clones. `warn` receives these diagnostics.
+/// - Modified by the PR: the base version. A file absent on the base branch
+///   is reported as `NotFound` so callers fall back to their defaults.
+/// - Comparison inconclusive (a shallow clone has no merge base): the base
+///   version if it can be read, since the PR may have changed the file.
+/// - Base version not readable either (no `origin/<base>`, or the file lives
+///   outside the repository): the working-tree file, with a warning, so
+///   tools keep working on unusual clones. **This case trusts the checkout.**
+///
+/// `warn` receives these diagnostics.
 pub fn read_trusted_file(path: &Path, warn: &mut dyn FnMut(&str)) -> io::Result<String> {
-    if let Some(base) = base_ref()
-        && let Some((dir, name)) = split(path)
-    {
-        match modification_status(&dir, &name, &base) {
-            Some(true) => {
+    if let Some(base) = base_ref() {
+        read_with_base(path, &base, warn)
+    } else {
+        std::fs::read_to_string(path)
+    }
+}
+
+fn read_with_base(path: &Path, base: &str, warn: &mut dyn FnMut(&str)) -> io::Result<String> {
+    let Some((dir, name)) = split(path) else {
+        return std::fs::read_to_string(path);
+    };
+    match modification_status(&dir, &name, base) {
+        Some(false) => {},
+        Some(true) => {
+            warn(&format!(
+                "{} is modified by this PR; using the version from base branch '{base}'",
+                path.display()
+            ));
+            return show_base(&dir, &name, base)?.map_err(|e| {
                 warn(&format!(
-                    "{} is modified by this PR; using the version from base branch '{base}'",
+                    "{name} does not exist on base branch '{base}': {e}"
+                ));
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{name} not present on base branch"),
+                )
+            });
+        },
+        None => {
+            if let Ok(Ok(content)) = show_base(&dir, &name, base) {
+                warn(&format!(
+                    "Could not compare {} against base branch '{base}'; using the base version",
                     path.display()
                 ));
-                return read_from_base(&dir, &name, &base, warn);
-            },
-            Some(false) => {},
-            None => warn(&format!(
+                return Ok(content);
+            }
+            warn(&format!(
                 "Could not compare {} against base branch '{base}'; using working tree copy",
                 path.display()
-            )),
-        }
+            ));
+        },
     }
     std::fs::read_to_string(path)
 }
@@ -322,6 +341,68 @@ mod tests {
             read_trusted_file_with_imports(&root.join("CLAUDE.md"), &mut |_: &str| warned = true)
                 .unwrap();
         assert_eq!(out, "@link.md\n");
+        assert!(warned);
+    }
+
+    /// Repository whose `origin/main` has `.agents.yaml` = "base" and whose
+    /// checkout is `branch_from` + a commit with `.agents.yaml` = "pr".
+    fn pr_repo(orphan: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "user.name=x", "-c", "user.email=x@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+        };
+        let file = dir.path().join(".agents.yaml");
+        git(&["init", "-q"]);
+        std::fs::write(&file, "base").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let branch = if orphan { "--orphan" } else { "-b" };
+        git(&["checkout", "-q", branch, "pr"]);
+        std::fs::write(&file, "pr").unwrap();
+        std::fs::write(dir.path().join("new.yaml"), "pr").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "pr"]);
+        dir
+    }
+
+    #[test]
+    fn modified_file_is_read_from_base() {
+        let dir = pr_repo(false);
+        let mut warnings = 0;
+        let mut warn = |_: &str| warnings += 1;
+        let path = dir.path().join(".agents.yaml");
+        assert_eq!(read_with_base(&path, "main", &mut warn).unwrap(), "base");
+        // Added by the PR: absent, not trusted.
+        let err = read_with_base(&dir.path().join("new.yaml"), "main", &mut warn).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(warnings, 3);
+    }
+
+    #[test]
+    fn missing_merge_base_does_not_trust_the_pr() {
+        // Unrelated histories, as in a shallow clone: `origin/main...HEAD`
+        // fails, and the PR's copy used to be read.
+        let dir = pr_repo(true);
+        let path = dir.path().join(".agents.yaml");
+        assert_eq!(
+            modification_status(dir.path(), ".agents.yaml", "main"),
+            None
+        );
+        assert_eq!(read_with_base(&path, "main", &mut |_| {}).unwrap(), "base");
+        // No base branch at all: working tree, with a warning.
+        let mut warned = false;
+        let text = read_with_base(&path, "gone", &mut |m: &str| {
+            warned = m.contains("working tree copy");
+        });
+        assert_eq!(text.unwrap(), "pr");
         assert!(warned);
     }
 

@@ -171,11 +171,10 @@ The tech lead has access to persistent memory via the AgentCore Memory system. U
 
 ```python
 # Before implementing, retrieve relevant context
-memory_context = await memory.build_context_prompt(
-    task_description=f"Implement: {issue_title}\n{issue_body[:500]}",
-    include_patterns=True,      # Get codebase patterns
-    include_conventions=True,   # Get coding standards
-    include_similar=True,       # Get similar past issues
+# (agentcore-memory MCP tool; repeat for codebase/conventions)
+memory_context = search_memories(
+    query=f"{issue_title}\n{issue_body[:500]}",
+    namespace="codebase/patterns",
 )
 
 # Use context to guide implementation

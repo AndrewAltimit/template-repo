@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn test_agent_comment_posted_with_admin_token_is_ignored() {
         for body in [
-            "## Review Response Agent (Iteration 1)\n<!-- agent-metadata:type=review-fix:iteration=1 -->\n\nDone",
+            "## Review feedback addressed in abc1234\n<!-- agent-metadata:type=review-fix:iteration=1 -->\n\n### Accepted\n1. Bound the loop",
             "<!-- agent-metadata:type=failure-fix:iteration=2 -->\nFixed lint",
             "Addressed feedback\n<!-- ai-agent-claude-response:2026-01-08-12-34-56 -->",
             "Summary of changes\n\nGenerated with [Claude Code](https://claude.com/claude-code)",
@@ -806,10 +806,10 @@ mod tests {
 
     #[test]
     fn test_review_response_agent_not_classified_as_review() {
-        // Review Response Agent comments are responses, not reviews.
+        // Comments from `automation-cli review respond` are responses, not reviews.
         let comment = make_comment(
             "github-actions[bot]",
-            "## Review Response Agent (Iteration 1)\n<!-- agent-metadata:type=review-fix:iteration=1 -->\n\n**Status:** Changes committed, pushing...",
+            "## Review feedback addressed in abc1234\n<!-- agent-metadata:type=review-fix:iteration=1 -->\n\nRead the Claude Security Review of commit `def5678`.\n\n### Accepted\n1. Bound the loop",
         );
         let classification = classify(&comment, "AndrewAltimit");
 
@@ -959,7 +959,7 @@ mod tests {
 
         let mut later_fix = make_comment(
             "AndrewAltimit",
-            "## Review Response Agent (Iteration 1)\n<!-- agent-metadata:type=review-fix:iteration=1 -->",
+            "## Review feedback addressed in abc1234\n<!-- agent-metadata:type=review-fix:iteration=1 -->",
         );
         later_fix.created_at = review.created_at + Duration::minutes(3);
 
@@ -1031,6 +1031,8 @@ mod tests {
             "## PR Validation Results\n| Claude security-review | pass |",
             "## PR Validation Results\n| Openrouter review | pass |",
             "## Review Response Agent (Iteration 5)",
+            "## Review feedback addressed in abc1234",
+            "## Review feedback: no changes made\n\n*Automated response to the AI reviews, iteration 2.*",
             "I just got a review from openrouter",
             "random comment",
             "## Code Review Summary",

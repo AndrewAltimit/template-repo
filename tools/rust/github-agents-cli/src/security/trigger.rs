@@ -38,15 +38,20 @@ static TRIGGER_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid trigger regex")
 });
 
-/// Any bracketed keyword that could be interpreted as a command by this tool
-/// or by the iteration tracker (`[CONTINUE]`).
+/// Any bracketed keyword that could be interpreted as a command by this
+/// tool, by the iteration tracker (`[CONTINUE]`) or by board-manager (claim
+/// comments, whose author is trusted when the agent posts them).
 static COMMAND_KEYWORD_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\[(Approved|Review|Close|Summarize|Debug|Continue)\]")
-        .expect("valid keyword regex")
+    Regex::new(
+        r"(?i)\[(Approved|Review|Close|Summarize|Debug|Continue|Agent Claim|Claim Renewal|Agent Release)\]",
+    )
+    .expect("valid keyword regex")
 });
 
+/// HTML comments. An unterminated one hides the rest of the text on GitHub,
+/// so it does here too.
 static HTML_COMMENT_PATTERN: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->").expect("valid html comment regex"));
+    LazyLock::new(|| Regex::new(r"(?s)<!--.*?(?:-->|\z)").expect("valid html comment regex"));
 
 static INLINE_CODE_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(`+)[^`]*?(?:`+)").expect("valid inline code regex"));
@@ -60,29 +65,35 @@ pub struct ParsedTrigger {
     pub agent: Option<String>,
 }
 
+/// Leading code-fence run (3 or more of the same `` ` `` or `~`) of a line:
+/// the character, the run length, and whether text follows it.
+fn fence_run(line: &str) -> Option<(char, usize, bool)> {
+    let c = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = line.chars().take_while(|x| *x == c).count();
+    (len >= 3).then(|| (c, len, !line[len..].trim().is_empty()))
+}
+
 /// Return the text of a comment that is eligible to carry directives.
 ///
 /// Removes HTML comments, fenced code blocks (``` and ~~~), blockquote lines
-/// and inline code spans.
+/// and inline code spans. As in CommonMark, a fence closes only on a run of
+/// the same character at least as long as the opener with nothing after it.
 pub fn directive_text(text: &str) -> String {
     let without_html = HTML_COMMENT_PATTERN.replace_all(text, " ");
 
     let mut out = String::with_capacity(without_html.len());
-    let mut fence: Option<&str> = None;
+    let mut fence: Option<(char, usize)> = None;
     for line in without_html.lines() {
         let trimmed = line.trim_start();
-        if let Some(open) = fence {
-            if trimmed.starts_with(open) {
+        let run = fence_run(trimmed);
+        if let Some((open, open_len)) = fence {
+            if matches!(run, Some((c, len, false)) if c == open && len >= open_len) {
                 fence = None;
             }
             continue;
         }
-        if trimmed.starts_with("```") {
-            fence = Some("```");
-            continue;
-        }
-        if trimmed.starts_with("~~~") {
-            fence = Some("~~~");
+        if let Some((c, len, _)) = run {
+            fence = Some((c, len));
             continue;
         }
         if trimmed.starts_with('>') {
@@ -123,14 +134,16 @@ pub fn is_trigger_response(body: &str) -> bool {
     body.contains(TRIGGER_RESPONSE_MARKER) || body.trim_start().starts_with(LEGACY_AGENT_PREFIX)
 }
 
-/// Escape any command keyword in untrusted (agent/LLM) output so it renders
-/// identically in Markdown but can no longer be parsed as a trigger.
+/// Escape command keywords and HTML comment openers in untrusted text (model
+/// output, or issue/PR text we repost) so it renders identically in Markdown
+/// but can no longer be parsed as a trigger or as one of the hidden markers
+/// (review state, iteration counts, fingerprints) our tools trust.
 ///
-/// `[Approved]` becomes `\[Approved\]`.
+/// `[Approved]` becomes `\[Approved\]` and `<!--` becomes `<\!--`.
 pub fn neutralize_triggers(text: &str) -> String {
     COMMAND_KEYWORD_PATTERN
         .replace_all(text, r"\[$1\]")
-        .into_owned()
+        .replace("<!--", r"<\!--")
 }
 
 /// Whether `login` looks like a GitHub App / bot account.
@@ -213,6 +226,16 @@ mod tests {
     }
 
     #[test]
+    fn longer_fence_is_not_closed_by_a_nested_one() {
+        let text = "````md\n```\n[Approved][Claude]\n```\n````";
+        assert_eq!(parse_trigger(text), None);
+        // A run with an info string opens a block but never closes one
+        assert_eq!(parse_trigger("```\n```rust\n[Approved]\n```"), None);
+        let text = "````\n```\n````\n[Approved][Claude]";
+        assert_eq!(parse_trigger(text), trig("approved", Some("claude")));
+    }
+
+    #[test]
     fn ignores_triggers_in_blockquotes() {
         assert_eq!(parse_trigger("> [Approved][Claude]\nI disagree"), None);
         assert_eq!(parse_trigger("  > nested [Approved]"), None);
@@ -222,6 +245,18 @@ mod tests {
     fn ignores_triggers_in_html_comments() {
         assert_eq!(parse_trigger("<!-- [Approved][Claude] -->"), None);
         assert_eq!(parse_trigger("<!--\n[Approved]\n-->visible"), None);
+        assert_eq!(parse_trigger("text <!-- never closed\n[Approved]"), None);
+    }
+
+    #[test]
+    fn neutralize_breaks_hidden_markers_and_claims() {
+        let out = neutralize_triggers(
+            "<!-- claude-review-marker:commit:abcdef1 --> **[Agent Claim]** [Claim Renewal]",
+        );
+        assert_eq!(
+            out,
+            r"<\!-- claude-review-marker:commit:abcdef1 --> **\[Agent Claim\]** \[Claim Renewal\]"
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use tracing::debug;
 
 use crate::approval::author_key;
+use crate::error::BoardError;
 use crate::models::{AgentClaim, ReleaseReason, same_agent};
 
 /// Claim comment marker.
@@ -33,13 +34,35 @@ pub fn claim_comment(agent: &str, session_id: &str, now: DateTime<Utc>, timeout:
     format!(
         "{}\n\nAgent: `{}`\nStarted: `{}`\nSession ID: `{}`\n\n\
          Claiming this issue for implementation. If this agent goes MIA, \
-         this claim expires after {} hours.",
+         this claim expires after {}.",
         CLAIM_PREFIX,
         agent,
         now.to_rfc3339(),
         session_id,
-        timeout / 3600
+        format_duration(timeout)
     )
+}
+
+/// `24 hours`, or minutes when the value is not a whole number of hours.
+pub fn format_duration(secs: i64) -> String {
+    if secs % 3600 == 0 {
+        format!("{} hours", secs / 3600)
+    } else {
+        format!("{} minutes", secs / 60)
+    }
+}
+
+/// Validate an agent name or session ID before it goes into a claim comment.
+/// The comment is parsed back line by line, so an empty value or one with
+/// backticks or line breaks would produce a claim nobody can read.
+pub fn comment_value<'a>(what: &str, value: &'a str) -> Result<&'a str, BoardError> {
+    let value = value.trim();
+    if value.is_empty() || value.contains(|c: char| c == '`' || c.is_control()) {
+        return Err(BoardError::Validation(format!(
+            "{what} must not be empty or contain backticks or control characters"
+        )));
+    }
+    Ok(value)
 }
 
 /// Build a renewal comment body.
@@ -105,14 +128,22 @@ fn parse_time(s: &str) -> Option<DateTime<Utc>> {
 
 /// Parse one comment into a claim event.
 ///
+/// The marker must open the comment (after the robot emoji that older versions
+/// put there). A trusted author who quotes or reports a claim comment further
+/// down in a text does not claim or release anything.
+///
 /// `created_at` is the server-side comment timestamp; it is preferred over the
 /// timestamp written in the body because it cannot be forged or skewed.
 pub fn parse_event(body: &str, created_at: Option<DateTime<Utc>>) -> Option<ClaimEvent> {
-    let (kind, time_key) = if body.contains(RELEASE_PREFIX) {
+    let start = body.trim_start();
+    let start = start
+        .strip_prefix('\u{1F916}')
+        .map_or(start, str::trim_start);
+    let (kind, time_key) = if start.starts_with(RELEASE_PREFIX) {
         (EventKind::Release, "Released:")
-    } else if body.contains(RENEWAL_PREFIX) {
+    } else if start.starts_with(RENEWAL_PREFIX) {
         (EventKind::Renewal, "Renewed:")
-    } else if body.contains(CLAIM_PREFIX) {
+    } else if start.starts_with(CLAIM_PREFIX) {
         (EventKind::Claim, "Started:")
     } else {
         return None;
@@ -280,6 +311,25 @@ mod tests {
         );
         // No usable timestamp at all.
         assert!(parse_event("**[Agent Claim]**\nAgent: `x`\nSession ID: `s`", None).is_none());
+    }
+
+    #[test]
+    fn marker_must_open_the_comment() {
+        let now = t("2024-01-15T10:00:00Z");
+        let release = release_comment_for("claude", ReleaseReason::Completed, now);
+        assert!(parse_event(&format!("The log shows:\n\n{release}"), None).is_none());
+        assert!(parse_event(&format!("> {release}"), None).is_none());
+        assert!(parse_event(&format!("\u{1F916} {release}"), None).is_some());
+    }
+
+    #[test]
+    fn comment_values_are_validated() {
+        assert_eq!(comment_value("session", " run-1 ").unwrap(), "run-1");
+        for bad in ["", "  ", "a`b", "a\nb"] {
+            assert!(comment_value("session", bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(format_duration(86400), "24 hours");
+        assert_eq!(format_duration(1800), "30 minutes");
     }
 
     #[test]

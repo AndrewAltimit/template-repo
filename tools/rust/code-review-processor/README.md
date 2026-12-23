@@ -21,7 +21,7 @@ AgentCore            code-review-processor                   GitHub / git
 +-----------+        +-------------------------------+       +-----------+
 ```
 
-Used by `.github/workflows/agentcore-code-review.yml`. Built in CI by `pr-validation.yml` and `main-ci.yml`
+Used by `.github/workflows/agentcore-code-review.yml`. Tested in CI by `pr-validation.yml` and `main-ci.yml`, built for releases by `release.yml`
 (released as `code-review-processor-linux-x64`).
 
 ## Installation

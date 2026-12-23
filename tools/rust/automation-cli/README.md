@@ -71,7 +71,7 @@ File discovery for `yaml-lint`, `json-lint` and `lint-shell` skips `.git`, `targ
 |--------|-----------|--------|
 | `econ-` | `packages/economic_agents` | `fmt clippy test build deny doc coverage full` |
 | `mcp-` | `tools/mcp/mcp_core_rust` | `fmt clippy test build deny doc full` |
-| `bio-` | `packages/bioforge` (+ `tools/mcp/mcp_bioforge` for fmt/clippy/build) | `fmt clippy test build deny full` |
+| `bio-` | `packages/bioforge` (+ `tools/mcp/mcp_bioforge` for fmt/clippy/test/build) | `fmt clippy test build deny full` |
 | `sleeper-` | `packages/sleeper_agents` | `fmt clippy test build deny full` |
 | `tamper-` | `packages/tamper_briefcase` (host crates only; aarch64 crates skipped) | `fmt clippy test build deny full` |
 | `sprite-` | `tools/mcp/mcp_sprite_sheet` | `fmt clippy test build full` |
@@ -91,6 +91,7 @@ Checks, without running anything in Docker:
 - every workspace directory, the tamper host crates, and `tools/mcp/mcp_bioforge` exist; crate groups are non-empty
 - paths used by the test stages exist (Python test dirs, `tools/mcp/mcp_gaea2`)
 - every `run-ci.sh <stage>`, `automation-cli ci run <stage>`, `run-lint-stage.sh <mode>` and `automation-cli lint <mode>` reference in `*.md`, `*.yml`, `*.yaml` and `*.sh` files resolves (lines starting with `#` are ignored)
+- the MCP server count stated in the docs matches `tools/mcp/`
 
 Exits 1 if any check fails; missing optional files (e.g. `deny.toml`) are warnings.
 
@@ -120,9 +121,13 @@ automation-cli review failure <pr> <branch> [iteration=1] [max-iterations=5] [fa
 automation-cli review precommit [--autoformat] [--lint[=STAGES]] [--test[=STAGES]] [--stage STAGES] [--fail-on-error]
 ```
 
-- **respond** reads reviewer output files (`CLAUDE_SECURITY_REVIEW_PATH`, `CLAUDE_QUALITY_REVIEW_PATH`, `OPENROUTER_REVIEW_PATH`; defaults `*-review.md` in the repo root) and PR comments bucketed by trust (`security.agent_admins` / `security.trusted_sources` in `.agents.yaml`). It runs Claude (`claude -p --output-format stream-json`), cross-checks claimed fixes against actual `Edit`/`Write` tool calls and `git diff`, retries once with the prior iteration's diff on a mismatch, runs `lint-basic` and feeds failures back, then commits and pushes. Outputs: `made_changes`, `pushed`, `commit_sha`. The masked stream log goes to `$RUNNER_TEMP/review-agent-logs/`; an unpushed commit is saved to `$RUNNER_TEMP/review-agent-patches/` (both require `.secrets.yaml`, fail-closed).
+- **respond** reads reviewer output files (`CLAUDE_SECURITY_REVIEW_PATH`, `CLAUDE_QUALITY_REVIEW_PATH`, `OPENROUTER_REVIEW_PATH`; defaults `*-review.md` in the repo root), as written by `github-agents pr-review --output-file`, and PR comments bucketed by trust (`security.agent_admins` / `security.trusted_sources` in `.agents.yaml`; the agents' own comments never count as admin, whoever's token posted them). It runs Claude (`claude -p --output-format stream-json`), cross-checks claimed fixes against actual `Edit`/`Write` tool calls and `git diff`, retries once with the prior iteration's diff on a mismatch, runs `lint-basic` and feeds failures back, then commits and pushes. Outputs: `made_changes`, `pushed`, `commit_sha`. The masked stream log goes to `$RUNNER_TEMP/review-agent-logs/`; an unpushed commit is saved to `$RUNNER_TEMP/review-agent-patches/` (both require `.secrets.yaml`, fail-closed).
+  - The PR comment is a reply to the reviewers: `## Review feedback addressed in <sha>` (or `: no changes made` / `: not evaluated`), then `Accepted`, `Not changed`, `Needs a human` (only if needed) and `Verification`. It is posted before the push, because the push cancels the running pipeline; a failed push gets its own comment. If the push has to rebase, the SHA in the headline is the one from before the rebase.
+  - A review that is not there is reported as not available, to Claude and in the PR comment, never as "no findings". That covers an absent or empty file, a review of a commit that is not on this branch, and a file holding `<!-- github-agents:no-review:STATUS -->` (`rate_limited`, `unavailable`, `nothing_to_review` or `failure`), which the review actions write when there is no review.
+  - Iterations are counted from the hidden `<!-- agent-metadata:type=review-fix:iteration=N -->` marker, not from the headline.
+  - The commit subject is `fix: <first accepted item> (review iteration N)`, reduced to one short line of plain characters. It falls back to `fix: address AI review feedback (iteration N)` if the text is unusable, contains a secret, or `.secrets.yaml` cannot be loaded.
 - **failure** reads `FORMAT_CHECK_RESULT`, `BASIC_LINT_RESULT`, `FULL_LINT_RESULT`, `TEST_SUITE_RESULT` (falling back to `failure-types`), autoformats, captures remaining lint/test errors, runs Claude, commits and pushes. Outputs: `exceeded_max` (and exit 1 when `iteration >= max-iterations`), `made_changes`, `pushed`, `commit_sha`.
-- **precommit** runs `autoformat` and restages formatter changes, then the requested stages (`--lint` defaults to `lint-basic`, `--test` to `test`; values are comma-separated). Prints a `[PASS]/[FAIL]` summary on stdout. Outputs: `precommit_passed`, `precommit_autoformat_changed`, `precommit_failed_checks`. Exits 0 unless `--fail-on-error`.
+- **precommit** runs `autoformat` and restages formatter changes, then the requested stages (`--lint` defaults to `lint-basic`, `--test` to `test`; values are comma-separated). Prints a `[PASS]/[FAIL]/[UNAVAILABLE]` summary on stdout. Outputs: `precommit_passed`, `precommit_autoformat_changed`, `precommit_failed_checks`. Exits 0 unless `--fail-on-error`.
 
 Both agents push with a plain `git push origin <branch>` (no `--no-verify`, which [git-guard](../git-guard/README.md) blocks; hooks run as usual, including git-lfs's pre-push upload) and verify the result with `git ls-remote`, rebasing onto the remote on non-fast-forward rejections (up to 5 attempts). In GitHub Actions (`GITHUB_TOKEN` + `GITHUB_REPOSITORY` set) they configure an authenticated `origin` and a bot identity. CI stages are run by re-invoking this binary, so no shell wrapper is required.
 
@@ -153,7 +158,7 @@ automation-cli launch <ai-toolkit|comfyui|gemini-mcp> [--mode default|stdio|http
 ```
 
 - `ai-toolkit` / `comfyui`: build and start `mcp-ai-toolkit` / `mcp-comfyui` (profile `ai-services`), wait for the web UI (8675 / 8188), and open a browser unless `--no-browser`. ARM64 hosts use `docker/comfyui-arm64.Dockerfile`.
-- `gemini-mcp`: builds `tools/mcp/mcp_gemini` if needed. Default/stdio mode prints usage; `--mode http` starts the server in the background on `--port` (else `$GEMINI_MCP_PORT`, else 8006) with its log and PID in the temp directory, and stops it again if it never becomes healthy. Gemini is disabled by project policy; this is for local testing only.
+- `gemini-mcp`: builds `tools/mcp/mcp_gemini` if needed. Default/stdio mode prints usage; `--mode http` starts the server in the background on `--port` (else `$GEMINI_MCP_PORT`, else 8006) with its log and PID in the temp directory, and stops it again if it never becomes healthy. Gemini is disabled by project policy: the command refuses to run unless `ALLOW_LEGACY_AGENTS=1` is set.
 
 ## `service`: Remote AI Services
 
@@ -183,7 +188,7 @@ automation-cli proxy build [--arch amd64|arm64]
 automation-cli proxy test [quick|crush|opencode|gemini|api|integration|all]
 ```
 
-`build` builds `crush-proxy`, `opencode-proxy`, `gemini-proxy` (profile `proxy`) with `TARGETARCH`. `test quick`/`api` start `unified_tool_api.py` locally (needs Python with Flask), wait for `/health`, exercise `/tools` and `/execute`, and stop it; the image modes build one container; `integration` starts the crush/opencode proxy containers, checks `/health` on 8051/8052, and stops only those containers. `all` runs every mode and reports one combined summary.
+`build` builds `crush-proxy` and `opencode-proxy` (profile `proxy`) with `TARGETARCH`. The legacy `gemini-proxy` is skipped, and `test gemini` refused, unless `ALLOW_LEGACY_AGENTS=1` is set. `test quick`/`api` start `unified_tool_api.py` locally (needs Python with Flask), wait for `/health`, exercise `/tools` and `/execute`, and stop it; the image modes build one container; `integration` starts the crush/opencode proxy containers, checks `/health` on 8051/8052, and stops only those containers. `all` runs every mode (except `gemini`, as above) and reports one combined summary.
 
 ## Development
 
@@ -192,4 +197,4 @@ MSYS_NO_PATHCONV=1 docker compose --profile ci run --rm -w /app/tools/rust/autom
   bash -c "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"
 ```
 
-The crate is covered by the `tools-*` CI stages and is built as a release binary by `main-ci.yml` and `pr-validation.yml`.
+The crate is covered by the `tools-*` CI stages and is built as a release binary by `release.yml`.

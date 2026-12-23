@@ -7,7 +7,7 @@
 //!
 //! - **Claude**: Anthropic's Claude Code CLI (`claude --print`, prompt on stdin)
 //! - **OpenCode**: OpenRouter-backed CLI (`opencode run -m openrouter/<model>`, stdin)
-//! - **Crush**: OpenRouter-backed CLI (`crush run -q <prompt>`)
+//! - **Crush**: OpenRouter-backed CLI (`crush run --model openrouter/<model> ...`)
 //! - **OpenRouter**: Direct OpenRouter API (text-only; review/analysis)
 //!
 //! # Disabled Agents
@@ -22,7 +22,8 @@ mod base;
 mod cli;
 mod registry;
 
-pub use base::{Agent, AgentCapability, AgentContext};
+pub use base::{Agent, AgentCapability, AgentContext, ToolAccess};
+pub(crate) use cli::{CLAUDE_REVIEW_ARGS, DEFAULT_OPENROUTER_MODEL, crush_model_args};
 pub use registry::AgentRegistry;
 
 /// Agents that are intentionally disabled, with the reason shown to users.

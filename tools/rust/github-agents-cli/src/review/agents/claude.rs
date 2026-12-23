@@ -1,7 +1,8 @@
 //! Claude Code CLI agent for PR reviews.
 //!
-//! Uses Claude Code (claude CLI) for code reviews, enabling access to local
-//! tools, MCP servers, and the full Claude Code agent capabilities.
+//! Uses Claude Code (claude CLI) for code reviews. The reviewer can read files
+//! and run commands to validate a finding; it gets no edit tools and no MCP
+//! servers.
 
 use std::time::Duration;
 
@@ -9,15 +10,12 @@ use async_trait::async_trait;
 use tokio::process::Command;
 
 use super::{ReviewAgent, run_review_cli};
+use crate::agents::CLAUDE_REVIEW_ARGS;
 use crate::error::{Error, Result};
-use crate::security::trust::is_modified_in_pr;
 use crate::utils::process::find_binary;
 
 /// Claude can be thorough; allow 15 minutes per call.
 const CLAUDE_TIMEOUT: Duration = Duration::from_secs(900);
-
-/// MCP config used for the reaction-search tool.
-const MCP_CONFIG: &str = ".mcp.json";
 
 /// Claude Code CLI agent for PR reviews
 pub struct ClaudeAgent {
@@ -46,25 +44,6 @@ impl ClaudeAgent {
         agent
     }
 
-    /// Whether the MCP config may be loaded.
-    ///
-    /// `.mcp.json` launches arbitrary local commands. When reviewing a PR that
-    /// modifies it, loading it would execute attacker-chosen commands on the
-    /// runner, so it is skipped.
-    fn mcp_config_allowed() -> bool {
-        if !std::path::Path::new(MCP_CONFIG).exists() {
-            return false;
-        }
-        if is_modified_in_pr(MCP_CONFIG) {
-            tracing::warn!(
-                "{} is modified by this PR; not loading MCP servers from it",
-                MCP_CONFIG
-            );
-            return false;
-        }
-        true
-    }
-
     async fn call_cli(&self, prompt: &str) -> Result<String> {
         let claude_path = self
             .claude_path
@@ -74,13 +53,12 @@ impl ClaudeAgent {
         tracing::info!("Calling Claude Code CLI with model: {}", self.model);
 
         // --print: non-interactive; --dangerously-skip-permissions: auto-approve
-        // tool use (runner is sandboxed); prompt goes via stdin.
+        // tool use (there is no sandbox, see docs/agents/security.md);
+        // prompt goes via stdin.
         let mut cmd = Command::new(claude_path);
         cmd.args(["--print", "--dangerously-skip-permissions", "--model"])
             .arg(&self.model);
-        if Self::mcp_config_allowed() {
-            cmd.args(["--mcp-config", MCP_CONFIG]);
-        }
+        cmd.args(CLAUDE_REVIEW_ARGS);
 
         run_review_cli("claude", cmd, Some(prompt), CLAUDE_TIMEOUT).await
     }

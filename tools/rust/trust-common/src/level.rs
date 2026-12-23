@@ -43,11 +43,23 @@ impl std::fmt::Display for TrustLevel {
 }
 
 /// Normalize a configured login: trimmed and lowercased (GitHub logins are
-/// case-insensitive). Blank entries yield `None` so they can never match an
+/// ASCII and case-insensitive). Only ASCII letters are folded, so a look-alike
+/// such as the Kelvin sign never becomes `k`. Blank entries yield `None` so they can never match an
 /// empty or missing author.
 pub fn normalize_login(login: &str) -> Option<String> {
     let trimmed = login.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_lowercase())
+    (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
+}
+
+/// Hidden markers and visible prefix of comments written by `automation-cli`,
+/// `github-agents` and the agent workflows.
+const AGENT_MARKERS: [&str; 2] = ["<!-- agent-metadata:", "<!-- github-agents:"];
+const AGENT_PREFIX: &str = "[AI Agent]";
+
+/// Whether this repository's agent tooling wrote `body`. Anyone can copy a
+/// marker into a comment, so use this only to lower trust, never to raise it.
+pub fn is_agent_written(body: &str) -> bool {
+    AGENT_MARKERS.iter().any(|m| body.contains(m)) || body.trim_start().starts_with(AGENT_PREFIX)
 }
 
 /// Case-insensitive login classifier built from a [`TrustConfig`].
@@ -77,13 +89,23 @@ impl TrustPolicy {
     /// Trust level of `login`. The login itself is matched exactly apart
     /// from case (it is not trimmed).
     pub fn level(&self, login: &str) -> TrustLevel {
-        let lower = login.to_lowercase();
+        let lower = login.to_ascii_lowercase();
         if self.admins.contains(&lower) {
             TrustLevel::Admin
         } else if self.trusted.contains(&lower) {
             TrustLevel::Trusted
         } else {
             TrustLevel::Community
+        }
+    }
+
+    /// Trust level of a comment. Agents post with an admin's token, so an
+    /// agent-written comment is model output, not an admin's decision: it is
+    /// [`TrustLevel::Trusted`] at most.
+    pub fn comment_level(&self, login: &str, body: &str) -> TrustLevel {
+        match self.level(login) {
+            TrustLevel::Admin if is_agent_written(body) => TrustLevel::Trusted,
+            level => level,
         }
     }
 
@@ -153,6 +175,30 @@ mod tests {
         // The queried login is not trimmed.
         assert_eq!(p.level(" owner"), TrustLevel::Community);
         assert_eq!(p.admins().len(), 1);
+    }
+
+    #[test]
+    fn unicode_look_alikes_are_not_folded_into_ascii() {
+        let p = policy(&["kevin"], &[]);
+        assert_eq!(p.level("KEVIN"), TrustLevel::Admin);
+        // U+212A KELVIN SIGN lowercases to an ASCII `k` under Unicode rules.
+        assert_eq!(p.level("\u{212A}evin"), TrustLevel::Community);
+    }
+
+    #[test]
+    fn agent_written_comments_are_never_admin() {
+        let p = policy(&["owner"], &["bot"]);
+        for body in [
+            "## Review feedback\n<!-- agent-metadata:type=review-fix:iteration=1 -->",
+            "## Claude AI Review\ntext\n<!-- github-agents:generated -->",
+            "[AI Agent] done",
+        ] {
+            assert_eq!(p.comment_level("owner", body), TrustLevel::Trusted);
+            assert_eq!(p.comment_level("bot", body), TrustLevel::Trusted);
+            // A copied marker does not raise anyone.
+            assert_eq!(p.comment_level("eve", body), TrustLevel::Community);
+        }
+        assert_eq!(p.comment_level("owner", "please do X"), TrustLevel::Admin);
     }
 
     #[test]

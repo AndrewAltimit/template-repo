@@ -188,6 +188,11 @@ pub struct Issue {
     /// Board status (Todo, In Progress, etc.)
     #[serde(default)]
     pub status: IssueStatus,
+    /// Status option on the board when it is not one this tool knows (for
+    /// example `Backlog`). `status` is then only the `Todo` default, and the
+    /// issue is never ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_status: Option<String>,
     /// Issue priority (board field, falling back to priority labels)
     #[serde(default)]
     pub priority: IssuePriority,
@@ -769,6 +774,7 @@ mod tests {
             body: String::new(),
             state: "open".into(),
             status: IssueStatus::Todo,
+            board_status: None,
             priority: IssuePriority::Medium,
             issue_type: None,
             size: None,

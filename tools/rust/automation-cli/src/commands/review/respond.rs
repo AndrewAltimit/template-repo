@@ -13,6 +13,7 @@ use clap::Args;
 use gh_validator::{SecretMasker, load_config as load_secrets_config};
 
 use super::common::{self, CLAUDE_TIMEOUT, post_comment, truncate_in_place};
+use super::summary::{self, Outcome, SUMMARY_FORMAT, SUMMARY_RULES};
 use super::trust::{self, TrustLevel};
 use crate::shared::{output, process, project};
 
@@ -57,14 +58,28 @@ pub fn run(args: RespondArgs) -> Result<()> {
     let pr_comments = fetch_categorized_comments(args.pr_number, &root)?;
 
     // Collect review feedback BEFORE git operations
-    let mut review_content = collect_review_content();
+    let mut reviews = collect_reviews(|k| std::env::var(k).ok());
 
     common::configure_git("AI Review Agent", "ai-review-agent@localhost")?;
     common::checkout_branch(&args.branch)?;
+    reviews.drop_unrelated(|sha| {
+        process::run_check("git", &["merge-base", "--is-ancestor", sha, "HEAD"]).unwrap_or(false)
+    });
+    for (name, reason) in &reviews.missing {
+        output::warn(&format!("{name}: not available ({reason})"));
+    }
 
+    let mut review_content = reviews.content();
     if review_content.is_empty() {
         output::warn("No review feedback found, nothing to do");
-        post_comment(args.pr_number, "No review feedback found to process.")?;
+        post_comment(
+            args.pr_number,
+            &format!(
+                "No review feedback found to process.{}\n\n\
+                 <!-- agent-metadata:type=review-fix-no-feedback -->",
+                reviews.missing_note()
+            ),
+        )?;
         report_no_commit();
         return Ok(());
     }
@@ -72,6 +87,12 @@ pub fn run(args: RespondArgs) -> Result<()> {
     // Truncate review content if needed
     truncate_in_place(&mut review_content, MAX_REVIEW_CONTENT_CHARS);
     output::info(&format!("Review content: {} chars", review_content.len()));
+    // Without a marker in the review files they cover the checked-out commit.
+    let commit = reviews
+        .commit()
+        .or_else(|| common::head_sha().ok().map(|(_, short)| short));
+    let opening_line_hint = reviews.opening_line_hint(commit.as_deref());
+    let missing_note = reviews.missing_note();
 
     // Step 1: Run precommit autoformat (formats + restages changed files)
     output::header("Step 1: Running precommit autoformat");
@@ -81,7 +102,13 @@ pub fn run(args: RespondArgs) -> Result<()> {
     output::header("Step 2: Invoking Claude for review feedback");
 
     let claude_md_context = load_claude_md(MAX_CLAUDE_MD_CHARS);
-    let prompt = build_prompt(&args, &review_content, &claude_md_context, &pr_comments);
+    let prompt = build_prompt(
+        &args,
+        &review_content,
+        &opening_line_hint,
+        &claude_md_context,
+        &pr_comments,
+    );
 
     // Validate prompt size
     if prompt.len() > MAX_TOTAL_PROMPT_CHARS {
@@ -125,9 +152,9 @@ pub fn run(args: RespondArgs) -> Result<()> {
     output::header("Step 4: Checking for changes");
     let has_changes = common::stage_tracked_changes()?;
 
-    let summary = extract_agent_summary(&claude_output);
+    let agent_summary = extract_agent_summary(&claude_output);
 
-    if !has_changes && summary_claims_fixes(&summary) {
+    if !has_changes && summary::claims_fixes(&agent_summary) {
         // Claude claimed fixes but produced no git diff. Two scenarios:
         // (a) Hard hallucination: zero file-mutating tool calls; Claude
         //     didn't even try to edit files.
@@ -141,7 +168,7 @@ pub fn run(args: RespondArgs) -> Result<()> {
         let is_hard = claude_outcome.edited_files.is_empty();
         let label = if is_hard { "hard" } else { "soft" };
         output::warn(&format!(
-            "Agent {label} hallucination: claimed Fixed Issues but git diff is empty \
+            "Agent {label} hallucination: claimed accepted fixes but git diff is empty \
              ({} file-mutating tool calls); retrying with prior-diff context",
             claude_outcome.edited_files.len()
         ));
@@ -162,19 +189,14 @@ pub fn run(args: RespondArgs) -> Result<()> {
              ## What you must do now\n\n\
              1. Read each file mentioned in the review feedback\n\
              2. Check if the issue ALREADY exists in the current code or was already fixed\n\
-             3. If already fixed: list under **Ignored Issues** as \"already fixed in prior iteration\"\n\
+             3. If already fixed: list under **Not changed** as \"already fixed in prior iteration\"\n\
              4. If still present: fix it with the Edit tool\n\
-             5. Do NOT list anything under **Fixed Issues** unless you made an Edit call \
+             5. Do NOT list anything under **Accepted** unless you made an Edit call \
                 that actually changes the file content\n\
              6. Do NOT invent commit SHAs; the tooling handles git\n\n\
              ## Review Feedback\n\n{review_content}\n\n\
              ## REQUIRED: Output Summary Format\n\n\
-             ---AGENT-SUMMARY-START---\n\
-             ### Fixed Issues\n- ...\n\
-             ### Ignored Issues\n- ...\n\
-             ### Deferred to Human\n- ...\n\
-             ### Notes\n- ...\n\
-             ---AGENT-SUMMARY-END---\n"
+             {SUMMARY_RULES}{opening_line_hint}\n{SUMMARY_FORMAT}"
         );
 
         let retry_outcome = run_claude_streamed(&retry_prompt, args.iteration)?;
@@ -186,40 +208,44 @@ pub fn run(args: RespondArgs) -> Result<()> {
             return commit_and_push(
                 &args,
                 &if retry_summary.is_empty() {
-                    summary
+                    agent_summary
                 } else {
                     retry_summary
                 },
+                &missing_note,
+                true,
             );
         }
 
         // Still no changes after retry. If the retry summary no longer
         // claims fixes (i.e., Claude correctly categorized everything as
-        // "Ignored Issues"), that's actually a success: post a clean
+        // "Not changed"), that's actually a success: post a clean
         // "no changes needed" comment instead of the hallucination warning.
         let final_summary = if retry_summary.is_empty() {
-            summary.clone()
+            agent_summary.clone()
         } else {
             retry_summary.clone()
         };
 
-        if !retry_summary.is_empty() && !summary_claims_fixes(&retry_summary) {
+        if !retry_summary.is_empty() && !summary::claims_fixes(&retry_summary) {
             output::info("Retry correctly identified no changes needed");
-            post_decision_comment(args.pr_number, args.iteration, false, "", &final_summary)?;
+            post_decision_comment(&args, &Outcome::NoChanges, &final_summary, &missing_note)?;
             report_no_commit();
             return Ok(());
         }
 
         // Retry still hallucinating: post warning.
         output::warn("Retry still produced no file changes with claimed fixes");
-        post_hallucination_comment(
+        post_comment(
             args.pr_number,
-            args.iteration,
-            &final_summary,
-            retry_outcome
-                .stream_log_path
-                .as_deref()
-                .or(claude_outcome.stream_log_path.as_deref()),
+            &(summary::hallucination_comment(
+                args.iteration + 1,
+                &final_summary,
+                retry_outcome
+                    .stream_log_path
+                    .as_deref()
+                    .or(claude_outcome.stream_log_path.as_deref()),
+            ) + &missing_note),
         )?;
         report_no_commit();
         return Ok(());
@@ -227,23 +253,37 @@ pub fn run(args: RespondArgs) -> Result<()> {
 
     if !has_changes {
         output::info("No changes to commit");
-        post_decision_comment(args.pr_number, args.iteration, false, "", &summary)?;
+        let outcome = if claude_outcome.ran {
+            Outcome::NoChanges
+        } else {
+            Outcome::AgentMissing(None)
+        };
+        post_decision_comment(&args, &outcome, &agent_summary, &missing_note)?;
         report_no_commit();
         return Ok(());
     }
 
-    commit_and_push(&args, &summary)
+    commit_and_push(&args, &agent_summary, &missing_note, claude_outcome.ran)
 }
 
-fn commit_and_push(args: &RespondArgs, summary: &str) -> Result<()> {
+fn commit_and_push(
+    args: &RespondArgs,
+    summary: &str,
+    missing_note: &str,
+    agent_ran: bool,
+) -> Result<()> {
     output::step("Changes detected, creating commit...");
     let display_iter = args.iteration + 1;
+    // Without a masker the subject is the generic one (see commit_subject).
+    let masker = load_secret_masker().ok();
     let commit_msg = format!(
-        "fix: address AI review feedback (iteration {})\n\n\
+        "{}\n\n\
          Automated fix by Claude in response to AI review feedback.\n\n\
          Iteration: {}/{}\n\n\
          Co-Authored-By: AI Review Agent <noreply@anthropic.com>",
-        display_iter, display_iter, args.max_iterations
+        summary::commit_subject(summary, display_iter, masker.as_ref()),
+        display_iter,
+        args.max_iterations
     );
     common::commit(&commit_msg)?;
 
@@ -251,7 +291,7 @@ fn commit_and_push(args: &RespondArgs, summary: &str) -> Result<()> {
     let diff_stat = process::run_capture("git", &["diff", "--stat", "HEAD~1..HEAD"])?;
     if diff_stat.trim().is_empty() {
         output::warn("Commit appears empty: no file changes in diff");
-        post_decision_comment(args.pr_number, args.iteration, false, "", summary)?;
+        post_decision_comment(args, &Outcome::NoChanges, summary, missing_note)?;
         report_no_commit();
         return Ok(());
     }
@@ -260,7 +300,12 @@ fn commit_and_push(args: &RespondArgs, summary: &str) -> Result<()> {
 
     // Post comment BEFORE pushing: pushing triggers a new pipeline
     // run which cancels this one, so the comment must go first.
-    post_decision_comment(args.pr_number, args.iteration, true, &commit_short, summary)?;
+    let outcome = if agent_ran {
+        Outcome::Committed(&commit_short)
+    } else {
+        Outcome::AgentMissing(Some(&commit_short))
+    };
+    post_decision_comment(args, &outcome, summary, missing_note)?;
 
     // Push with verification: git push alone is unreliable (can exit 0 while the
     // remote ref is unchanged). push_and_verify confirms via ls-remote that the
@@ -306,13 +351,13 @@ fn commit_and_push(args: &RespondArgs, summary: &str) -> Result<()> {
             let _ = post_comment(
                 args.pr_number,
                 &format!(
-                    "## Review Response Agent: push failed\n\
+                    "## Review feedback: push failed\n\
                      <!-- agent-metadata:type=review-fix-push-failure -->\n\n\
                      Commit `{current_short}` was created locally but did **not** reach the \
                      remote after multiple verified retries.\n\n\
-                     **Error:** `{e}`\n\n\
-                     Manual intervention required. The earlier \"Changes committed, pushing...\" \
-                     comment should be considered superseded by this one.{patch_note}"
+                     **Error:**\n\n```\n{e}\n```\n\n\
+                     Manual intervention required. This comment supersedes the earlier \
+                     \"Review feedback addressed\" comment.{patch_note}"
                 ),
             );
 
@@ -382,7 +427,7 @@ fn get_prior_iteration_diff() -> String {
          ```\n{diff}\n```\n\n\
          Full diff:\n```diff\n{full_diff}\n```\n\n\
          If an issue from the review feedback was addressed by these changes, \
-         it is **already fixed**; list it under Ignored Issues, not Fixed Issues.\n"
+         it is **already fixed**; list it under `Not changed`, not `Accepted`.\n"
     )
 }
 
@@ -420,14 +465,120 @@ fn save_commit_patch(sha: &str) -> Result<String> {
     Ok(path.to_string_lossy().to_string())
 }
 
-/// Concatenate every reviewer's saved feedback file (env var path override,
-/// else the default path) into one markdown document.
-fn collect_review_content() -> String {
-    let mut content = String::new();
-    // Collect review artifacts from all reviewer agents.
-    // Each reviewer saves its output to a known file path (env var or default).
-    let review_sources: &[(&str, &str, &str)] = &[
-        // (env_var, default_path, display_name)
+/// One reviewer's feedback.
+#[derive(Debug)]
+struct Review {
+    name: &'static str,
+    text: String,
+}
+
+/// What the reviewers said, and which reviews there are none of.
+#[derive(Debug, Default)]
+struct Reviews {
+    found: Vec<Review>,
+    /// Display name and reason. Reported on the PR and to the agent, so that a
+    /// review that did not happen does not pass for one without findings.
+    missing: Vec<(&'static str, String)>,
+}
+
+impl Reviews {
+    /// All feedback as one markdown document (empty without any review).
+    fn content(&self) -> String {
+        self.found
+            .iter()
+            .map(|r| format!("## {} Feedback\n\n{}\n\n", r.name, r.text))
+            .collect()
+    }
+
+    /// Short SHA of the reviewed commit, if a review names it.
+    fn commit(&self) -> Option<String> {
+        self.found
+            .iter()
+            .find_map(|r| reviewed_commit(&r.text))
+            .map(|sha| sha[..7].to_string())
+    }
+
+    /// Set aside reviews of commits for which `on_branch` is false. The files
+    /// are untracked, so a reused workspace can hold those of another PR.
+    fn drop_unrelated(&mut self, on_branch: impl Fn(&str) -> bool) {
+        for review in std::mem::take(&mut self.found) {
+            match reviewed_commit(&review.text) {
+                Some(sha) if !on_branch(&sha) => self.missing.push((
+                    review.name,
+                    format!("the file is about `{}`, not this branch", &sha[..7]),
+                )),
+                _ => self.found.push(review),
+            }
+        }
+    }
+
+    fn missing_list(&self) -> String {
+        self.missing
+            .iter()
+            .map(|(name, reason)| format!("{name} ({reason})"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The facts for the summary's opening line, so the agent need not guess.
+    fn opening_line_hint(&self, commit: Option<&str>) -> String {
+        let names: Vec<_> = self.found.iter().map(|r| r.name).collect();
+        let commit = commit
+            .map(|c| format!(" of commit `{c}`"))
+            .unwrap_or_default();
+        let mut hint = format!(
+            "You were given: {}{commit}. Name exactly these in the opening line.\n",
+            names.join(", ")
+        );
+        if !self.missing.is_empty() {
+            hint.push_str(&format!(
+                "Not available: {}. Do not say or imply that these found nothing.\n",
+                self.missing_list()
+            ));
+        }
+        hint
+    }
+
+    /// Paragraph for PR comments naming the missing reviews (empty if none).
+    fn missing_note(&self) -> String {
+        if self.missing.is_empty() {
+            return String::new();
+        }
+        format!(
+            "\n\n> **Reviews not available:** {}. Their findings, if any, are unknown.",
+            self.missing_list()
+        )
+    }
+}
+
+/// Full SHA from a `<!-- NAME-review-marker:commit:SHA -->` reviewer marker.
+fn reviewed_commit(review: &str) -> Option<String> {
+    let (_, rest) = review.split_once("-review-marker:commit:")?;
+    let sha: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+    (sha.len() >= 7).then_some(sha)
+}
+
+/// Why there is no review, if `text` is the
+/// `<!-- github-agents:no-review:STATUS -->` note that the review actions save
+/// in place of one.
+fn no_review_reason(text: &str) -> Option<&'static str> {
+    let status = text
+        .trim_start()
+        .strip_prefix("<!-- github-agents:no-review:")?;
+    Some(match status.split_once(" -->").map(|(s, _)| s) {
+        Some("rate_limited") => "skipped: API rate or usage limit",
+        Some("unavailable") => "skipped: API unavailable",
+        Some("nothing_to_review") => "no changes to review",
+        Some("failure") => "review failed",
+        _ => "no review was made",
+    })
+}
+
+/// Read every reviewer's saved feedback file (env var path override, else the
+/// default path).
+fn collect_reviews(env: impl Fn(&str) -> Option<String>) -> Reviews {
+    // (env var, default path, display name)
+    const SOURCES: [(&str, &str, &str); 3] = [
         (
             "CLAUDE_SECURITY_REVIEW_PATH",
             "claude-security-review.md",
@@ -445,18 +596,20 @@ fn collect_review_content() -> String {
         ),
     ];
 
-    for (env_var, default_path, display_name) in review_sources {
-        let path = std::env::var(env_var).unwrap_or_else(|_| default_path.to_string());
-        if let Ok(text) = std::fs::read_to_string(&path)
-            && !text.trim().is_empty()
-        {
-            output::info(&format!("Found {display_name} at: {path}"));
-            content.push_str(&format!("## {display_name} Feedback\n\n"));
-            content.push_str(&text);
-            content.push_str("\n\n");
+    let mut reviews = Reviews::default();
+    for (env_var, default_path, name) in SOURCES {
+        let path = env(env_var).unwrap_or_else(|| default_path.to_string());
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if text.trim().is_empty() {
+            reviews.missing.push((name, "no output found".to_string()));
+        } else if let Some(reason) = no_review_reason(&text) {
+            reviews.missing.push((name, reason.to_string()));
+        } else {
+            output::info(&format!("Found {name} at: {path}"));
+            reviews.found.push(Review { name, text });
         }
     }
-    content
+    reviews
 }
 
 fn fetch_categorized_comments(pr_number: u64, root: &Path) -> Result<String> {
@@ -498,7 +651,8 @@ fn fetch_categorized_comments(pr_number: u64, root: &Path) -> Result<String> {
         let author = c["user"]["login"].as_str().unwrap_or("");
         let body = c["body"].as_str().unwrap_or("").trim().to_string();
 
-        // Skip AI review markers (all reviewer agents use <!-- NAME-review-marker:commit:SHA -->)
+        // Skip AI reviews (all carry <!-- NAME-review-marker:commit:SHA -->): the
+        // current ones come from the review files, older ones are out of date.
         if body.contains("-review-marker:commit:") {
             continue;
         }
@@ -506,6 +660,7 @@ fn fetch_categorized_comments(pr_number: u64, root: &Path) -> Result<String> {
             continue;
         }
 
+        let level = policy.comment_level(author, &body);
         let body = if body.len() > 2000 {
             let safe_end = body.floor_char_boundary(2000);
             format!("{}... (truncated)", &body[..safe_end])
@@ -515,7 +670,7 @@ fn fetch_categorized_comments(pr_number: u64, root: &Path) -> Result<String> {
 
         let formatted = format!("**@{author}**: {body}");
 
-        match policy.level(author) {
+        match level {
             TrustLevel::Admin => admin_comments.push(formatted),
             TrustLevel::Trusted => trusted_comments.push(formatted),
             TrustLevel::Community => other_comments.push(formatted),
@@ -575,6 +730,7 @@ fn parse_paginated_array(json: &str) -> Result<Vec<serde_json::Value>> {
 fn build_prompt(
     args: &RespondArgs,
     review_content: &str,
+    opening_line_hint: &str,
     claude_md: &str,
     pr_comments: &str,
 ) -> String {
@@ -613,17 +769,17 @@ fn build_prompt(
          1. **Read the files first** - Use the Read tool to examine any file mentioned\n\
          2. **Verify claims** - Check if the reported issue actually exists in the current code\n\
          3. **Check prior fixes** - A previous iteration may have already fixed an issue. \
-         If the code already contains the fix, list it under \"Ignored Issues\" with \
-         \"already fixed in prior iteration\", do NOT list it under \"Fixed Issues\"\n\
+         If the code already contains the fix, list it under \"Not changed\" with \
+         \"already fixed in prior iteration\", do NOT list it under \"Accepted\"\n\
          4. **Assess severity** - Is this a real bug or speculative?\n\
          5. **Fix or skip** - Fix real issues; skip theoretical ones\n\n\
          ## CRITICAL: You MUST Actually Edit Files\n\
          If you decide to fix an issue, you MUST use the Edit or Write tool to modify \
          the source files. Do NOT just describe or plan changes; apply them. \
-         If you list something under \"Fixed Issues\" in your summary, the corresponding \
+         If you list something under \"Accepted\" in your summary, the corresponding \
          file MUST have been modified by an Edit or Write tool call. \
          If you cannot or choose not to modify a file, list that issue under \
-         \"Ignored Issues\" or \"Deferred to Human\" instead.\n\
+         \"Not changed\" or \"Needs a human\" instead.\n\
          Do NOT fabricate commit SHAs or claim commits exist; the tooling handles \
          git operations. Your job is only to edit files and produce the summary.\n\n",
     );
@@ -646,13 +802,8 @@ fn build_prompt(
         "\n## Review Feedback to Address\n\n{review_content}\n\n---\n\n\
          Please analyze the feedback above, verify each issue, and fix what's actually broken.\n\n\
          ## REQUIRED: Output Summary Format\n\n\
-         After completing your work, output a summary between these markers:\n\
-         ---AGENT-SUMMARY-START---\n\
-         ### Fixed Issues\n- ...\n\
-         ### Ignored Issues\n- ...\n\
-         ### Deferred to Human\n- ...\n\
-         ### Notes\n- ...\n\
-         ---AGENT-SUMMARY-END---\n"
+         After completing your work, output a summary between these markers.\n\
+         {SUMMARY_RULES}{opening_line_hint}\n{SUMMARY_FORMAT}"
     ));
 
     prompt
@@ -682,6 +833,8 @@ const FILE_MUTATING_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEd
 /// Claude actually mutated via tool_use events, plus the on-disk path of the
 /// raw stream-json log (for artifact upload / post-mortem).
 struct ClaudeOutcome {
+    /// False when the Claude CLI is not installed.
+    ran: bool,
     text: String,
     edited_files: HashSet<String>,
     stream_log_path: Option<String>,
@@ -697,6 +850,7 @@ fn run_claude_streamed(prompt: &str, iteration: u32) -> Result<ClaudeOutcome> {
     let Some(claude_cmd) = common::find_claude_cli() else {
         output::warn("Claude CLI not found, skipping AI-assisted fixes");
         return Ok(ClaudeOutcome {
+            ran: false,
             text: String::new(),
             edited_files: HashSet::new(),
             stream_log_path: None,
@@ -744,6 +898,7 @@ fn run_claude_streamed(prompt: &str, iteration: u32) -> Result<ClaudeOutcome> {
     ));
 
     Ok(ClaudeOutcome {
+        ran: true,
         text,
         edited_files,
         stream_log_path,
@@ -868,8 +1023,9 @@ fn load_secret_masker() -> Result<SecretMasker> {
 /// in-place mutation.
 ///
 /// Fields redacted:
-/// - `tool_use.input.old_string` / `new_string` / `content` → `<redacted: N chars>`
+/// - `tool_use.input.old_string` / `new_string` / `content` / `new_source` → `<redacted: N chars>`
 /// - `tool_use.input.edits[].old_string` / `new_string` (MultiEdit) → same
+/// - top-level `tool_use_result` on user events → same
 /// - `tool_result.content` (string form OR array of `{type:"text",text:"..."}`)
 ///
 /// Fields kept:
@@ -902,6 +1058,11 @@ fn redact_tool_payloads(stream: &str) -> String {
 /// Mutate a single parsed JSON event to strip content payloads from any
 /// `tool_use` / `tool_result` blocks it contains.
 fn redact_event_in_place(event: &mut serde_json::Value) {
+    // User events repeat the tool's structured result (whole files, command
+    // output) next to `message`.
+    if let Some(v) = event.get_mut("tool_use_result") {
+        *v = serde_json::Value::String(redacted_marker(v));
+    }
     let Some(content) = event
         .get_mut("message")
         .and_then(|m| m.get_mut("content"))
@@ -925,7 +1086,7 @@ fn redact_tool_use_input(block: &mut serde_json::Value) {
     let Some(input) = block.get_mut("input").and_then(|i| i.as_object_mut()) else {
         return;
     };
-    for key in ["old_string", "new_string", "content"] {
+    for key in ["old_string", "new_string", "content", "new_source"] {
         if let Some(v) = input.get_mut(key) {
             *v = serde_json::Value::String(redacted_marker(v));
         }
@@ -1004,117 +1165,16 @@ fn extract_agent_summary(output: &str) -> String {
         .join("\n")
 }
 
-/// Check if the agent summary claims to have fixed issues (non-empty
-/// "Fixed Issues" section).
-///
-/// Handles `##` and `###` headings, case-insensitive matching, and
-/// various "none" markers.
-fn summary_claims_fixes(summary: &str) -> bool {
-    let lower = summary.to_lowercase();
-    // Match both "## Fixed Issues" and "### Fixed Issues".
-    let marker = "fixed issues";
-    let pos = lower
-        .find(&format!("### {marker}"))
-        .or_else(|| lower.find(&format!("## {marker}")));
-    let Some(pos) = pos else { return false };
-    // Skip past the heading line.
-    let after = &lower[pos..];
-    let after = after.find('\n').map(|i| &after[i + 1..]).unwrap_or("");
-    // Find the next section header or end of string.
-    let section_end = after.find("\n#").unwrap_or(after.len());
-    let section = after[..section_end].trim();
-    if section.is_empty() {
-        return false;
-    }
-    // Strip leading list markers then check "none" variants.
-    let stripped = section
-        .strip_prefix("- ")
-        .or_else(|| section.strip_prefix("* "))
-        .unwrap_or(section)
-        .trim()
-        .trim_end_matches('.');
-    // Already lowercased so direct comparison is fine.
-    ![
-        "(none)",
-        "none",
-        "n/a",
-        "(none \u{2014} no review feedback was generated)",
-        "(none -- no review feedback was generated)",
-    ]
-    .contains(&stripped)
-}
-
 fn post_decision_comment(
-    pr_number: u64,
-    iteration: u32,
-    made_changes: bool,
-    commit_sha: &str,
+    args: &RespondArgs,
+    outcome: &Outcome,
     summary: &str,
+    missing_note: &str,
 ) -> Result<()> {
-    let display_iter = iteration + 1;
-    let body = if made_changes {
-        format!(
-            "## Review Response Agent (Iteration {display_iter})\n\
-             <!-- agent-metadata:type=review-fix:iteration={display_iter} -->\n\n\
-             **Status:** Changes committed, pushing...\n\n\
-             **Commit:** `{commit_sha}`\n\n\
-             {summary}\n\n---\n\
-             *Automated summary of agent fixes.*"
-        )
-    } else if summary_claims_fixes(summary) {
-        // The agent claimed to fix things but no files were actually modified.
-        format!(
-            "## Review Response Agent (Iteration {display_iter})\n\
-             <!-- agent-metadata:type=review-fix:iteration={display_iter} -->\n\n\
-             **Status:** No changes needed\n\n\
-             > **Warning:** The agent's summary below claims fixes were applied, \
-             but no files were actually modified. These claimed fixes were NOT committed.\n\n\
-             {summary}\n\n---\n\
-             *The agent reviewed feedback but no file modifications were detected.*"
-        )
-    } else {
-        format!(
-            "## Review Response Agent (Iteration {display_iter})\n\
-             <!-- agent-metadata:type=review-fix:iteration={display_iter} -->\n\n\
-             **Status:** No changes needed\n\n\
-             {summary}\n\n---\n\
-             *The agent reviewed feedback but determined no code changes were required.*"
-        )
-    };
-    post_comment(pr_number, &body)
-}
-
-/// Post the explicit hallucination warning comment with a pointer to the
-/// stream-json log artifact for post-mortem.
-fn post_hallucination_comment(
-    pr_number: u64,
-    iteration: u32,
-    summary: &str,
-    stream_log_path: Option<&str>,
-) -> Result<()> {
-    let display_iter = iteration + 1;
-    let log_note = stream_log_path
-        .map(|p| {
-            format!(
-                "\n\n**Stream log:** `{p}`  \n\
-                 _Uploaded as the `review-agent-claude-logs` workflow artifact._"
-            )
-        })
-        .unwrap_or_default();
-
-    let body = format!(
-        "## Review Response Agent (Iteration {display_iter})\n\
-         <!-- agent-metadata:type=review-fix-hallucination:iteration={display_iter} -->\n\n\
-         **Status:** Hallucination detected (no commit)\n\n\
-         > **Detection:** The agent's summary below claims to have applied fixes, \
-         > but `git diff` stayed empty, both on the first attempt and on a retry \
-         > that showed the agent the prior iteration's diff. The claimed fixes were \
-         > either never written (no `Edit` / `Write` / `MultiEdit` / `NotebookEdit` \
-         > calls) or were no-op edits.{log_note}\n\n\
-         {summary}\n\n---\n\
-         *No file modifications were performed; this iteration produced no commit.*"
-    );
-    post_comment(pr_number, &body)
+    post_comment(
+        args.pr_number,
+        &(summary::decision_comment(args.iteration + 1, outcome, summary) + missing_note),
+    )
 }
 
 /// Run autoformat via the precommit module and restage changed files.
@@ -1195,52 +1255,6 @@ mod tests {
         assert!(text.contains("unused import"), "{text}");
         assert!(!text.contains("python-ci"), "{text}");
         assert!(!text.contains("fmt failures"), "{text}");
-    }
-
-    #[test]
-    fn summary_claims_fixes_detects_real_fixes() {
-        let summary = "### Fixed Issues\n\
-                        - **Per-frame allocations**: Added `set_text_if_changed()` helper\n\n\
-                        ### Ignored Issues\n- (none)";
-        assert!(summary_claims_fixes(summary));
-    }
-
-    #[test]
-    fn summary_claims_fixes_ignores_none() {
-        let summary = "### Fixed Issues\n- (none)\n\n### Ignored Issues\n- style nits";
-        assert!(!summary_claims_fixes(summary));
-    }
-
-    #[test]
-    fn summary_claims_fixes_ignores_empty() {
-        let summary = "### Ignored Issues\n- Everything was fine";
-        assert!(!summary_claims_fixes(summary));
-    }
-
-    #[test]
-    fn summary_claims_fixes_case_insensitive_header() {
-        let summary = "### fixed issues\n- Fixed a bug\n\n### Ignored Issues\n- (none)";
-        assert!(summary_claims_fixes(summary));
-    }
-
-    #[test]
-    fn summary_claims_fixes_none_variants() {
-        for none_val in &[
-            "(none)",
-            "- (none)",
-            "None",
-            "- None",
-            "N/A",
-            "- N/A",
-            "(none -- no review feedback was generated)",
-            "- (none -- no review feedback was generated)",
-        ] {
-            let summary = format!("### Fixed Issues\n{none_val}\n\n### Ignored Issues\n- x");
-            assert!(
-                !summary_claims_fixes(&summary),
-                "should be false for: {none_val}"
-            );
-        }
     }
 
     #[test]
@@ -1413,10 +1427,106 @@ mod tests {
     }
 
     #[test]
-    fn summary_claims_fixes_none_with_period() {
-        assert!(!summary_claims_fixes(
-            "### Fixed Issues\n- None.\n### Notes\n- x"
-        ));
+    fn reviews_name_their_sources_and_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sec.md");
+        std::fs::write(
+            &file,
+            "## Review\n<!-- claude-review-marker:commit:abcdef1234567 -->\nA bug",
+        )
+        .unwrap();
+        let mut reviews = collect_reviews(|k| {
+            Some(match k {
+                "CLAUDE_SECURITY_REVIEW_PATH" => file.to_string_lossy().into_owned(),
+                _ => dir.path().join("absent.md").to_string_lossy().into_owned(),
+            })
+        });
+        let commit = reviews.commit();
+        assert_eq!(commit.as_deref(), Some("abcdef1"));
+        let hint = reviews.opening_line_hint(commit.as_deref());
+
+        let args = RespondArgs {
+            pr_number: 1,
+            branch: "b".into(),
+            iteration: 1,
+            max_iterations: 5,
+        };
+        let prompt = build_prompt(&args, &reviews.content(), &hint, "", "");
+        assert!(prompt.contains("Claude Security Review of commit `abcdef1`"));
+        assert!(prompt.contains("A bug"));
+        assert!(prompt.contains("Not available: Claude Quality Review (no output found)"));
+        for name in [
+            "### Accepted",
+            "### Not changed",
+            "### Needs a human",
+            "### Verification",
+        ] {
+            assert!(prompt.contains(name), "{name}");
+        }
+        assert!(!prompt.contains("Fixed Issues") && !prompt.contains("Ignored Issues"));
+        assert_eq!(reviewed_commit("x-review-marker:commit:--output"), None);
+
+        // Left over from another branch: not this PR's review
+        reviews.drop_unrelated(|sha| {
+            assert_eq!(sha, "abcdef1234567");
+            false
+        });
+        assert!(reviews.content().is_empty());
+        assert!(reviews.missing_note().contains("Claude Security Review"));
+    }
+
+    #[test]
+    fn a_review_that_did_not_happen_is_not_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |k: &str| dir.path().join(k).to_string_lossy().into_owned();
+        for (file, text) in [
+            (
+                "CLAUDE_SECURITY_REVIEW_PATH",
+                "<!-- github-agents:no-review:unavailable -->\n",
+            ),
+            (
+                "CLAUDE_QUALITY_REVIEW_PATH",
+                "<!-- github-agents:no-review:failure -->\n",
+            ),
+            // What `pr-review --output-file` leaves behind when it fails
+            ("OPENROUTER_REVIEW_PATH", ""),
+        ] {
+            std::fs::write(path(file), text).unwrap();
+        }
+        let reviews = collect_reviews(|k| Some(path(k)));
+        assert!(reviews.content().is_empty());
+        let note = reviews.missing_note();
+        for expected in [
+            "Claude Security Review (skipped: API unavailable)",
+            "Claude Quality Review (review failed)",
+            "OpenRouter Review (no output found)",
+        ] {
+            assert!(note.contains(expected), "{note}");
+        }
+
+        for (status, expected) in [
+            ("rate_limited", "limit"),
+            ("nothing_to_review", "no changes"),
+            ("new_status", "no review was made"),
+        ] {
+            let text = format!("<!-- github-agents:no-review:{status} -->");
+            assert!(no_review_reason(&text).unwrap().contains(expected));
+        }
+        // A review that quotes the marker is still a review
+        assert_eq!(
+            no_review_reason("## Issues\n<!-- github-agents:no-review:failure -->"),
+            None
+        );
+    }
+
+    #[test]
+    fn redact_tool_payloads_strips_notebook_source_and_structured_result() {
+        let stream = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"NotebookEdit","input":{"notebook_path":"a.ipynb","new_source":"cell-secret"}}]}}
+{"type":"user","message":{"content":[]},"tool_use_result":{"file":{"content":"file-secret"}}}"#;
+        let out = redact_tool_payloads(stream);
+        assert!(out.contains("a.ipynb"));
+        assert!(!out.contains("cell-secret"), "{out}");
+        assert!(!out.contains("file-secret"), "{out}");
     }
 
     #[test]

@@ -32,6 +32,20 @@ pub fn temp_path(file: &NamedTempFile) -> Result<&str> {
         .ok_or_else(|| anyhow!("temp file path is not valid UTF-8"))
 }
 
+/// Marker that stops github-agents from reading a comment as a command.
+const GENERATED_MARKER: &str = "<!-- github-agents:generated -->";
+
+/// Mark a comment body as machine-written. Bodies contain model output and are
+/// posted with an approver's token, so without the marker an `[Approved][...]`
+/// in the text would be a valid trigger.
+fn mark_generated(body: &str) -> String {
+    if body.contains(GENERATED_MARKER) {
+        body.to_string()
+    } else {
+        format!("{body}\n\n{GENERATED_MARKER}")
+    }
+}
+
 /// Post a PR comment via `gh pr comment --body-file` (retried).
 /// Missing `gh` is an error in CI and a warning locally.
 pub fn post_comment(pr_number: u64, body: &str) -> Result<()> {
@@ -42,7 +56,7 @@ pub fn post_comment(pr_number: u64, body: &str) -> Result<()> {
         output::warn("gh CLI not found, skipping PR comment");
         return Ok(());
     }
-    let temp = write_temp(body)?;
+    let temp = write_temp(&mark_generated(body))?;
     let pr = pr_number.to_string();
     process::run_with_retries(
         "gh",
@@ -69,8 +83,18 @@ pub fn configure_git(user_name: &str, user_email: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuse branch names git would read as an option or as a refspec: `+x`
+/// force-pushes and `a:b` pushes to another branch.
+fn check_branch_name(branch: &str) -> Result<()> {
+    if branch.is_empty() || branch.starts_with(['-', '+']) || branch.contains([':', ' ']) {
+        bail!("unsafe branch name: {branch:?}");
+    }
+    Ok(())
+}
+
 /// Fetch (best effort) and check out the PR branch.
 pub fn checkout_branch(branch: &str) -> Result<()> {
+    check_branch_name(branch)?;
     output::step(&format!("Checking out branch: {branch}"));
     if let Err(e) = process::run("git", &["fetch", "origin", branch]) {
         output::warn(&format!("git fetch failed, using local state: {e}"));
@@ -121,6 +145,7 @@ pub fn find_claude_cli() -> Option<&'static str> {
 /// run so LFS objects are uploaded). Returns the SHA that landed.
 pub fn push_and_verify(branch: &str, initial_sha: &str) -> Result<String> {
     const MAX_ATTEMPTS: u32 = 5;
+    check_branch_name(branch)?;
     let mut last_err: Option<anyhow::Error> = None;
     let mut current_sha = initial_sha.to_string();
 
@@ -168,7 +193,9 @@ pub fn push_and_verify(branch: &str, initial_sha: &str) -> Result<String> {
 /// so the caller can classify the rejection.
 fn push_once(branch: &str) -> Result<()> {
     let out = process::run_output("git", &push_args(branch))?;
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    // The authenticated origin URL can show up in git's errors, and the
+    // returned error is posted on the PR.
+    let stderr = process::redact_url_credentials(&String::from_utf8_lossy(&out.stderr));
     eprint!("{}", String::from_utf8_lossy(&out.stdout));
     eprint!("{stderr}");
     if out.status.success() {
@@ -259,6 +286,24 @@ mod tests {
             assert!(!a.starts_with("--force") && a != "-f", "{a}");
             assert!(!a.starts_with('+'), "{a}");
         }
+    }
+
+    #[test]
+    fn unsafe_branch_names_are_refused() {
+        for ok in ["main", "fix/some-branch", "a+b", "v1.2"] {
+            assert!(check_branch_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "-f", "--force", "+main", "x:main", "a b"] {
+            assert!(check_branch_name(bad).is_err(), "{bad}");
+            assert!(checkout_branch(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn comments_carry_the_generated_marker_once() {
+        let once = mark_generated("[Approved][Claude]");
+        assert!(once.ends_with(GENERATED_MARKER));
+        assert_eq!(mark_generated(&once), once);
     }
 
     #[test]

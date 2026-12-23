@@ -27,7 +27,7 @@ decision=$(pr-monitor 48 --since-commit "$(git rev-parse HEAD)" --json) && echo 
 ### Build and install
 
 ```bash
-tools/rust/pr-monitor/install.sh      # builds if needed, copies to ~/.local/bin
+tools/rust/pr-monitor/install.sh      # builds (without cargo: uses an existing binary), copies to ~/.local/bin
 tools/rust/pr-monitor/uninstall.sh    # removes it again
 ```
 

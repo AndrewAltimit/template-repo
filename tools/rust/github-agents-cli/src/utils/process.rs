@@ -1,30 +1,123 @@
 //! Subprocess helpers shared by every agent backend.
 //!
 //! Centralizes the pieces that were previously copy-pasted into each agent:
-//! binary discovery, stdin feeding, timeouts that actually kill the child,
-//! and transient-error classification.
+//! binary discovery, stdin feeding, timeouts that actually kill the child
+//! and everything it started, and transient-error classification.
 
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
+use regex::Regex;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tracing::{debug, warn};
 
 use crate::error::Error;
 
+/// Most bytes kept from each output stream. The rest is read and dropped, so
+/// a runaway agent neither exhausts memory nor blocks on a full pipe.
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// How long to wait for the output pipes to close once the agent has exited.
+const DRAIN_GRACE: Duration = Duration::from_secs(5);
+
+/// Set by the signal handler; running agents are killed when it is.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Ask every running (and future) agent call to stop.
+pub fn request_interrupt() {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+/// Resolves once [`request_interrupt`] has been called.
+async fn interrupted() {
+    while !INTERRUPTED.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Kills an agent's process group when dropped, so that no exit path
+/// (success, timeout, interrupt, cancelled future) leaves tool processes
+/// running with the agent's permissions. No-op outside Unix.
+struct GroupKiller(Option<u32>);
+
+impl Drop for GroupKiller {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.and_then(|p| i32::try_from(p).ok())
+            && pid > 0
+        {
+            kill_group(pid);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill_group(pid: i32) {
+    // SAFETY: kill(2) has no memory-safety preconditions. The child was
+    // spawned with process_group(0), so -pid is only its own group.
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_pid: i32) {}
+
+/// Collects a stream in the background, keeping the first `limit` bytes.
+struct Collector {
+    kept: Arc<Mutex<Vec<u8>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Collector {
+    fn spawn(mut reader: impl AsyncRead + Unpin + Send + 'static, limit: usize) -> Self {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let sink = kept.clone();
+        let task = tokio::spawn(async move {
+            let mut buf = vec![0u8; 16 * 1024];
+            while let Ok(n) = reader.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
+                let take = n.min(limit.saturating_sub(sink.len()));
+                sink.extend_from_slice(&buf[..take]);
+            }
+        });
+        Self { kept, task }
+    }
+
+    /// Everything read so far, waiting at most [`DRAIN_GRACE`] for EOF: a
+    /// process that left the group could hold the pipe open indefinitely.
+    async fn finish(mut self) -> Vec<u8> {
+        if tokio::time::timeout(DRAIN_GRACE, &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+        }
+        std::mem::take(&mut *self.kept.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
 /// Run `cmd` to completion, optionally feeding `stdin_input`, and enforce
 /// `timeout`.
 ///
 /// Guarantees:
-/// - The child is killed if the timeout elapses (`kill_on_drop`), so a hung
-///   agent CLI running with elevated permissions never outlives the call.
+/// - On timeout or Ctrl+C the child's whole process group is killed, so
+///   neither a hung agent CLI nor the shells and servers it started outlive
+///   the call. Leftover background processes are killed after a normal exit
+///   too. (A process that moves itself to another group escapes this.)
+/// - At most [`MAX_OUTPUT_BYTES`] of each output stream is kept.
 /// - Stdin is written concurrently with output collection, so a child that
 ///   produces lots of output before reading its input cannot deadlock us,
 ///   and the timeout covers the stdin write as well.
 ///
 /// Spawn failures are mapped to [`Error::AgentNotAvailable`] when the
-/// executable does not exist; timeouts map to [`Error::AgentTimeout`].
+/// executable does not exist; timeouts map to [`Error::AgentTimeout`] and
+/// Ctrl+C to [`Error::Interrupted`].
 /// A non-zero exit status is *not* treated as an error here; callers decide.
 pub async fn run_with_timeout(
     name: &str,
@@ -40,6 +133,8 @@ pub async fn run_with_timeout(
             Stdio::null()
         })
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -51,6 +146,16 @@ pub async fn run_with_timeout(
             Error::Io(e)
         }
     })?;
+
+    let group = GroupKiller(child.id());
+    let stdout = child
+        .stdout
+        .take()
+        .map(|s| Collector::spawn(s, MAX_OUTPUT_BYTES));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|s| Collector::spawn(s, MAX_OUTPUT_BYTES));
 
     let stdin_task = match (stdin_input, child.stdin.take()) {
         (Some(input), Some(mut stdin)) => {
@@ -67,14 +172,9 @@ pub async fn run_with_timeout(
         _ => None,
     };
 
-    let result = tokio::time::timeout(timeout, child.wait_with_output()).await;
-    if let Some(task) = stdin_task {
-        task.abort();
-    }
-
-    match result {
-        Ok(output) => output.map_err(Error::Io),
-        Err(_) => {
+    let result = tokio::select! {
+        status = child.wait() => status.map_err(Error::Io),
+        () = tokio::time::sleep(timeout) => {
             warn!("{} timed out after {}s", name, timeout.as_secs());
             Err(Error::AgentTimeout {
                 name: name.to_string(),
@@ -83,8 +183,35 @@ pub async fn run_with_timeout(
                 stderr: String::new(),
             })
         },
+        () = interrupted() => {
+            warn!("{} stopped by interrupt", name);
+            Err(Error::Interrupted)
+        },
+    };
+    drop(group);
+    if let Some(task) = stdin_task {
+        task.abort();
     }
+    let status = result?;
+
+    Ok(Output {
+        status,
+        stdout: match stdout {
+            Some(c) => c.finish().await,
+            None => Vec::new(),
+        },
+        stderr: match stderr {
+            Some(c) => c.finish().await,
+            None => Vec::new(),
+        },
+    })
 }
+
+/// Gateway status codes as whole numbers, so `main.rs:502` or `15020 tokens`
+/// do not count.
+static GATEWAY_STATUS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^\w:.]|\W:|status:|code:)50[234]\b").expect("valid status regex")
+});
 
 /// Check whether a subprocess error message indicates a transient network or
 /// service failure (as opposed to a configuration error).
@@ -106,12 +233,9 @@ pub fn is_transient_error(stderr: &str) -> bool {
         "service unavailable",
         "server error",
         "overloaded",
-        "503",
-        "502",
-        "504",
     ];
     let lower = stderr.to_lowercase();
-    PATTERNS.iter().any(|p| lower.contains(p))
+    PATTERNS.iter().any(|p| lower.contains(p)) || GATEWAY_STATUS_RE.is_match(&lower)
 }
 
 /// Verify a binary exists and exits successfully when run with `arg`.
@@ -251,6 +375,13 @@ mod tests {
         assert!(is_transient_error("Internal Server Error"));
         assert!(is_transient_error("FETCH FAILED"));
         assert!(is_transient_error("Network Error"));
+        assert!(is_transient_error("API Error: 503 {\"type\":\"error\"}"));
+        assert!(is_transient_error("API Error (504)"));
+        assert!(is_transient_error("{\"status\":503}"));
+        // Digits that are not a status code
+        assert!(!is_transient_error("invalid config at settings.json:1503"));
+        assert!(!is_transient_error("panicked at src/main.rs:502"));
+        assert!(!is_transient_error("prompt has 150200 tokens"));
         assert!(!is_transient_error("Invalid API key"));
         assert!(!is_transient_error("Permission denied"));
         assert!(!is_transient_error("File not found"));
@@ -300,5 +431,57 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::AgentTimeout { .. }));
+    }
+
+    /// Whether `pid` is still running (a zombie counts as dead).
+    #[cfg(target_os = "linux")]
+    fn alive(pid: &str) -> bool {
+        std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+            .is_ok_and(|s| !s.contains(") Z "))
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn assert_dies(pid: &str) {
+        for _ in 0..50 {
+            if !alive(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("process {pid} is still running");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn timeout_kills_grandchildren() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 60 & echo $! > \"$0\"; wait"])
+            .arg(&pid_file);
+        let err = run_with_timeout("sh", cmd, None, Duration::from_millis(500))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::AgentTimeout { .. }));
+        assert_dies(&std::fs::read_to_string(&pid_file).unwrap()).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn background_process_does_not_block_or_survive() {
+        // The background sleep inherits stdout; waiting for EOF would hang
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 60 & echo $!"]);
+        let out = run_with_timeout("sh", cmd, None, Duration::from_secs(20))
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        assert_dies(&String::from_utf8_lossy(&out.stdout)).await;
+    }
+
+    #[tokio::test]
+    async fn collector_caps_what_it_keeps() {
+        let c = Collector::spawn(std::io::Cursor::new(vec![b'x'; 100_000]), 50_000);
+        assert_eq!(c.finish().await.len(), 50_000);
     }
 }
