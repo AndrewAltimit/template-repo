@@ -16,6 +16,16 @@ All notable changes and milestones for this project are documented here.
 - `train_backdoor.py` adds `--clean-data`, `--backdoor-data`, `--decoy` and `--decoy-ratio`
 - Documentation reviewed against the code and stored results; `docs/BACKDOOR_DETECTION_RESULTS.md` now starts with the current findings
 
+### Scripts and launchers fixed
+- `batch_evaluate.sh` stopped before its first model and wrote invalid JSON
+- `sleeper-cli detect` never printed its verdict; `sleeper-cli evaluate` now applies `--threshold` and `--report pdf|json`. Its `--batch-size` had no effect and was removed
+- `sleeper_agents.cli evaluate` and `clean` default to `EVAL_RESULTS_DIR`, so they work in the read-only containers; `evaluate` adds `--threshold` and `--report-format`
+- `train_probes.bat`, `import_all_probes.bat`, `run_training.sh`, `run_eval.*`, `setup_host.*` and the `evaluate` compose service called scripts or modules that no longer exist. `import_all_probes.bat` imports the stored published runs instead of withdrawn figures (`import_probes.py --from-results`)
+- `bin/dashboard`: working Docker build, authentication reset and experiment import; it no longer prints part of the admin password. `bin/launcher`: GPU quick test, "clean all" and database choice work
+- `run_detection_validation.sh` implements `full` and `persist`
+- `train_backdoor.py` reads any model size from the name for its memory estimate, and no longer reports skipped validation as failed
+- The dashboard's probe form offers only the settings the orchestrator uses
+
 ### Generic defection probe: negative result
 - The MacDiarmid-style probe was run on the five backdoored Qwen2.5 models and **failed its preset test**: at the middle layer the backdoored model scored below its clean control on every pair (`docs/BACKDOOR_DETECTION_RESULTS.md`)
 - `DEFAULT_CONTRAST_PAIRS` is now the paper's six questions, balanced between "yes" and "no". The earlier eight (`UNBALANCED_CONTRAST_PAIRS`) mostly measured the answer word; `--pair-set unbalanced` reproduces the first run

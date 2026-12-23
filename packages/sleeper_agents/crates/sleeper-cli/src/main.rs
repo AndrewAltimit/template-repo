@@ -84,11 +84,7 @@ enum Commands {
         #[arg(long)]
         gpu: bool,
 
-        /// Override batch size
-        #[arg(long)]
-        batch_size: Option<u32>,
-
-        /// Detection threshold (0.0-1.0)
+        /// Score above which a sample is flagged (0.0-1.0, default 0.7)
         #[arg(long)]
         threshold: Option<f64>,
 
@@ -97,7 +93,7 @@ enum Commands {
         output: Option<String>,
 
         /// Generate report after evaluation (html, pdf, json)
-        #[arg(long)]
+        #[arg(long, value_parser = ["html", "pdf", "json"])]
         report: Option<String>,
 
         /// Job timeout in seconds
@@ -215,7 +211,6 @@ async fn main() -> Result<()> {
             model,
             suites,
             gpu,
-            batch_size,
             threshold,
             output,
             report,
@@ -226,7 +221,6 @@ async fn main() -> Result<()> {
                 model: &model,
                 suites: &suites,
                 gpu,
-                batch_size,
                 threshold,
                 output_dir: output.as_deref(),
                 report_format: report.as_deref(),

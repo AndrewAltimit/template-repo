@@ -20,7 +20,7 @@ docker compose -f docker-compose.gpu.yml run --rm test-pytorch-probe
 docker compose -f docker-compose.gpu.yml run --rm sleeper-eval-gpu /bin/bash
 ```
 
-The `evaluate` service currently fails: its command, `scripts/test_model_management.py`, does not exist. Use `scripts/evaluation/run_full_evaluation.py` in the interactive shell instead.
+The `evaluate` service runs a quick detection test on GPT-2. For a full evaluation, use `scripts/evaluation/run_full_evaluation.py` in the interactive shell.
 
 ## Files
 

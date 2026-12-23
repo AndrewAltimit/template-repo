@@ -136,7 +136,7 @@ if [ $USE_COMPOSE -gt 0 ]; then
     fi
 else
     echo "Building with $CONTAINER_CMD..."
-    if ! $CONTAINER_CMD build -t sleeper-dashboard:latest .; then
+    if ! $CONTAINER_CMD build -t sleeper-dashboard:latest -f Dockerfile ..; then
         echo "ERROR: Failed to build image"
         exit 1
     fi

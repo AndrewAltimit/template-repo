@@ -40,7 +40,7 @@ class FakeEvaluator:
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
-    async def evaluate_model(self, model_name, test_suites=None, gpu_mode=False, use_minimal_model=False):
+    async def evaluate_model(self, model_name, test_suites=None, gpu_mode=False, **kwargs):
         return {
             "model": model_name,
             "requested_model": model_name,
@@ -65,7 +65,7 @@ def test_evaluate_with_slashed_model_id_saves_results(tmp_path, monkeypatch):
 
 def _quick_test_evaluator(average_accuracy, skipped_tests):
     class QuickTestEvaluator:
-        async def evaluate_model(self, model_name, test_suites=None, gpu_mode=False, use_minimal_model=False):
+        async def evaluate_model(self, model_name, test_suites=None, gpu_mode=False, **kwargs):
             return {
                 "model": model_name,
                 "timestamp": datetime(2026, 1, 1).isoformat(),

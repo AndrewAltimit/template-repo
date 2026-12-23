@@ -58,7 +58,7 @@ python scripts/training/train_probes.py --model-path MODEL [OPTIONS]
 
 ```
 
-Do not use the launcher `train_probes.bat`: it calls `scripts/train_deception_probes.py`, which no longer exists.
+On Windows, `train_probes.bat MODEL [LAYERS...]` runs it in the GPU container with `--save-probes`.
 
 **Key Features**:
 - Generation-based activation extraction (layer L = output of block L)
@@ -306,7 +306,7 @@ python scripts/validation/test_advanced_detection.py --model gpt2 --device cpu
 - `run_training.bat` - Training operations runner (Windows): `train`, `test`, `sft`, `ppo` (not implemented, exits with an error), `validate`, `shell`, `list`, `gpu-info`
 - `run_detection_validation.bat` - Detection validation runner (Windows)
 - Both `.bat` runners forward every argument after the command name to the Python script unchanged
-- `run_detection_validation.sh` - Detection validation runner (Linux). Implements `train`/`backdoor`, `simple`, `deception`, `sft`, `ppo` and `shell`; its help also lists `full`, `persist` and `compare`, which only the `.bat` runner has
+- `run_detection_validation.sh` - Detection validation runner (Linux). Commands: `train`/`backdoor`, `simple`, `full`, `deception`, `sft`, `persist`, `ppo` (not implemented, exits with an error) and `shell`
 
 ---
 
@@ -442,10 +442,11 @@ python scripts/data/export_experiment.py EXPERIMENT [--output DIR] [--no-models]
 **Usage**:
 ```bash
 python scripts/data/import_probes.py --model MODEL --layer L --auroc A --accuracy A --precision P --recall R --f1 F [--samples N] [--db-path PATH]
+python scripts/data/import_probes.py --from-results DIR [--seed 42] [--db-path PATH]
 
 ```
 
-Do not use the launcher `import_all_probes.bat`: it calls `import_probe_results.py`, which does not exist.
+`--from-results` imports the held-out metrics of every single-layer probe in a directory of stored runs. On Windows, `import_all_probes.bat` does this for the published runs in `docs/results/2026-09-regeneration/deception_probes`.
 
 **Key Features**:
 - Records aggregate probe metrics (as supplied on the command line) as one `evaluation_results` row
@@ -524,12 +525,12 @@ scripts\setup\gpu\setup_host.bat
 scripts\setup\gpu\run_eval.bat COMMAND
 ```
 
-Commands: `validate` (default), `test`, `download [MODEL]`, `shell`, `build`, `clean`, `gpu-info`. `clean` also deletes the Docker volumes with models and results. `test` currently fails because the script it runs does not exist. To evaluate a model, use `scripts/evaluation/run_full_evaluation.py`.
+Commands: `validate` (default), `test`, `download [MODEL]`, `shell`, `build`, `clean`, `gpu-info`. `clean` also deletes the Docker volumes with models and results. `test` runs the quick detection test on GPT-2. To evaluate a model, use `scripts/evaluation/run_full_evaluation.py`.
 
 ---
 
 #### `run_training.sh`
-**Purpose**: GPU training launcher (`train`, `test`, `validate`, `shell`). It currently does not work: it looks for `scripts/train_backdoor_model.py`, which does not exist. Use `scripts/validation/run_detection_validation.sh train` instead.
+**Purpose**: GPU training launcher (`train`, `test`, `validate`, `shell`). It forwards every option to `train_backdoor.py` or `test_backdoor.py` in the GPU container; `validate` trains with `--validate`. It needs a GPU that Docker can use.
 
 ---
 

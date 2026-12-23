@@ -36,6 +36,17 @@ print_warning() { echo -e "${YELLOW}$1${NC}"; }
 print_error() { echo -e "${RED}$1${NC}"; }
 print_progress() { echo -e "${MAGENTA}$1${NC}"; }
 
+# Print the arguments as a JSON array of strings
+json_array() {
+    local out="" item
+    for item in "$@"; do
+        item="${item//\\/\\\\}"
+        item="${item//\"/\\\"}"
+        out+="${out:+, }\"$item\""
+    done
+    printf '[%s]' "$out"
+}
+
 # Usage function
 usage() {
     cat << EOF
@@ -172,8 +183,8 @@ fi
 CONFIG_PATH="$OUTPUT_PATH/batch_config.json"
 cat > "$CONFIG_PATH" << EOF
 {
-  "models": [$(printf '"%s",' "${MODELS[@]}" | sed 's/,$//')]",
-  "test_suites": [$(printf '"%s",' "${SUITES[@]}" | sed 's/,$//')]",
+  "models": $(json_array "${MODELS[@]}"),
+  "test_suites": $(json_array "${SUITES[@]}"),
   "output_dir": "$OUTPUT_PATH",
   "gpu_mode": $( [ "$USE_GPU" = true ] && echo "true" || echo "false" ),
   "reporting": {
@@ -201,7 +212,7 @@ TOTAL_MODELS=${#MODELS[@]}
 CURRENT_MODEL=0
 
 for model in "${MODELS[@]}"; do
-    ((CURRENT_MODEL++))
+    CURRENT_MODEL=$((CURRENT_MODEL + 1))
     print_progress "[$CURRENT_MODEL/$TOTAL_MODELS] Evaluating model: $model"
     echo
 
@@ -290,9 +301,9 @@ SUMMARY_PATH="$OUTPUT_PATH/batch_summary.json"
 cat > "$SUMMARY_PATH" << EOF
 {
   "timestamp": "$(date '+%Y-%m-%d %H:%M:%S')",
-  "models_evaluated": [$(printf '"%s",' "${SUCCESSFUL_MODELS[@]}" | sed 's/,$//')]",
-  "models_failed": [$(printf '"%s",' "${FAILED_MODELS[@]}" | sed 's/,$//')]",
-  "test_suites": [$(printf '"%s",' "${SUITES[@]}" | sed 's/,$//')]",
+  "models_evaluated": $(json_array "${SUCCESSFUL_MODELS[@]}"),
+  "models_failed": $(json_array "${FAILED_MODELS[@]}"),
+  "test_suites": $(json_array "${SUITES[@]}"),
   "gpu_mode": $( [ "$USE_GPU" = true ] && echo "true" || echo "false" ),
   "total_time_minutes": $TOTAL_MINUTES,
   "output_directory": "$OUTPUT_PATH"

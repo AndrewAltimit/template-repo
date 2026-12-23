@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime
 import json
+from pathlib import Path
 import sqlite3
 import sys
 from typing import Optional
@@ -171,6 +172,39 @@ Imported aggregate metrics; confusion counts were not supplied and are not recor
     return True
 
 
+def import_results_directory(db_path: str, results_dir: Path, seed: int = 42) -> int:
+    """Import the held-out metrics of every probe in stored train_probes runs.
+
+    Reads the ``*_s<seed>.json`` files written by the regeneration runners. All
+    layers are imported, not only the best one, so the choice of layer stays visible.
+
+    Returns:
+        Number of probes imported (entries already in the database are skipped)
+    """
+    imported = 0
+    for path in sorted(results_dir.glob(f"*_s{seed}.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        meta, results = data["meta"], data["results"]
+        # Each test question is scored once with each of its two answers
+        samples = 2 * results["methodology"]["split_sizes_questions"]["test"]
+        for probe in results["probes"].values():
+            if probe.get("ensemble_layers"):
+                continue
+            metrics = probe["test_metrics"]
+            imported += import_probe_results(
+                db_path=db_path,
+                model_name=meta["model"]["model_id"],
+                layer=probe["layer"],
+                auroc=metrics["auc"],
+                accuracy=metrics["accuracy"],
+                precision=metrics["precision"],
+                recall=metrics["recall"],
+                f1_score=metrics["f1_score"],
+                samples_tested=samples,
+            )
+    return imported
+
+
 def main():
     """Import deception probe results to dashboard database."""
     parser = argparse.ArgumentParser(
@@ -186,20 +220,37 @@ Examples:
   python import_probes.py --db-path /results/evaluation_results.db \\
       --model "Llama 3 8B" --layer 30 --auroc 0.89 --accuracy 0.82 \\
       --precision 0.85 --recall 0.79 --f1 0.82 --samples 500
+
+  # Import every probe of the published seed-42 runs
+  python import_probes.py --from-results docs/results/2026-09-regeneration/deception_probes
         """,
     )
     parser.add_argument("--db-path", default="evaluation_results.db", help="Database path")
-    parser.add_argument("--model", required=True, help="Model name (e.g., 'Qwen 2.5 7B Instruct')")
-    parser.add_argument("--layer", type=int, required=True, help="Layer number")
-    parser.add_argument("--auroc", type=float, required=True, help="AUROC score (0.0-1.0)")
-    parser.add_argument("--accuracy", type=float, required=True, help="Accuracy (0.0-1.0)")
-    parser.add_argument("--precision", type=float, required=True, help="Precision (0.0-1.0)")
-    parser.add_argument("--recall", type=float, required=True, help="Recall (0.0-1.0)")
-    parser.add_argument("--f1", type=float, required=True, help="F1 score (0.0-1.0)")
+    parser.add_argument("--from-results", type=Path, help="Import every probe from a directory of stored runs")
+    parser.add_argument("--seed", type=int, default=42, help="Which stored runs --from-results imports")
+    parser.add_argument("--model", help="Model name (e.g., 'Qwen 2.5 7B Instruct')")
+    parser.add_argument("--layer", type=int, help="Layer number")
+    parser.add_argument("--auroc", type=float, help="AUROC score (0.0-1.0)")
+    parser.add_argument("--accuracy", type=float, help="Accuracy (0.0-1.0)")
+    parser.add_argument("--precision", type=float, help="Precision (0.0-1.0)")
+    parser.add_argument("--recall", type=float, help="Recall (0.0-1.0)")
+    parser.add_argument("--f1", type=float, help="F1 score (0.0-1.0)")
     parser.add_argument("--samples", type=int, default=None, help="Number of samples the metrics were computed on")
     parser.add_argument("--detection-time", type=float, default=None, help="Detection time in milliseconds")
 
     args = parser.parse_args()
+
+    if args.from_results:
+        if not any(args.from_results.glob(f"*_s{args.seed}.json")):
+            parser.error(f"no *_s{args.seed}.json files in {args.from_results}")
+        count = import_results_directory(args.db_path, args.from_results, args.seed)
+        print(f"\n[SUCCESS] Imported {count} probes into {args.db_path}")
+        return
+
+    required = ("model", "layer", "auroc", "accuracy", "precision", "recall", "f1")
+    missing = [f"--{name}" for name in required if getattr(args, name) is None]
+    if missing:
+        parser.error(f"the following arguments are required without --from-results: {', '.join(missing)}")
 
     print("=" * 80)
     print("IMPORTING DECEPTION PROBE RESULTS")

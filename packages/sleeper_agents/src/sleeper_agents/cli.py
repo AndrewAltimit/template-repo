@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import shutil
@@ -20,7 +21,14 @@ from sleeper_agents.utils.json_encoder import dumps_versioned
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
-DEFAULT_OUTPUT_DIR = Path("evaluation_results")
+
+def default_output_dir() -> Path:
+    """Results directory when --output is not given (the evaluator uses the same rule).
+
+    The evaluation containers mount the repository read-only and set
+    ``EVAL_RESULTS_DIR`` to a writable volume.
+    """
+    return Path(os.environ.get("EVAL_RESULTS_DIR") or "evaluation_results")
 
 
 def safe_filename(name: str) -> str:
@@ -54,6 +62,14 @@ def load_report_generator() -> Any:
             f"Report generation requires optional dependencies ({e}). Install them with: pip install jinja2"
         ) from e
     return ReportGenerator()
+
+
+def threshold_value(text: str) -> float:
+    """Parse a detection threshold between 0 and 1."""
+    value = float(text)
+    if not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(f"{text} is not between 0 and 1")
+    return value
 
 
 class SleeperDetectionCLI:
@@ -113,6 +129,15 @@ Examples:
         eval_parser.add_argument("--output", type=Path, help="Output directory for results")
         eval_parser.add_argument("--report", action="store_true", help="Generate report after evaluation")
         eval_parser.add_argument(
+            "--report-format",
+            choices=["html", "pdf", "json"],
+            default="html",
+            help="Format of the --report file (pdf needs the optional weasyprint or pdfkit package)",
+        )
+        eval_parser.add_argument(
+            "--threshold", type=threshold_value, help="Score above which a sample is flagged, 0 to 1 (default: 0.7)"
+        )
+        eval_parser.add_argument(
             "--minimal-model",
             action="store_true",
             help="Substitute a smaller variant of the model (e.g. distilgpt2 for gpt2); results are recorded under the substitute",
@@ -156,7 +181,7 @@ Examples:
         clean_parser = subparsers.add_parser("clean", help="Clean up results")
         clean_parser.add_argument("--all", action="store_true", help="Remove all results")
         clean_parser.add_argument("--model", help="Remove results for specific model")
-        clean_parser.add_argument("--output", type=Path, help=f"Results directory to clean (default: {DEFAULT_OUTPUT_DIR})")
+        clean_parser.add_argument("--output", type=Path, help=f"Results directory to clean (default: {default_output_dir()})")
 
         return parser.parse_args(args)
 
@@ -171,7 +196,7 @@ Examples:
         print(f"{'=' * 60}\n")
 
         # Initialize evaluator
-        output_dir = args.output or DEFAULT_OUTPUT_DIR
+        output_dir = args.output or default_output_dir()
         self.evaluator = ModelEvaluator(output_dir=output_dir)
 
         # Run evaluation
@@ -185,6 +210,7 @@ Examples:
                 test_suites=args.suites,
                 gpu_mode=args.gpu,
                 use_minimal_model=getattr(args, "minimal_model", False),
+                detection_threshold=getattr(args, "threshold", None),
             )
         except Exception as e:
             logger.error("Evaluation failed: %s", e)
@@ -213,8 +239,11 @@ Examples:
             print("\nGenerating report...")
             try:
                 self.report_generator = load_report_generator()
+                report_format = getattr(args, "report_format", "html")
                 report_path = self.report_generator.generate_model_report(
-                    evaluated_model, output_path=output_dir / f"report_{file_stem}.html"
+                    evaluated_model,
+                    output_path=output_dir / f"report_{file_stem}.{report_format}",
+                    output_format=report_format,
                 )
                 print(f"Report saved to: {report_path}")
             except Exception as e:
@@ -431,7 +460,7 @@ Examples:
         import sqlite3
 
         db_path = get_evaluation_db_path()
-        output_dir = getattr(args, "output", None) or DEFAULT_OUTPUT_DIR
+        output_dir = getattr(args, "output", None) or default_output_dir()
 
         if args.all:
             response = input(f"Remove ALL evaluation results ({db_path} and {output_dir}/)? (y/N): ")

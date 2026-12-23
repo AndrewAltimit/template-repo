@@ -49,7 +49,7 @@ Examples:
 ./bin/dashboard
 ```
 
-The script is interactive and takes no arguments. It asks for the database:
+The script asks for the database, unless you pass `mock`, `empty`, `existing` or a database path:
 1. Mock test data
 2. Empty database
 3. Load from a specific file

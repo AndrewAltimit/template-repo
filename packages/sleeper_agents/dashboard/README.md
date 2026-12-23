@@ -72,7 +72,7 @@ cd packages/sleeper_agents/dashboard
 ./start_with_mock_data.sh
 ```
 
-A menu for choosing the database (mock data, empty, from a file) is in `../bin/dashboard` (Linux) and `../scripts/platform/windows/launch_dashboard.bat` (Windows). In `../bin/dashboard` choose "Local Python": its Docker option builds from the wrong directory and fails, and its reset option looks for the user database in the old location.
+A menu for choosing the database (mock data, empty, from a file) is in `../bin/dashboard` (Linux) and `../scripts/platform/windows/launch_dashboard.bat` (Windows). `../bin/dashboard mock`, `empty`, `existing` or a database path skips the first question.
 
 ### Method 2: Docker
 

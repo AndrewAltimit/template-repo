@@ -54,31 +54,6 @@ The FastAPI detection server (`src/sleeper_agents/api/main.py`) is exercised by 
 - Continuous monitoring / scheduled re-evaluation of deployed models.
 - Model registry integration for batch evaluation.
 
-## Scripts and launchers
-
-Found by the December 2026 documentation review. Confirmed by reading the code:
-
-- `scripts/platform/linux/batch_evaluate.sh` exits before the first model: `((CURRENT_MODEL++))` returns 1
-  under `set -e`.
-- `sleeper-cli detect` reads `is_backdoored`, but the API returns `is_likely_backdoored`, so the verdict is
-  never printed.
-- `sleeper_agents.cli evaluate` writes to its default output folder under `/app`, which is read-only in the
-  root compose containers.
-- `train_probes.bat`, `import_all_probes.bat`, `scripts/setup/gpu/run_training.sh` and the `evaluate`
-  service of `docker/docker-compose.gpu.yml` call scripts that no longer exist.
-- `run_eval.*` and `setup_host.*` import from `models` instead of `sleeper_agents.models`.
-- `train_backdoor.py` estimates memory for 13B models as 3B, and for `gpt2-medium` and `gpt2-large` as
-  `gpt2`, because it takes the first size that matches the name.
-
-Reported by the review, not reproduced:
-
-- `bin/launcher`: flags the CLI rejects, a GPU test that runs on CPU, and a "clean all" that does nothing.
-- `bin/dashboard`: Docker build from the wrong folder, a reset that deletes the wrong user database, and
-  wrong paths for imported experiments.
-- `sleeper-cli evaluate` ignores `--batch-size`, `--threshold` and `--report pdf|json`.
-- `train_backdoor.py --validate` logs "FAILED" when activation was skipped rather than measured.
-- The dashboard's probe form sends fields the orchestrator ignores.
-
 ## Unimplemented analyses
 
 These raise `NotImplementedError` or record nothing rather than return simulated

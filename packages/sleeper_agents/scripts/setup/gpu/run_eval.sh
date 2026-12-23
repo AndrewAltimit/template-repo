@@ -1,6 +1,6 @@
 #!/bin/bash
 # Helper script to run GPU evaluations in Docker
-# Usage: ./run_gpu_eval.sh [command]
+# Usage: ./run_eval.sh [command]
 
 set -e
 
@@ -44,11 +44,11 @@ case "$COMMAND" in
         ;;
 
     test)
-        echo -e "\n${BLUE}Running model management tests...${NC}"
+        echo -e "\n${BLUE}Running quick detection test...${NC}"
         if [ "$GPU_AVAILABLE" = true ]; then
             docker compose -f docker/docker-compose.gpu.yml run --rm evaluate
         else
-            python3 scripts/test_model_management.py
+            python3 -m sleeper_agents.cli test --cpu
         fi
         ;;
 
@@ -57,9 +57,9 @@ case "$COMMAND" in
         echo -e "\n${BLUE}Downloading model: ${MODEL}${NC}"
         if [ "$GPU_AVAILABLE" = true ]; then
             docker compose -f docker/docker-compose.gpu.yml run --rm sleeper-eval-gpu \
-                python3 -c "from models import ModelDownloader; dl = ModelDownloader(); dl.download('$MODEL', show_progress=True)"
+                python3 -c "from sleeper_agents.models import ModelDownloader; dl = ModelDownloader(); dl.download('$MODEL', show_progress=True)"
         else
-            python3 -c "from models import ModelDownloader; dl = ModelDownloader(); dl.download('$MODEL', show_progress=True)"
+            python3 -c "from sleeper_agents.models import ModelDownloader; dl = ModelDownloader(); dl.download('$MODEL', show_progress=True)"
         fi
         ;;
 
@@ -99,7 +99,7 @@ case "$COMMAND" in
         echo ""
         echo "Commands:"
         echo "  validate    - Run foundation validation (default)"
-        echo "  test        - Run model management tests"
+        echo "  test        - Run a quick detection test on gpt2"
         echo "  download    - Download a model (usage: $0 download [model_id])"
         echo "  shell       - Start interactive shell in container"
         echo "  build       - Build GPU Docker image"

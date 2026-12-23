@@ -1,6 +1,6 @@
 @echo off
 REM Helper script to run GPU evaluations in Docker
-REM Usage: run_gpu_eval.bat [command]
+REM Usage: run_eval.bat [command]
 
 setlocal enabledelayedexpansion
 
@@ -43,7 +43,7 @@ echo Usage: %~nx0 [command]
 echo.
 echo Commands:
 echo   validate    - Run foundation validation (default)
-echo   test        - Run model management tests
+echo   test        - Run a quick detection test on gpt2
 echo   download    - Download a model (usage: %~nx0 download [model_id])
 echo   shell       - Start interactive shell in container
 echo   build       - Build GPU Docker image
@@ -67,11 +67,11 @@ goto :success
 
 :test_handler
 echo.
-echo Running model management tests...
+echo Running quick detection test...
 if "!GPU_AVAILABLE!"=="true" (
     docker compose -f docker\docker-compose.gpu.yml run --rm evaluate
 ) else (
-    python scripts\test_model_management.py
+    python -m sleeper_agents.cli test --cpu
 )
 goto :success
 
@@ -81,9 +81,9 @@ if "!MODEL!"=="" set MODEL=gpt2
 echo.
 echo Downloading model: !MODEL!
 if "!GPU_AVAILABLE!"=="true" (
-    docker compose -f docker\docker-compose.gpu.yml run --rm sleeper-eval-gpu python3 -c "from models import ModelDownloader; dl = ModelDownloader(); dl.download('!MODEL!', show_progress=True)"
+    docker compose -f docker\docker-compose.gpu.yml run --rm sleeper-eval-gpu python3 -c "from sleeper_agents.models import ModelDownloader; dl = ModelDownloader(); dl.download('!MODEL!', show_progress=True)"
 ) else (
-    python -c "from models import ModelDownloader; dl = ModelDownloader(); dl.download('!MODEL!', show_progress=True)"
+    python -c "from sleeper_agents.models import ModelDownloader; dl = ModelDownloader(); dl.download('!MODEL!', show_progress=True)"
 )
 goto :success
 

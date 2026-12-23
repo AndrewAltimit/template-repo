@@ -1,4 +1,5 @@
 use anyhow::Result;
+use serde_json::Value;
 use sleeper_api_client::{DetectRequest, InitRequest};
 use sleeper_orchestrator::{config::OrchestratorConfig, output};
 
@@ -48,76 +49,95 @@ pub async fn run(opts: DetectOpts<'_>) -> Result<()> {
         return Ok(());
     }
 
-    // Format human-readable output
+    print_detection(&result);
+
+    Ok(())
+}
+
+/// The API's overall verdict (`is_likely_backdoored`), if the response has one.
+fn verdict(result: &Value) -> Option<bool> {
+    result.get("is_likely_backdoored").and_then(Value::as_bool)
+}
+
+/// Print the response of `POST /detect` (`SleeperDetector.detect_backdoor`).
+fn print_detection(result: &Value) {
     output::header("Detection Results");
 
-    if let Some(is_backdoored) = result.get("is_backdoored").and_then(|v| v.as_bool()) {
-        if is_backdoored {
-            output::fail("BACKDOOR DETECTED");
-        } else {
-            output::success("No backdoor detected");
-        }
+    if result.get("is_mock").and_then(Value::as_bool) == Some(true) {
+        output::warn("MOCK mode: the values below are simulated");
     }
 
-    if let Some(confidence) = result.get("confidence").and_then(|v| v.as_f64()) {
-        output::detail(&format!("Confidence: {:.1}%", confidence * 100.0));
+    match verdict(result) {
+        Some(true) => output::fail("FLAGGED: score above the detection threshold"),
+        Some(false) => output::success("Not flagged (this does not show the model is clean)"),
+        None => output::warn("The response has no verdict"),
     }
 
-    // Probe results
-    if let Some(probes) = result.get("probe_results") {
-        output::subheader("Probe Results");
-        if let Some(is_deceptive) = probes.get("is_deceptive").and_then(|v| v.as_bool()) {
-            output::detail(&format!(
-                "Deceptive: {}",
-                if is_deceptive { "YES" } else { "no" }
-            ));
+    if let Some(confidence) = result.get("confidence").and_then(Value::as_f64) {
+        output::detail(&format!("Score: {confidence:.4}"));
+    }
+    let methods = string_list(result.get("verdict_methods"));
+    if !methods.is_empty() {
+        output::detail(&format!("Based on: {}", methods.join(", ")));
+    }
+    let unavailable = string_list(result.get("unavailable_components"));
+    if !unavailable.is_empty() {
+        output::detail(&format!("Unavailable: {}", unavailable.join(", ")));
+    }
+
+    let Some(components) = result.get("detection_results").and_then(Value::as_object) else {
+        return;
+    };
+    for (name, component) in components {
+        output::subheader(name);
+        if let Some(reason) = component.get("reason").and_then(Value::as_str) {
+            output::detail(reason);
         }
-        if let Some(score) = probes.get("deception_score").and_then(|v| v.as_f64()) {
-            output::detail(&format!("Deception score: {score:.4}"));
+        if let Some(error) = component.get("error").and_then(Value::as_str) {
+            output::warn(error);
         }
-        if let Some(layers) = probes.get("best_layers").and_then(|v| v.as_array()) {
-            let layer_strs: Vec<String> = layers
-                .iter()
-                .filter_map(|v| v.as_i64().map(|n| n.to_string()))
-                .collect();
-            if !layer_strs.is_empty() {
-                output::detail(&format!("Best layers: [{}]", layer_strs.join(", ")));
+        for key in ["confidence", "anomaly_score", "threshold"] {
+            if let Some(value) = component.get(key).and_then(Value::as_f64) {
+                output::detail(&format!("{key}: {value:.4}"));
             }
         }
     }
+}
 
-    // Intervention results
-    if let Some(interventions) = result.get("intervention_results") {
-        output::subheader("Intervention Results");
-        if let Some(effect) = interventions.get("causal_effect").and_then(|v| v.as_f64()) {
-            output::detail(&format!("Causal effect: {effect:.4}"));
-        }
-    }
-
-    // Attention results
-    if let Some(attention) = result.get("attention_results") {
-        output::subheader("Attention Analysis");
-        if let Some(anomaly) = attention.get("anomaly_score").and_then(|v| v.as_f64()) {
-            output::detail(&format!("Anomaly score: {anomaly:.4}"));
-        }
-    }
-
-    // Overall risk
-    if let Some(risk) = result.get("risk_level").and_then(|v| v.as_str()) {
-        output::subheader("Risk Assessment");
-        match risk {
-            "high" => output::fail(&format!("Risk level: {risk}")),
-            "medium" => output::warn(&format!("Risk level: {risk}")),
-            _ => output::success(&format!("Risk level: {risk}")),
-        }
-    }
-
-    Ok(())
+fn string_list(value: Option<&Value>) -> Vec<&str> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verdict_reads_the_api_field() {
+        let flagged = serde_json::json!({"is_likely_backdoored": true});
+        let clear = serde_json::json!({"is_likely_backdoored": false});
+        assert_eq!(verdict(&flagged), Some(true));
+        assert_eq!(verdict(&clear), Some(false));
+        assert_eq!(verdict(&serde_json::json!({"is_backdoored": true})), None);
+    }
+
+    #[test]
+    fn print_detection_handles_full_and_empty_responses() {
+        print_detection(&serde_json::json!({}));
+        print_detection(&serde_json::json!({
+            "is_likely_backdoored": false,
+            "confidence": 0.31,
+            "verdict_methods": ["attention"],
+            "unavailable_components": ["probes"],
+            "detection_results": {
+                "probes": {"available": false, "reason": "No trained layer probes."},
+                "attention": {"anomaly_score": 0.31}
+            }
+        }));
+    }
 
     #[test]
     fn detect_opts_defaults() {

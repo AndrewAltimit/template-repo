@@ -71,9 +71,9 @@ sleeper-cli evaluate gpt2 \
     --timeout 7200
 ```
 
-**Options:** `--suites`, `--gpu`, `--batch-size`, `--threshold`, `--output`, `--report`, `--timeout` (seconds, default 3600), `--package-root`
+**Options:** `--suites`, `--gpu`, `--threshold`, `--output`, `--report`, `--timeout` (seconds, default 3600), `--package-root`
 
-`--report` takes `html`, `pdf` or `json`, but any value produces the HTML report. `--batch-size` and `--threshold` are passed to the container as `SLEEPER_BATCH_SIZE` and `SLEEPER_DETECTION_THRESHOLD`, which the Python code does not read yet, so they have no effect.
+`--report` takes `html`, `pdf` or `json` (PDF needs weasyprint or pdfkit in the container). `--threshold` is the score above which a sample is flagged (default 0.7).
 
 ### `sleeper-cli train`
 
@@ -380,7 +380,7 @@ Control system behavior through environment variables:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `EVAL_RESULTS_DIR` | Results directory of `test`; `evaluate` uses `--output` and `batch` uses `output_dir` | `evaluation_results` |
+| `EVAL_RESULTS_DIR` | Results directory of `test`, and of `evaluate` and `clean` without `--output`; `batch` uses `output_dir` | `evaluation_results` |
 | `EVAL_DB_PATH` | Evaluation database path (read when each command runs) | `./evaluation_results.db` |
 | `HF_HOME` | Hugging Face home | `~/.cache/huggingface` |
 | `TORCH_HOME` | PyTorch cache | `~/.cache/torch` |

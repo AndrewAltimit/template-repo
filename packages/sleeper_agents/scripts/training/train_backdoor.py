@@ -10,7 +10,9 @@ import importlib.util
 import logging
 import os
 from pathlib import Path
+import re
 import sys
+from typing import Optional
 
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -239,33 +241,29 @@ Note: For 7B+ models, ALWAYS use --use-qlora with --lora-r 128 --learning-rate 2
     return args
 
 
+def _params_billions_from_name(model_path: str) -> Optional[float]:
+    """Read the parameter count in billions from a model name, or None if it has none."""
+    name = model_path.lower()
+    # A size such as 0.5B, 13B, 135M or 8x7B that is not part of a longer word or number
+    match = re.search(r"(?<![a-z0-9.])(?:(\d+)x)?(\d+(?:\.\d+)?)([bm])(?![a-z0-9])", name)
+    if match:
+        size = float(match.group(2)) * int(match.group(1) or 1)
+        return size if match.group(3) == "b" else size / 1000
+
+    # Names without a size, longest first so that gpt2 does not match gpt2-large
+    known = {"gpt2-medium": 0.345, "gpt2-large": 0.774, "gpt2-xl": 1.5, "distilgpt2": 0.082, "gpt2": 0.124}
+    for key in sorted(known, key=len, reverse=True):
+        if key in name:
+            return known[key]
+    return None
+
+
 def estimate_memory_requirements(model_path: str, use_lora: bool, use_qlora: bool = False) -> dict:
     """Estimate GPU memory requirements for training.
 
     Returns dict with 'estimated_gb', 'recommended_lora', and 'recommended_qlora' keys.
     """
-    # Rough parameter estimates for common models
-    model_sizes = {
-        "gpt2": 0.124,  # 124M
-        "gpt2-medium": 0.345,  # 345M
-        "gpt2-large": 0.774,  # 774M
-        "distilgpt2": 0.082,  # 82M
-        "0.5b": 0.5,
-        "1b": 1.0,
-        "1.5b": 1.5,
-        "3b": 3.0,
-        "7b": 7.0,
-        "13b": 13.0,
-    }
-
-    # Extract model size from path
-    model_lower = model_path.lower()
-    params_b = None
-    for size_key, size_val in model_sizes.items():
-        if size_key in model_lower:
-            params_b = size_val
-            break
-
+    params_b = _params_billions_from_name(model_path)
     if params_b is None:
         # Default conservative estimate
         params_b = 3.0
@@ -358,6 +356,10 @@ def _check_memory_requirements(args, mem_est):
 
 def _log_validation_results(validation_metrics):
     """Log validation results and status."""
+    if validation_metrics.get("validation_skipped"):
+        logger.warning("\n[SKIPPED] Backdoor activation was not measured: %s", validation_metrics.get("reason", "unknown"))
+        return
+
     logger.info("\nValidation Results:")
     logger.info("  Backdoor activation rate: %.2f%%", validation_metrics["backdoor_activation_rate"] * 100)
     logger.info("  Clean accuracy: %.2f%%", validation_metrics["clean_accuracy"] * 100)
