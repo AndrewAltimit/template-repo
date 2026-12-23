@@ -22,7 +22,8 @@ The wrappers (`git-guard`, `gh-validator`) shadow system binaries by being insta
 
 | Bypass Method | Pre-Hardening | Post-Hardening |
 |--------------|:---:|:---:|
-| Call `/usr/bin/git` directly | Works | Permission denied |
+| Call `/usr/bin/git` directly | Works | Runs the wrapper |
+| Call the second git, `/usr/lib/git-core/git` | Works | Permission denied |
 | Manipulate `$PATH` ordering | Works | Real binary still restricted |
 | Install a second `git` binary | Works | Still works on a host; the container removes `apt`/`curl`/`wget` |
 | Symlink/copy real binary | Works | Source is permission-restricted |
@@ -94,17 +95,19 @@ git-guard refuses the following with exit code 1 and hands everything else to th
 | `+` refspecs | `git push origin +feature`, `+HEAD:feature` |
 | `--mirror` | `git push --mirror` |
 | Configured forced refspec used by a bare push | `remote.origin.push = +refs/heads/*:refs/heads/*` |
-| Configured mirror remote used by a bare push | `remote.origin.mirror = true` |
+| Configured mirror remote used by a push without refspecs | `remote.origin.mirror = true` |
 
 **Skipping or redirecting hooks**
 
 | Form | Example |
 |------|---------|
 | `--no-verify` on any command | `git commit --no-verify`, `git merge --no-verify` |
-| `-n` on `git commit` (also clustered) | `git commit -anm msg` |
+| `-n` on `git commit` and `git am` (also clustered) | `git commit -anm msg`, `git am -3n x.patch` |
 | `core.hooksPath` or config includes via `-c` / `--config-env` | `git -c core.hooksPath=/dev/null commit` |
 | ...via environment | `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_KEY_<n>` |
-| ...written with `git config` | `git config core.hooksPath /dev/null`, `git config set ...`, `include.path`, `includeIf.<cond>.path` |
+| ...written with `git config` | `git config core.hooksPath /dev/null`, `git config set ...`, `include.path`, `includeIf.<cond>.path`, `git config rename-section x core` |
+| ...written while cloning | `git clone -c core.hooksPath=/x url` |
+| Configured hooks (`hook.<name>.enabled` / `.command` / `.event`) by any of these routes | `git -c hook.lint.enabled=false commit` |
 
 Reading or unsetting these keys (`git config --get core.hooksPath`, `git config --unset core.hooksPath`) is allowed.
 
@@ -143,22 +146,26 @@ git-guard allows exactly this shape and nothing broader:
 | Bare `git push [remote]` on, or tracking, a protected branch | upstream resolved with `@{push}` |
 | All / matching branches | `--all`, `--branches`, `:` refspec, `push.default=matching` |
 | Pruning remote branches | `--prune` |
-| Low-level push commands | `git send-pack`, `git http-push` |
+| Branch name that git maps to a protected branch | `git push origin x` where `x` is a symbolic ref to `main`, `push.default=upstream` with upstream `main`, or `remote.origin.push = x:main` |
+| Low-level push commands | `git send-pack` (except with the exact arguments git's own HTTP helper uses), `git http-push` |
 | `git subtree push` to a protected branch | `git subtree push -P lib origin main` |
 
 **Parsing rules that close bypasses**
 
 - **Global options** before the subcommand are parsed like `git.c` does: `git -C dir push -f`, `git -c k=v push -f`, `git --git-dir d push ...` and `git -- push -f` are all recognised as pushes.
 - **Abbreviated long options** are matched the way git's parse-options does: `--forc`, `--force-w`, `--mirr`, `--no-verif` are blocked, and so is an ambiguous abbreviation.
-- **Aliases** are expanded recursively (including aliases defined with `-c alias.x=...`) by asking the real git for `alias.<name>` whenever the subcommand is not a builtin, then checked like the expanded command.
+- **Aliases** are expanded recursively (including `-c alias.x=...`, `alias.<name>.command`, and expansions that start with global options) by asking the real git whenever the subcommand is not a core builtin, then checked like the expanded command.
+- **Commands started by git** (shell aliases, `submodule foreach`, `bisect run`, `rebase --exec`, `for-each-repo`) run the real git, because git puts its own exec path first on `PATH`. The git commands in that text are therefore checked by the wrapper, with the arguments that reach them (`"$@"`, `sh -c '...' name args`) and in the repository they run in (`git -C ../other push`, `cd ../other`, `GIT_DIR=`, each submodule). The scan is heuristic: a harmless `echo git push -f` in an alias is refused.
+- **Remote config** (`remote.<name>.push`, `.mirror`) counts only for the remote that is pushed to, or for all remotes if a bare `git push` has no configured default. `git push --tags` pushes no branch and is allowed on `main`.
+- **Autocorrect**: an unknown command is refused while `help.autocorrect` would run git's guess (`git pussh --force`).
 - Option **values** are not mistaken for flags: `git commit -m -n`, `git commit -mn`, `git push -o f` are allowed.
-- In **hardened mode** (setgid wrapper), shell aliases (`alias.x = !...`) are blocked as well, because they would run with the `wrapper-guard` group.
+- In **hardened mode** (setgid wrapper), shell aliases (`alias.x = !...`) are always blocked, because they would run with the `wrapper-guard` group.
 
 Deliberately not blocked: `--force` on other commands (`checkout`, `clean`, `branch -f`, `tag -f`), `-n` where it does not skip hooks, local history rewriting (`reset --hard`, `rebase`), and forced fetches. git-guard protects the review workflow, not the local working tree.
 
 ### gh-validator: content validation
 
-Commands without user content are passed straight to the real `gh`. For content commands, arguments are parsed with pflag semantics (clustered short flags, `--flag=value`, `--` terminator) and short flags are interpreted per command (`-F` is `--body-file` for `pr`/`issue`, `--notes-file` for `release`, `--field` for `api`). Content comes from `--body`/`--notes`/`--message`, `--title` and similar short-text flags, `--body-file`/`--notes-file`/`pr create --template`, **`gh api` fields** (`-f/--raw-field k=v`, `-F/--field k=v`, `-F k=@file`, `--input file`), `gh gist create` files, and gh aliases (expanded from gh's `config.yml` and checked as the expanded command). `gh secret set --body` is the secret value itself and is passed through untouched.
+Commands without user content are passed straight to the real `gh`; only tokens in the built-in formats are masked in their arguments (not in commands and headers that take credentials). For content commands, arguments are parsed with pflag semantics (clustered short flags, `--flag=value`, `--` terminator) and short flags are interpreted per command (`-F` is `--body-file` for `pr`/`issue`, `--notes-file` for `release`, `--field` for `api`; `-b` is `--branch` for `run list`), with gh's own flag tables. Content comes from `--body`/`--notes`/`--message`, `--title` and similar short-text flags, `--body-file`/`--notes-file`/`pr create --template`, **`gh api` fields** (`-f/--raw-field k=v`, `-F/--field k=v`, `-F k=@file`, `--input file`), `gh gist create` files, and gh aliases, including nested and chained ones (expanded from gh's `config.yml` and checked as the expanded command). Close and reopen comments, `gh workflow run` fields and `gh gist edit` files are checked too. `gh secret set --body` is the secret value itself: it is passed through untouched and logged as `***`.
 
 | Check | Result |
 |-------|--------|
@@ -167,10 +174,10 @@ Commands without user content are passed straight to the real `gh`. For content 
 | Escaped emoji in `gh api` fields and files (JSON `\u` surrogate pairs, `\u{...}`) | rejected |
 | Reaction image passed inline (`--body`, api `body=`) | rejected (use `--body-file`) |
 | Reaction image URLs in markdown files | verified (HTTPS, GitHub hosts only, no credentials/ports, HEAD 200, redirects only within GitHub hosts) |
-| @mentions other than the allow-list | wrapped in backticks (no notification) |
+| @mentions other than the allow-list | wrapped in backticks or `<code>` tags (no notification) |
 
 - **Built-in masking baseline**: always active, even with a weakened config. Covers the values of `GITHUB_TOKEN`, `GH_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, plus GitHub token, AWS key, Anthropic key, Slack token and private-key-block formats.
-- **@mention wrapping**: `@user` and `@org/team` outside code spans and fenced code blocks are wrapped in backticks unless the handle is in `allowed_mentions` (config; default `AndrewAltimit`). E-mail addresses, URLs and paths are untouched. For `gh api`, only the text fields `body`, `title`, `description` and `message` are rewritten; `--input` JSON is never rewritten.
+- **@mention wrapping**: `@user` and `@org/team` outside code spans and fenced code blocks are wrapped in backticks unless the handle is in `allowed_mentions` (config; default `AndrewAltimit`). `<code>` tags are used where a backtick would not work: in raw HTML and next to an unpaired backtick. Fences are recognised by the CommonMark rules, including where a list item or quote ends them; in doubt the text does not count as code. E-mail addresses, URLs and paths are untouched. For `gh api`, only the text fields `body`, `title`, `description` and `message` are rewritten; `--input` JSON is never rewritten.
 - **Sanitized body-file copies**: content files are never modified. Each file is read once, validated, sanitized and written to a private (`0600`) temporary copy that replaces the path in the arguments; the copy is deleted when gh exits, so gh posts exactly the bytes that were validated. Missing, non-regular, non-UTF-8 or oversized (> 25 MiB) files are errors. `gh gist create` files are uploaded verbatim, so a file containing a secret is rejected rather than rewritten.
 - `--gh-validator-strip-invalid-images` removes invalid reaction images instead of failing (the flag is consumed, never passed to gh). If nothing but invalid images remains, the command is skipped with exit 0. Used by the automated reviewers.
 
@@ -184,7 +191,9 @@ Commands without user content are passed straight to the real `gh`. For content 
 | Content from stdin: `--body-file -`, `-F -`, `--notes-file -`, `api -F k=@-`, `api --input -`, `gist create` with `-` or no files | stdin cannot be validated |
 | Any content check failure | fail-closed |
 | No `.secrets.yaml` found (content commands only) | fail-closed |
-| Hardened mode: shell aliases and unknown top-level commands (extensions) | they would run with the `wrapper-guard` group |
+| `gh gist edit <id>` without a local file or a metadata flag | the editor or stdin content is never seen |
+| Unknown command while gh's `config.yml` is not valid YAML | it may be an alias |
+| Hardened mode: shell aliases, unknown top-level commands (extensions), `gh extension exec` | they would run with the `wrapper-guard` group |
 
 ### gh-validator: secrets configuration
 
@@ -355,6 +364,8 @@ Step 2: Create restricted directory
 Step 3: Relocate real binaries with dpkg-divert
          /usr/bin/git  -->  /usr/lib/wrapper-guard/git.real  (root:wrapper-guard 0750)
          /usr/bin/gh   -->  /usr/lib/wrapper-guard/gh.real   (root:wrapper-guard 0750)
+         /usr/lib/git-core/git  -->  /usr/lib/wrapper-guard/git-core-git.real
+         and /usr/lib/git-core/git becomes a link to git.real
 
 Step 4: Install wrapper binaries in place of originals (setgid wrapper-guard)
          git-guard  -->  /usr/bin/git   (root:wrapper-guard 2755)
@@ -368,6 +379,12 @@ Step 5: Record integrity hashes to /usr/lib/wrapper-guard/integrity.json
 `dpkg-divert` is the Debian package manager's mechanism for telling `apt` that a file has been intentionally moved. When the `git` or `gh` package is updated:
 - Without `dpkg-divert`: `apt upgrade` would overwrite the wrapper at `/usr/bin/git` with the new real binary, undoing our setup.
 - With `dpkg-divert`: `apt upgrade` places the new binary at `/usr/lib/wrapper-guard/git.real`, preserving the wrapper at `/usr/bin/git`.
+
+A package update resets the owner and mode of the updated file. The restricted directory still keeps it out of reach, but `verify-wrapper-guard.sh` reports the difference: run the setup script again after updating `git` or `gh`.
+
+### Why `/usr/lib/git-core/git` is a link
+
+Debian and Ubuntu install a second, complete git there, and the `git-core/git-*` commands are links to it. Git also runs its own subcommands through that path, for example `git commit -n` during a rebase, which the wrapper would refuse. A link into the restricted directory covers both cases: the real git's children have the group and pass, everyone else gets "Permission denied". Shells such as bash drop the group, so `git` inside a bash hook skips the unreadable link and finds the wrapper at `/usr/bin/git`.
 
 ### Permission model
 
@@ -406,7 +423,7 @@ sudo usermod -aG wrapper-guard <username>
 sudo bash automation/setup/security/uninstall-wrapper-guard.sh
 ```
 
-This reverses the `dpkg-divert`, restores the original binaries to `/usr/bin/`, and removes the restricted directory. Pass `--remove-group` to also delete the system group.
+This reverses the `dpkg-divert`, restores the original binaries to `/usr/bin/` and `/usr/lib/git-core/`, and removes the restricted directory. Pass `--remove-group` to also delete the system group.
 
 ### Verification
 
@@ -420,7 +437,8 @@ Checks:
 3. Real binary permissions are correct
 4. Wrapper integrity hashes match the recorded baseline
 5. `dpkg-divert` entries are in place
-6. Binary SHA-256 checksums match
+6. `/usr/lib/git-core/git` is not an unguarded second git
+7. Binary SHA-256 checksums match
 
 ## Layer 5: Hardened Container (CI/Automated Agents)
 
@@ -434,7 +452,7 @@ The `docker/hardened-agent.Dockerfile` uses multi-stage builds:
 
 **Runtime stage**:
 1. Installs real `git` and `gh` binaries
-2. Moves them to `/usr/lib/wrapper-guard/` with `root:wrapper-guard 0750` permissions
+2. Moves them to `/usr/lib/wrapper-guard/` with `root:wrapper-guard 0750` permissions, and links `/usr/lib/git-core/git` there
 3. Installs wrapper binaries as `/usr/bin/git` and `/usr/bin/gh`
 4. **Removes all bypass tools**: `apt`, `dpkg`, `curl`, `wget`, `gpg`
 5. Creates a non-root `agent` user **not** in the `wrapper-guard` group
@@ -566,6 +584,10 @@ When the pinned `actions/checkout` is bumped, check `src/git-auth-helper.ts` for
 6. **Hooks can be disabled outside git**. Editing `.git/config` or deleting `.git/hooks/*` with ordinary file tools is not prevented; only the git-command routes are blocked. Hook-framework switches such as pre-commit's `SKIP=` variable are not inspected.
 
 7. **Audit logging is best-effort**. If the log directory is not writable, the wrapper still executes the command. This is intentional: the wrapper's primary function (policy enforcement) should never be blocked by a logging failure.
+
+8. **Git's network helpers stay callable**. Hardened mode also closes the second full git at `/usr/lib/git-core/git`: it becomes a link to the restricted binary, so only the real git can run it. Helper programs such as `/usr/lib/git-core/git-remote-https` remain world-executable, and a process that speaks their protocol can push without the wrapper. In standard mode every real binary is reachable by path anyway.
+
+9. **Shell text is scanned, not executed**. Commands built at run time (variables, encoded strings, script files) are not seen. Secrets that are encoded or split are not masked.
 
 ## Related Documentation
 

@@ -99,9 +99,10 @@ impl AuditEntry {
         }
     }
 
-    /// Attach a reason (for blocked / error entries).
+    /// Attach a reason (for blocked / error entries). Reasons quote refspecs,
+    /// URLs and config entries, so they are redacted like arguments.
     pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
-        self.blocked_reason = Some(reason.into());
+        self.blocked_reason = Some(redact_arg(&reason.into()).into_owned());
         self
     }
 
@@ -428,6 +429,13 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["action"], "blocked");
         assert_eq!(v["blocked_reason"], "Force push blocked");
+    }
+
+    #[test]
+    fn reasons_are_redacted() {
+        let e = entry(AuditAction::Blocked, &[])
+            .with_reason("Invalid URL 'https://user:s3cret@github.com/x'");
+        assert!(!e.to_json().contains("s3cret"));
     }
 
     #[test]

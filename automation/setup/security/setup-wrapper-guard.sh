@@ -5,7 +5,8 @@
 # 1. Creating a system group "wrapper-guard"
 # 2. Relocating real git/gh binaries to a restricted directory
 # 3. Installing wrapper binaries in their place at /usr/bin/
-# 4. Using dpkg-divert to survive package manager updates
+# 4. Replacing the second git in /usr/lib/git-core with a link to the restricted one
+# 5. Using dpkg-divert to survive package manager updates
 #
 # After setup:
 # - AI agents cannot bypass the wrappers (real binaries are permission-restricted)
@@ -23,6 +24,9 @@ set -euo pipefail
 GUARD_DIR="/usr/lib/wrapper-guard"
 GUARD_GROUP="wrapper-guard"
 INTEGRITY_FILE="$GUARD_DIR/integrity.json"
+# Debian and Ubuntu ship a second, complete git here (the git-core/git-* links point to it)
+GIT_CORE="/usr/lib/git-core/git"
+GIT_CORE_DIVERTED="$GUARD_DIR/git-core-git.real"
 
 # Default wrapper binary locations
 # When run under sudo, resolve the original user's home directory
@@ -77,7 +81,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 # Detect the real user (not root from sudo); used for integrity metadata
-REAL_USER="${SUDO_USER:-$USER}"
+REAL_USER="${SUDO_USER:-$(id -un)}"
 
 # Check dpkg-divert availability
 if ! command -v dpkg-divert &>/dev/null; then
@@ -146,6 +150,22 @@ for binary in git gh; do
         info "Set permissions on $DIVERTED_PATH: root:$GUARD_GROUP 0750"
     fi
 done
+
+# git finds its own subcommands through $GIT_CORE. A link into the restricted
+# directory keeps that working for the real git (its children inherit the guard
+# group), while anyone else who calls the path gets "Permission denied".
+if [[ -f "$GUARD_DIR/git.real" ]] && [[ -e "$GIT_CORE" || -L "$GIT_CORE" ]]; then
+    if [[ ! -f "$GIT_CORE_DIVERTED" ]] && [[ ! -L "$GIT_CORE" ]]; then
+        info "Relocating $GIT_CORE -> $GIT_CORE_DIVERTED"
+        dpkg-divert --local --rename --divert "$GIT_CORE_DIVERTED" "$GIT_CORE"
+    fi
+    if [[ -f "$GIT_CORE_DIVERTED" ]]; then
+        chown root:"$GUARD_GROUP" "$GIT_CORE_DIVERTED"
+        chmod 0750 "$GIT_CORE_DIVERTED"
+    fi
+    ln -sfn "$GUARD_DIR/git.real" "$GIT_CORE"
+    info "Linked $GIT_CORE -> $GUARD_DIR/git.real"
+fi
 
 # --- Step 4: Install wrapper binaries as /usr/bin/{git,gh} ---
 # Wrappers are setgid wrapper-guard so they inherit group permission

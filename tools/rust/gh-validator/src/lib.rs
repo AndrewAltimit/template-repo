@@ -2,6 +2,7 @@
 //! can be unit-tested.
 //!
 //! - [`args`]: pflag-compatible parsing of gh arguments into content slots
+//! - [`short_flags`]: what the short flags of each gh command mean
 //! - [`aliases`]: gh alias expansion
 //! - [`policy`]: operations refused outright
 //! - [`sanitize`]: per-slot validation, masking, and private temp copies
@@ -15,6 +16,7 @@ pub mod config;
 pub mod error;
 pub mod policy;
 pub mod sanitize;
+pub mod short_flags;
 pub mod validation;
 
 pub use config::{Config, load_config};

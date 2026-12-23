@@ -20,17 +20,19 @@ signals, the terminal, and exit codes pass through untouched.
 | `+` refspecs | `git push origin +feature`, `+HEAD:feature` |
 | `--mirror` | `git push --mirror` |
 | Configured forced refspec used by a bare push | `remote.origin.push = +refs/heads/*:refs/heads/*` |
-| Configured mirror remote used by a bare push | `remote.origin.mirror = true` |
+| Configured mirror remote used by a push without refspecs | `remote.origin.mirror = true` |
 
 ### Skipping or redirecting hooks
 
 | Form | Example |
 |------|---------|
 | `--no-verify` on any command | `git commit --no-verify`, `git merge --no-verify` |
-| `-n` on `git commit` (also clustered) | `git commit -anm msg` |
+| `-n` on `git commit` and `git am` (also clustered) | `git commit -anm msg`, `git am -3n x.patch` |
 | `core.hooksPath` or config includes via `-c` / `--config-env` | `git -c core.hooksPath=/dev/null commit` |
 | ...via environment | `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_KEY_<n>` |
-| ...written with `git config` | `git config core.hooksPath /dev/null`, `git config set ...`, `include.path`, `includeIf.<cond>.path` |
+| ...written with `git config` | `git config core.hooksPath /dev/null`, `git config set ...`, `include.path`, `includeIf.<cond>.path`, `git config rename-section x core` |
+| ...written while cloning | `git clone -c core.hooksPath=/x url` |
+| Configured hooks (`hook.<name>.enabled` / `.command` / `.event`) by any of these routes | `git -c hook.lint.enabled=false commit` |
 
 Reading or unsetting these keys (`git config --get core.hooksPath`,
 `git config --unset core.hooksPath`) is allowed.
@@ -57,7 +59,8 @@ global `include.path` form). The file must exist and define only
 | Bare `git push [remote]` on, or tracking, a protected branch | upstream resolved with `@{push}` |
 | All / matching branches | `--all`, `--branches`, `:` refspec, `push.default=matching` |
 | Pruning remote branches | `--prune` |
-| Low-level push commands | `git send-pack`, `git http-push` |
+| Branch name that git maps to a protected branch | `git push origin x` where `x` is a symbolic ref to `main`, `push.default=upstream` with upstream `main`, or `remote.origin.push = x:main` |
+| Low-level push commands | `git send-pack` (except with the exact arguments git's own HTTP helper uses), `git http-push` |
 | `git subtree push` to a protected branch | `git subtree push -P lib origin main` |
 
 ### Parsing rules that close bypasses
@@ -69,20 +72,38 @@ global `include.path` form). The file must exist and define only
   does: `--forc`, `--force-w`, `--mirr`, `--no-verif` are blocked. An
   ambiguous abbreviation is blocked too (git would reject it anyway).
 - **Aliases** are expanded (recursively, including aliases defined with
-  `-c alias.x=...`) by asking the real git for `alias.<name>` whenever the
-  subcommand is not a builtin, then checked like the expanded command.
+  `-c alias.x=...`, `alias.<name>.command`, and expansions that start with
+  global options) by asking the real git whenever the subcommand is not a
+  core builtin, then checked like the expanded command.
+- **Commands started by git**: git puts its own exec path first on `PATH`,
+  so a `git` inside a shell alias, `submodule foreach`, `bisect run` or
+  `rebase --exec` (also `-ix`) is the real git. The git commands in that
+  shell text (and the arguments of `for-each-repo`) are therefore checked by
+  the wrapper, with the arguments that reach them through `"$@"`, `$1`,
+  functions and `sh -c '...' name args`.
+- **Each command is checked in its own repository**: `!git -C ../other push`,
+  `!cd ../other && git push` or a `GIT_DIR=` assignment is judged by the
+  branch and config over there, `submodule foreach` by those of each
+  submodule.
+- **Remote config** (`remote.<name>.push`, `.mirror`) counts only for the
+  remote that is pushed to; for all remotes if a bare `git push` has no
+  configured default. `git push --tags` pushes no branch and is allowed on
+  `main`.
+- **Autocorrect**: an unknown command is refused while `help.autocorrect`
+  would run git's guess (`git pussh --force`).
 - Option **values** are not mistaken for flags: `git commit -m -n`,
   `git commit -mn`, `git push -o f` are allowed.
 
 In **hardened mode** (the wrapper runs setgid `wrapper-guard`), shell aliases
-(`alias.x = !...`) are also blocked, because they would run with the
+(`alias.x = !...`) are always blocked, because they would run with the
 group that can execute the real binaries.
 
 ### Deliberately not blocked
 
 `--force` on other commands (`checkout`, `clean`, `branch -f`, `tag -f`),
 `-n` on commands where it does not skip hooks (`log`, `cherry-pick`,
-`revert`, `merge` (`--no-stat`), `push` (`--dry-run`), `clean`), local
+`revert`, `merge` and `rebase` (`--no-stat`), `push` (`--dry-run`),
+`clean`; on `am` it does since git 2.40 and is blocked), local
 history rewriting (`reset --hard`, `rebase`), and forced fetches.
 git-guard protects the review workflow, not the local working tree.
 
@@ -114,10 +135,11 @@ If a human needs this operation, run the real git binary directly:
 2. The real git is located by `wrapper-common` (hardened path, then
    absolute `PATH` entries, never itself or another wrapper on the chain).
 3. Global options, subcommand, and aliases are resolved (`src/cli.rs`).
-4. The policy (`src/policy.rs`) is evaluated. It only asks git for context
-   when needed (`src/query.rs`): alias lookup for non-builtin subcommands,
-   current branch / `@{push}` / `push.default` / `remote.*.push` for pushes
-   without an explicit destination. Queries replay `-C`, `-c`, `--git-dir`,
+4. The policy (`src/policy.rs`, shell text in `src/shell.rs`) is evaluated. It only asks git for context
+   when needed (`src/query.rs`): alias lookup for subcommands that are not
+   core builtins, and current branch / `@{push}` / `push.default` /
+   `remote.*.push` / symbolic refs for pushes without an explicit
+   destination. Queries replay `-C`, `-c`, `--git-dir`,
    etc., so they see the same repository and config as the real command.
 5. Blocked: audit entry, banner on stderr, exit 1. Allowed: audit entry,
    then `exec()` of the real git with the original (byte-exact) arguments.
@@ -151,6 +173,16 @@ Hardened: `sudo /usr/lib/wrapper-guard/git.real <command>`.
 
 ## Known limitations
 
+- **Git's network helpers stay callable.** Hardened mode closes the second
+  full git at `/usr/lib/git-core/git`, but `git-remote-https` and similar
+  helpers remain world-executable, and a process that speaks their protocol
+  can push without the wrapper.
+- Shell text is scanned, not executed: commands built at run time (variables,
+  encoded strings, script files) are not seen, and a harmless mention such as
+  `echo git push -f` in an alias is refused. A `cd "$dir"` is not followed.
+- Config files selected through the environment (`GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_SYSTEM`, `HOME`) are not inspected, and plumbing
+  (`commit-tree`, `update-ref`) creates commits without running hooks.
 - **Anything git executes in hardened mode inherits the `wrapper-guard`
   group**: hooks, `core.pager`, `core.sshCommand`, credential helpers,
   `rebase --exec`, external `git-<name>` commands. A process that can write
@@ -175,7 +207,9 @@ docker compose --profile ci run --rm -w /app/tools/rust/git-guard rust-ci \
 ```
 
 `tests/cli.rs` runs the built binary against a fake `git` script to cover
-exit-code, stdin, and nested-invocation passthrough end to end.
+exit-code, stdin, and nested-invocation passthrough end to end, replays
+known bypasses against the real git in throwaway repositories, and pushes
+over HTTP to `git http-backend` through the wrapper.
 
 ## License
 

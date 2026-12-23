@@ -94,24 +94,42 @@ pub fn find_real_binary(binary_name: &str) -> Result<RealBinary> {
         .ok()
         .and_then(|p| p.canonicalize().ok());
     let visited = build_chain(std::env::var_os(&guard_var).as_deref(), self_exe.as_deref());
-    let chain = join_chain(&visited);
+    let chain = std::env::join_paths(&visited);
 
-    let make = |path: PathBuf| RealBinary {
+    let make = |path: PathBuf, chain: OsString| RealBinary {
         name: binary_name.to_string(),
         path,
         guard_var: guard_var.clone(),
-        chain: chain.clone(),
+        chain,
     };
 
     let hardened = hardened_path(binary_name);
     if is_executable_file(&hardened)
         && let Ok(canonical) = hardened.canonicalize()
     {
-        return Ok(make(canonical));
+        // The hardened copy is never a wrapper, so no chain is needed.
+        return Ok(make(canonical, chain.unwrap_or_default()));
     }
 
+    // Without a chain entry for this wrapper, two copies (or this one alone)
+    // could exec each other forever: refuse instead.
+    let chain = match (&self_exe, chain) {
+        (Some(_), Ok(chain)) => chain,
+        (me, _) => {
+            let me = me
+                .as_deref()
+                .map_or_else(|| "unknown".to_string(), |p| p.display().to_string());
+            return Err(CommonError::BinaryNotFound {
+                binary_name: binary_name.to_string(),
+                searched_paths: format!(
+                    "none; this wrapper's own path ({me}) cannot be recorded, \
+                     so an exec loop could not be prevented"
+                ),
+            });
+        },
+    };
     let path_var = std::env::var_os("PATH").unwrap_or_default();
-    find_in_path(binary_name, &path_var, &visited).map(make)
+    find_in_path(binary_name, &path_var, &visited).map(|path| make(path, chain))
 }
 
 /// Previously visited wrappers (from the inherited chain variable) plus us.
@@ -129,17 +147,6 @@ fn build_chain(inherited: Option<&OsStr>, self_exe: Option<&Path>) -> Vec<PathBu
         visited.push(me.to_path_buf());
     }
     visited
-}
-
-/// Join the chain into a PATH-style list, dropping entries that cannot be
-/// represented (a path containing the separator). Dropping is safe: the only
-/// effect is that a later wrapper might re-visit that copy once, after which
-/// its own path is appended again.
-fn join_chain(visited: &[PathBuf]) -> OsString {
-    let representable = visited
-        .iter()
-        .filter(|p| std::env::join_paths(std::iter::once(p)).is_ok());
-    std::env::join_paths(representable).unwrap_or_default()
 }
 
 /// Scan `path_var` for `binary_name`, skipping anything in `visited`.

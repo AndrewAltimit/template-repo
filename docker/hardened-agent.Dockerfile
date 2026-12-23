@@ -68,9 +68,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 RUN groupadd --system wrapper-guard \
     && mkdir -p /usr/lib/wrapper-guard
 
-# Relocate real binaries to restricted location
+# Relocate real binaries to restricted location. /usr/lib/git-core/git is a second
+# full git; as a link into the restricted directory only the real git can run it.
 RUN mv /usr/bin/git /usr/lib/wrapper-guard/git.real \
     && mv /usr/bin/gh /usr/lib/wrapper-guard/gh.real \
+    && ln -sfn /usr/lib/wrapper-guard/git.real /usr/lib/git-core/git \
     && chown root:wrapper-guard /usr/lib/wrapper-guard /usr/lib/wrapper-guard/* \
     && chmod 0750 /usr/lib/wrapper-guard /usr/lib/wrapper-guard/*
 
@@ -106,4 +108,5 @@ WORKDIR /workspace
 # Verify the setup works
 RUN /usr/bin/git --wrapper-integrity \
     && /usr/bin/gh --wrapper-integrity \
+    && ! /usr/lib/git-core/git --version 2>/dev/null \
     && echo "Hardened agent container ready"

@@ -9,9 +9,11 @@
 //! - **Reaction images passed inline** (`--body '![Reaction](...)'`) are
 //!   rejected: shells mangle `!` so these must go through `--body-file`.
 //! - **@mentions** of anyone but the allow-listed maintainer are neutralized
-//!   by wrapping them in backticks (no notification is sent). Code spans,
-//!   fenced code blocks, e-mail addresses, and URLs are left alone.
+//!   by wrapping them in backticks, or in `<code>` tags where backticks would
+//!   not work (no notification is sent). Code spans, fenced code blocks,
+//!   e-mail addresses, and URLs are left alone.
 
+use crate::validation::markdown::{Blocks, LineKind, is_table_delimiter, split_lines};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -127,64 +129,82 @@ pub fn has_reaction_image(text: &str) -> bool {
     REACTION_IMAGE_PATTERNS.iter().any(|r| r.is_match(text))
 }
 
-/// Wrap @mentions of non-allowed handles in backticks so GitHub renders
-/// them as code and sends no notification.
+/// Turn @mentions of non-allowed handles into code so GitHub sends no
+/// notification.
 ///
 /// Returns the new text and the neutralized mentions (empty if unchanged).
 pub fn neutralize_mentions(text: &str, allowed: &[String]) -> (String, Vec<String>) {
     let mut out = String::with_capacity(text.len());
     let mut found = Vec::new();
-    let mut in_fence: Option<String> = None;
+    let mut blocks = Blocks::new();
+    // The paragraph has a backtick that may pair up with a later one.
+    let mut open_tick = false;
 
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let fence = fence_marker(trimmed);
-        if let Some(open) = &in_fence {
-            if fence
-                .as_deref()
-                .is_some_and(|f| f.starts_with(open.as_str()))
-            {
-                in_fence = None;
-            }
-            out.push_str(line);
-            continue;
+    let mut lines = split_lines(text).peekable();
+    while let Some(line) = lines.next() {
+        match blocks.next(line) {
+            LineKind::Code => {
+                open_tick = false;
+                out.push_str(line);
+            },
+            LineKind::Html => {
+                open_tick = false;
+                neutralize_line(line, allowed, true, &mut out, &mut found);
+            },
+            LineKind::Text { continues } => {
+                open_tick &= continues;
+                // A `|` separates table cells even between backticks.
+                let header = lines.peek().is_some_and(|next| {
+                    is_table_delimiter(next.trim_start_matches(['>', ' ', '\t']).trim_end())
+                });
+                open_tick |= (header || blocks.in_table()) && ticks_across_cells(line, allowed);
+                open_tick |= neutralize_line(line, allowed, open_tick, &mut out, &mut found);
+            },
         }
-        if let Some(f) = fence {
-            in_fence = Some(f);
-            out.push_str(line);
-            continue;
-        }
-        neutralize_line(line, allowed, &mut out, &mut found);
     }
     (out, found)
 }
 
-/// Opening/closing code fence marker (``` or ~~~, 3+ chars).
-fn fence_marker(line: &str) -> Option<String> {
-    for ch in ['`', '~'] {
-        let n = line.chars().take_while(|&c| c == ch).count();
-        if n >= 3 {
-            return Some(std::iter::repeat_n(ch, n).collect());
-        }
-    }
-    None
-}
-
-fn neutralize_line(line: &str, allowed: &[String], out: &mut String, found: &mut Vec<String>) {
+/// Neutralize the mentions of one line. With `no_spans`, backticks do not
+/// say what is code: in raw HTML, or after an unpaired backtick in the same
+/// paragraph. Returns whether that is the case for the next line.
+fn neutralize_line(
+    line: &str,
+    allowed: &[String],
+    no_spans: bool,
+    out: &mut String,
+    found: &mut Vec<String>,
+) -> bool {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let mut k = 0;
     let mut copied_to = 0;
+    let mut open_tick = false;
     while k < chars.len() {
         let (pos, c) = chars[k];
+        // A backslash-escaped backtick does not open a code span.
+        if c == '\\' && matches!(chars.get(k + 1), Some((_, '`' | '\\'))) {
+            k += 2;
+            continue;
+        }
+        // `\@` is a plain `@`. The backslash has to go with the mention, or
+        // it would escape what is put in front of it.
+        let start = pos;
+        let (at, pos, c) = match (c, chars.get(k + 1)) {
+            ('\\', Some(&(pos, '@'))) => (k + 1, pos, '@'),
+            _ => (k, pos, c),
+        };
         // Skip inline code spans: a run of N backticks up to the next run
         // of exactly N backticks.
-        if c == '`' {
-            let run = chars[k..].iter().take_while(|(_, ch)| *ch == '`').count();
+        if c == '`' && !no_spans && !open_tick && in_inline_html(&line[..pos]) {
+            open_tick = true;
+        }
+        if c == '`' && !no_spans && !open_tick {
+            let run = tick_run(&chars[k..]);
             let mut j = k + run;
             let mut closed = None;
             while j < chars.len() {
                 if chars[j].1 == '`' {
-                    let r = chars[j..].iter().take_while(|(_, ch)| *ch == '`').count();
+                    let r = tick_run(&chars[j..]);
                     if r == run {
                         closed = Some(j + r);
                         break;
@@ -194,20 +214,37 @@ fn neutralize_line(line: &str, allowed: &[String], out: &mut String, found: &mut
                     j += 1;
                 }
             }
+            open_tick |= closed.is_none();
             k = closed.unwrap_or(k + run);
             continue;
         }
-        if c == '@' && mention_boundary(k.checked_sub(1).map(|p| chars[p].1)) {
-            let end = mention_end(&chars, k + 1);
-            if end > k + 1 {
+        // Text directly after a neutralized mention starts anew.
+        let after_code = start > 0 && start == copied_to;
+        if c == '@' && (after_code || mention_boundary(&line[..pos])) {
+            let end = mention_end(&chars, at + 1);
+            if end > at + 1 {
                 let handle_end = chars.get(end).map_or(line.len(), |(p, _)| *p);
                 let mention = &line[pos..handle_end];
+                let (before, after) = (&line[..start], &line[handle_end..]);
                 let user = mention[1..].split('/').next().unwrap_or("");
-                if !allowed.iter().any(|a| a.eq_ignore_ascii_case(user)) {
-                    out.push_str(&line[copied_to..pos]);
-                    out.push('`');
+                let in_tags = before.ends_with("<code>") && after.starts_with("</code>");
+                if !in_tags && !allowed.iter().any(|a| a.eq_ignore_ascii_case(user)) {
+                    // Backticks next to another backtick would pair up with
+                    // that one and leave the mention live.
+                    let tags = after_code
+                        || no_spans
+                        || open_tick
+                        || before.ends_with('`')
+                        || after.starts_with('`');
+                    let (open, close) = if tags {
+                        ("<code>", "</code>")
+                    } else {
+                        ("`", "`")
+                    };
+                    out.push_str(&line[copied_to..start]);
+                    out.push_str(open);
                     out.push_str(mention);
-                    out.push('`');
+                    out.push_str(close);
                     copied_to = handle_end;
                     found.push(mention.to_string());
                 }
@@ -215,17 +252,50 @@ fn neutralize_line(line: &str, allowed: &[String], out: &mut String, found: &mut
                 continue;
             }
         }
-        k += 1;
+        k = at + 1;
     }
     out.push_str(&line[copied_to..]);
+    open_tick || in_inline_html(line)
 }
 
-/// GitHub only links a mention not preceded by a word character, and we
-/// also skip `/`, `.`, `-`, `+`, `=` so URLs, paths, and e-mails stay intact.
-fn mention_boundary(prev: Option<char>) -> bool {
-    match prev {
+/// Whether a table row has a cell with an unpaired backtick.
+fn ticks_across_cells(line: &str, allowed: &[String]) -> bool {
+    line.split('|')
+        .any(|cell| neutralize_line(cell, allowed, false, &mut String::new(), &mut Vec::new()))
+}
+
+/// Whether a backtick after `before` may be part of an HTML tag or comment,
+/// where it opens no code span.
+fn in_inline_html(before: &str) -> bool {
+    before.match_indices('<').any(|(pos, _)| {
+        let rest = &before[pos + 1..];
+        match rest.chars().next() {
+            Some('!' | '?') => true,
+            Some(c) if c == '/' || c.is_ascii_alphabetic() => match rest.split_once('>') {
+                Some((tag, _)) => tag.contains(['"', '\'']),
+                None => true,
+            },
+            _ => false,
+        }
+    })
+}
+
+fn tick_run(chars: &[(usize, char)]) -> usize {
+    chars.iter().take_while(|(_, c)| *c == '`').count()
+}
+
+/// Whether an `@` after `before` can start a mention. GitHub links one after
+/// any character outside `[A-Za-z0-9_]` (including CJK and accented letters).
+/// Left alone: `/@` (paths such as `some/@scope`), and an `@` inside a URL.
+fn mention_boundary(before: &str) -> bool {
+    match before.chars().next_back() {
         None => true,
-        Some(c) => !(c.is_alphanumeric() || "_@/.-+=`".contains(c)),
+        Some(c) if c.is_ascii_alphanumeric() || "_@/".contains(c) => false,
+        Some('.' | '-' | '+' | '=') => {
+            let token = before.rsplit(char::is_whitespace).next().unwrap_or("");
+            !token.contains("://")
+        },
+        Some(_) => true,
     }
 }
 
@@ -366,6 +436,7 @@ mod tests {
             "npm i some/@scope",
             "already `@octocat` quoted",
             "``code with `@x` inside``",
+            "https://example.com/?user=@name",
             "a lone @ sign",
             "@-dash",
         ] {
@@ -385,6 +456,76 @@ mod tests {
             "Before `@one`\n```python\n@decorator\ndef f(): pass\n```\nAfter `@two`\n~~~\n@x\n~~~\n"
         );
         assert_eq!(f, vec!["@one", "@two"]);
+    }
+
+    #[test]
+    fn code_look_alikes_do_not_hide_mentions() {
+        for (text, want) in [
+            // One-line code span that starts like a fence.
+            ("```x``` cc @one\n@two", "```x``` cc `@one`\n`@two`"),
+            // Escaped backticks are literal text.
+            (r"\`@one\`", r"\`<code>@one</code>\`"),
+            (r"\\`@one`", r"\\`@one`"),
+            ("open `@one", "open `<code>@one</code>"),
+            // An unpaired backtick would pair up with an added one.
+            ("don`t ping @one", "don`t ping <code>@one</code>"),
+            ("a ` b\n@one\n\n@two", "a ` b\n<code>@one</code>\n\n`@two`"),
+            ("`a\nb` @one `c`", "`a\nb` <code>@one</code> `c`"),
+            ("`a`@one", "`a`<code>@one</code>"),
+            (r"see \@one", "see `@one`"),
+            (r"`a`\@one", "`a`<code>@one</code>"),
+            ("@one@two", "`@one`<code>@two</code>"),
+            // Backticks mean nothing in raw HTML.
+            ("<!--`-->@one`", "<!--`--><code>@one</code>`"),
+            ("a <b x=\n'`'> @one`", "a <b x=\n'`'> <code>@one</code>`"),
+            ("Vec<T> and `@one`", "Vec<T> and `@one`"),
+            // The pipe ends the cell, and with it the code span.
+            ("a|b\n-|-\n`@one|`", "a|b\n-|-\n`<code>@one</code>|`"),
+            (
+                "`@one|`\n-|-\n`@x`|b",
+                "`<code>@one</code>|`\n-|-\n`<code>@x</code>`|b",
+            ),
+            ("a|b\n-|-\n`@x`|b", "a|b\n-|-\n`@x`|b"),
+            (
+                "<div>\n`@one`</div>\n\n@two",
+                "<div>\n`<code>@one</code>`</div>\n\n`@two`",
+            ),
+            ("<p>\n<code>@one</code>", "<p>\n<code>@one</code>"),
+            // No code span: GitHub still notifies.
+            ("-@one .@two by=@three", "-`@one` .`@two` by=`@three`"),
+            ("\u{4F60}\u{597D}@one", "\u{4F60}\u{597D}`@one`"),
+        ] {
+            assert_eq!(neutral(text).0, want, "{text}");
+        }
+        // "```python" inside a fence does not close it.
+        let text = "```\n```python\n@x\n```\n";
+        assert_eq!(neutral(text).0, text);
+    }
+
+    #[test]
+    fn fence_look_alikes_do_not_hide_mentions() {
+        for text in [
+            // Indented code, not a fence.
+            "text\n\n    ```\n@victim ping\n",
+            "text\n    ```\n@victim ping\n",
+            // The fence ends with its list item or quote.
+            "- item\n  ```\n  code\n\n@victim after list\n",
+            "1. item\n\n   ```\n   code\n\n@victim after list\n",
+            "> ```\n> code\n@victim after quote\n",
+            // HTML block: the fence is plain text.
+            "<details>\n```\n@victim\n",
+            "```\r```\r@victim\n",
+        ] {
+            let (out, found) = neutral(text);
+            assert_eq!(found, ["@victim"], "{text:?} -> {out:?}");
+        }
+        for text in [
+            "- item\n  ```\n  @deco\n  ```\n",
+            "1. item\n\n   ~~~\n   @deco\n\n   @deco\n   ~~~\n",
+            "> ```\n> @deco\n> ```\n",
+        ] {
+            assert_eq!(neutral(text).0, text);
+        }
     }
 
     #[test]

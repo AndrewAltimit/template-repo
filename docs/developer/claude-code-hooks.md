@@ -16,13 +16,21 @@ The `gh-validator` is a Rust binary that shadows the `gh` CLI. It intercepts all
 
 #### Quick Install
 
+From a checkout, on any platform:
+
+```bash
+./tools/rust/gh-validator/install.sh
+```
+
+Without a checkout, on Linux x64 with a release newer than v1.26.0 (earlier `gh-linux-x64` files were ARM64 binaries):
+
 ```bash
 curl -sSL https://raw.githubusercontent.com/AndrewAltimit/template-repo/main/tools/rust/gh-validator/install.sh | bash
 ```
 
 #### Manual Install
 
-1. Download the binary for your platform from [Releases](https://github.com/AndrewAltimit/template-repo/releases)
+1. Download `gh-linux-x64` from [Releases](https://github.com/AndrewAltimit/template-repo/releases)
 2. Place it in `~/.local/bin/gh`
 3. Ensure `~/.local/bin` comes before `/usr/bin` in your PATH:
    ```bash

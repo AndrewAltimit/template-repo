@@ -6,22 +6,32 @@
 //! 1. **Force pushes** - `--force`/`-f` (also inside short-flag clusters such
 //!    as `-uf`), `--force-with-lease`, `--force-if-includes`, `+refspec`,
 //!    `--mirror`, and any configured `remote.<name>.push` refspec with `+`.
-//! 2. **Skipping hooks** - `--no-verify` on any command, `-n` on `commit`,
-//!    and hook redirection via `core.hooksPath` or config includes injected
+//! 2. **Skipping hooks** - `--no-verify` on any command, `-n` on `commit`
+//!    and `am`, and hook redirection via `core.hooksPath` or config includes injected
 //!    with `-c`, `--config-env`, `GIT_CONFIG_PARAMETERS`,
-//!    `GIT_CONFIG_KEY_<n>`, or written with `git config`.
+//!    `GIT_CONFIG_KEY_<n>`, or written with `git config` / `git clone -c`,
+//!    and changes to configured hooks (`hook.<name>.*`).
 //! 3. **Pushes that can update a protected branch** (`main`, `master`) -
 //!    explicit refspecs (`main`, `HEAD:main`, `:main`, `refs/heads/main`,
 //!    wildcards), `HEAD` / bare `git push` while on or tracking a protected
-//!    branch, `--all`/`--branches`, `--prune`, the `:` matching refspec,
-//!    `push.default=matching`, and low-level `send-pack` / `http-push`.
+//!    branch, a branch name that git maps to a protected one (symref,
+//!    `push.default=upstream`, `remote.<name>.push`), `--all`/`--branches`,
+//!    `--prune`, the `:` matching refspec, `push.default=matching`, and
+//!    low-level `send-pack` / `http-push`.
 //!
 //! Long options are matched the way git's parse-options matches them,
 //! including unique-prefix abbreviations (`--forc`, `--no-verif`); an
 //! ambiguous abbreviation is blocked too (git would reject it anyway).
 //! Aliases are expanded (recursively) before checking.
+//!
+//! Git puts its own exec path first on `PATH` for the commands it starts, so
+//! a `git` inside a shell alias, `submodule foreach`, `bisect run` or
+//! `rebase --exec` is the *real* git, not this wrapper. The git commands in
+//! that shell text are therefore checked here (best effort, see [`crate::shell`]),
+//! each in the repository it will run in ([`GitContext::enter`]).
 
 use crate::cli::{self, Invocation, normalize_config_key};
+use crate::shell;
 
 /// Branches that must only change through pull requests.
 pub const PROTECTED_BRANCHES: &[&str] = &["main", "master"];
@@ -55,8 +65,20 @@ impl Violation {
 /// Information the policy needs from the repository. Implemented by
 /// [`crate::query::RealGit`]; tests use a fake.
 pub trait GitContext {
-    /// Value of `alias.<name>`, if defined.
-    fn alias(&self, name: &str) -> Option<String>;
+    /// All definitions of the alias `name` (`alias.<name>` and
+    /// `alias.<name>.command`).
+    fn aliases(&self, name: &str) -> Vec<String>;
+    /// The same context after further global options (`-C`, `--git-dir`,
+    /// `-c`, ...) and environment variables.
+    fn enter(&self, opts: &[String], env: &[(String, String)]) -> Box<dyn GitContext + '_>;
+    /// The contexts in which git runs shell text.
+    fn shells(&self, site: ShellSite) -> Vec<Box<dyn GitContext + '_>>;
+    /// Whether the directory options (`-C`) of this context can be followed.
+    fn is_reachable(&self) -> bool;
+    /// Whether git has a command `name` (builtin or `git-<name>`).
+    fn is_git_command(&self, name: &str) -> bool;
+    /// Target of `refs/heads/<branch>` if it is a symbolic ref.
+    fn branch_symref(&self, branch: &str) -> Option<String>;
     /// Short name of the checked-out branch (`None` when detached).
     fn current_branch(&self) -> Option<String>;
     /// Where a bare `git push` would push, as `<remote>/<branch>`.
@@ -65,6 +87,8 @@ pub trait GitContext {
     fn config_get(&self, key: &str) -> Option<String>;
     /// `(key, value)` pairs for keys matching the regex.
     fn config_get_regexp(&self, pattern: &str) -> Vec<(String, String)>;
+    /// All values of a config key, read as paths.
+    fn config_paths(&self, key: &str) -> Vec<String>;
     /// Whether the wrapper runs setgid (hardened mode).
     fn setgid_elevated(&self) -> bool;
     /// Whether `path` names an existing file.
@@ -74,78 +98,354 @@ pub trait GitContext {
     fn config_file_keys(&self, path: &str) -> Option<Vec<String>>;
 }
 
+/// Where git starts a shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellSite {
+    /// Shell aliases, `bisect run`, `rebase --exec`: the top of the worktree.
+    TopLevel,
+    /// `submodule foreach`: every checked-out submodule.
+    Submodules { recursive: bool },
+}
+
 /// Check a parsed invocation. `env` holds the process environment (only
 /// `GIT_CONFIG_*` entries matter).
 pub fn check(inv: &Invocation, env: &[(String, String)], ctx: &dyn GitContext) -> Vec<Violation> {
     let mut out = Vec::new();
+    check_env(env, &mut out);
+    check_invocation(inv, ctx, &[], &mut out);
+    out
+}
 
+/// Config injected through `GIT_CONFIG_*` variables.
+fn check_env(env: &[(String, String)], out: &mut Vec<Violation>) {
+    for (key, source) in env_config_keys(env) {
+        if let Some(why) = dangerous_config_key(&key) {
+            out.push(Violation::new(format!("{source} ({key})"), why));
+        }
+    }
+}
+
+/// Check one git command line: the wrapper's own, an alias expansion, or a
+/// `git` found in shell text. `ctx` is the place it runs in, before its own
+/// global options. `seen` lists the aliases expanded so far.
+fn check_invocation(
+    inv: &Invocation,
+    ctx: &dyn GitContext,
+    seen: &[String],
+    out: &mut Vec<Violation>,
+) {
     for ov in &inv.config_overrides {
         if let Some(why) = dangerous_config_key(&ov.key) {
             out.push(Violation::new(ov.origin.clone(), why));
         }
     }
-    for key in env_config_keys(env) {
-        if let Some(why) = dangerous_config_key(&key.0) {
-            out.push(Violation::new(format!("{} ({})", key.1, key.0), why));
-        }
+    let Some(sub) = &inv.subcommand else {
+        return;
+    };
+    let entered;
+    let ctx = if inv.context_opts.is_empty() {
+        ctx
+    } else {
+        entered = ctx.enter(&inv.context_opts, &[]);
+        &*entered
+    };
+    if is_builtin(sub) {
+        check_subcommand(sub, &inv.args, ctx, seen, out);
+        return;
     }
 
-    let Some(mut sub) = inv.subcommand.clone() else {
-        return out;
-    };
-    let mut args = inv.args.clone();
-
-    // Expand aliases. Builtins cannot be aliased, so only unknown names are
-    // looked up (keeps the common path free of extra processes).
-    let mut seen = Vec::new();
-    while !is_builtin(&sub) {
-        if seen.len() >= MAX_ALIAS_DEPTH || seen.contains(&sub) {
-            break;
-        }
-        let Some(expansion) = ctx.alias(&sub) else {
-            break;
-        };
-        seen.push(sub.clone());
-        if let Some(shell) = expansion.strip_prefix('!') {
+    // Not a core builtin: an alias, an external `git-<name>`, or a typo.
+    // Core builtins cannot be aliased, which keeps the common path free of
+    // extra processes.
+    if seen.contains(sub) {
+        return; // git reports the alias loop itself
+    }
+    if seen.len() >= MAX_ALIAS_DEPTH {
+        out.push(Violation::new(
+            format!("alias '{sub}'"),
+            "Aliases are nested too deeply for safety checks",
+        ));
+        return;
+    }
+    let expansions = ctx.aliases(sub);
+    // An installed external command wins over an alias of the same name, so
+    // check these for what they are as well.
+    if expansions.is_empty() || matches!(sub.as_str(), "subtree" | "http-push") {
+        check_subcommand(sub, &inv.args, ctx, seen, out);
+    }
+    if expansions.is_empty() {
+        check_autocorrect(sub, ctx, out);
+    }
+    let mut seen = seen.to_vec();
+    seen.push(sub.clone());
+    for expansion in &expansions {
+        if let Some(text) = expansion.strip_prefix('!') {
             if ctx.setgid_elevated() {
                 out.push(Violation::new(
-                    format!("shell alias '{sub}' (!{shell})"),
+                    format!("shell alias '{sub}' (!{text})"),
                     "Shell aliases run with the wrapper-guard group in hardened mode",
                 ));
             }
-            return out;
+            check_shell(text, &inv.args, ShellSite::TopLevel, ctx, &seen, out);
+            continue;
         }
-        let Some(mut words) = cli::split_cmdline(&expansion) else {
+        let Some(mut words) = cli::split_cmdline(expansion) else {
             out.push(Violation::new(
                 format!("alias '{sub}'"),
                 "Alias could not be parsed for safety checks",
             ));
-            return out;
+            continue;
         };
-        if words.is_empty() {
-            break;
-        }
-        let first = words.remove(0);
-        words.extend(args);
-        args = words;
-        sub = first;
+        words.extend(inv.args.iter().cloned());
+        // An alias may start with global options (`-c k=v push`).
+        check_invocation(&cli::parse(&words), ctx, &seen, out);
     }
+}
 
-    match sub.as_str() {
-        "push" => check_push(&args, ctx, &mut out),
-        "commit" => check_commit(&args, &mut out),
+/// Check every git command in shell text that git will run with `args`.
+fn check_shell(
+    text: &str,
+    args: &[String],
+    site: ShellSite,
+    ctx: &dyn GitContext,
+    seen: &[String],
+    out: &mut Vec<Violation>,
+) {
+    let commands = shell::git_commands(text, args);
+    if commands.is_empty() {
+        return; // saves the query for the site
+    }
+    for shell in ctx.shells(site) {
+        for command in &commands {
+            check_env(&command.env, out);
+            check_from(&command.dirs, &*shell, command, seen, out);
+        }
+    }
+}
+
+/// Follow the shell's `cd`s, then check the command. A `cd` that fails
+/// (`cd nowhere; git push`) leaves the shell where it was.
+fn check_from(
+    dirs: &[String],
+    ctx: &dyn GitContext,
+    command: &shell::GitCommand,
+    seen: &[String],
+    out: &mut Vec<Violation>,
+) {
+    if let Some((dir, rest)) = dirs.split_first() {
+        let there = ctx.enter(&["-C".to_string(), dir.clone()], &[]);
+        let ctx = if there.is_reachable() { &*there } else { ctx };
+        check_from(rest, ctx, command, seen, out);
+    } else if command.env.is_empty() {
+        check_invocation(&cli::parse(&command.args), ctx, seen, out);
+    } else {
+        let ctx = ctx.enter(&[], &command.env);
+        check_invocation(&cli::parse(&command.args), &*ctx, seen, out);
+    }
+}
+
+/// Dispatch on the resolved subcommand.
+fn check_subcommand(
+    sub: &str,
+    args: &[String],
+    ctx: &dyn GitContext,
+    seen: &[String],
+    out: &mut Vec<Violation>,
+) {
+    match sub {
+        "push" => check_push(args, ctx, out),
+        "commit" => check_commit(args, out),
+        "am" => check_am(args, out),
+        "send-pack" if is_http_helper_send_pack(args) => {},
         "send-pack" | "http-push" => out.push(Violation::new(
             format!("git {sub}"),
             "Low-level push commands bypass git-guard's push checks",
         )),
-        "subtree" => check_subtree(&args, ctx, &mut out),
+        "subtree" => check_subtree(args, ctx, out),
         "config" => {
-            check_config_write(&args, ctx, &mut out);
-            check_generic_no_verify(&args, &mut out);
+            check_config_write(args, ctx, out);
+            check_generic_no_verify(args, out);
         },
-        _ => check_generic_no_verify(&args, &mut out),
+        "clone" => {
+            check_clone_config(args, out);
+            check_generic_no_verify(args, out);
+        },
+        "for-each-repo" => {
+            // Options, then a git command line run with `git -C <repo>`.
+            let mut key = None;
+            let mut i = 0;
+            while i < args.len() && args[i].starts_with('-') {
+                i += match args[i].split_once('=') {
+                    _ if args[i] == "--" => {
+                        i += 1;
+                        break;
+                    },
+                    Some((name, value)) if name.len() > 2 && "--config".starts_with(name) => {
+                        key = Some(value);
+                        1
+                    },
+                    None if args[i].len() > 2 && "--config".starts_with(args[i].as_str()) => {
+                        key = args.get(i + 1).map(String::as_str);
+                        2
+                    },
+                    _ => 1,
+                };
+            }
+            let inner = cli::parse(args.get(i..).unwrap_or(&[]));
+            check_invocation(&inner, ctx, seen, out);
+            for repo in key.map(|key| ctx.config_paths(key)).unwrap_or_default() {
+                let ctx = ctx.enter(&["-C".to_string(), repo], &[]);
+                check_invocation(&inner, &*ctx, seen, out);
+            }
+        },
+        "submodule" | "bisect" => {
+            let verb = if sub == "submodule" { "foreach" } else { "run" };
+            if let Some(pos) = args.iter().position(|a| a == verb) {
+                let rest = &args[pos + 1..];
+                let start = rest.iter().take_while(|a| a.starts_with('-')).count();
+                let (options, command) = rest.split_at(start);
+                let site = if sub == "submodule" {
+                    ShellSite::Submodules {
+                        recursive: options.iter().any(|o| o.starts_with("--r")),
+                    }
+                } else {
+                    ShellSite::TopLevel
+                };
+                // Git runs `sh -c '<first word> "$@"'` with the others.
+                if let Some((text, words)) = command.split_first() {
+                    check_shell(text, words, site, ctx, seen, out);
+                }
+            }
+            check_generic_no_verify(args, out);
+        },
+        "rebase" => {
+            for text in rebase_exec_commands(args) {
+                check_shell(text, &[], ShellSite::TopLevel, ctx, seen, out);
+            }
+            check_generic_no_verify(args, out);
+        },
+        _ => check_generic_no_verify(args, out),
     }
-    out
+}
+
+/// The commands given to `git rebase` with `-x` (also in a cluster such as
+/// `-ix`) or `--exec`.
+fn rebase_exec_commands(args: &[String]) -> Vec<&str> {
+    let mut commands: Vec<&str> = short_options(args, "CsXx", "Sr")
+        .into_iter()
+        .filter(|(c, _)| *c == 'x')
+        .map(|(_, value)| value)
+        .collect();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        if name.len() > 3 && "--exec".starts_with(name) {
+            commands.extend(value.or_else(|| iter.next().map(String::as_str)));
+        }
+    }
+    commands
+}
+
+/// Short options in `args` with their values, read like parse-options does:
+/// `-ix CMD`, `-ixCMD`. Options in `with_value` take the rest of the cluster
+/// or the next argument, those in `optional` only the rest.
+fn short_options<'a>(args: &'a [String], with_value: &str, optional: &str) -> Vec<(char, &'a str)> {
+    let mut found = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.starts_with('-')) else {
+            continue;
+        };
+        for (pos, c) in cluster.char_indices() {
+            let rest = &cluster[pos + c.len_utf8()..];
+            if with_value.contains(c) {
+                let value = if rest.is_empty() {
+                    iter.next().map_or("", String::as_str)
+                } else {
+                    rest
+                };
+                found.push((c, value));
+                break;
+            }
+            if optional.contains(c) {
+                found.push((c, rest));
+                break;
+            }
+            found.push((c, ""));
+        }
+    }
+    found
+}
+
+/// `git am`: `-n` is `--no-verify` since git 2.40.
+fn check_am(args: &[String], out: &mut Vec<Violation>) {
+    if short_options(args, "Cp", "S")
+        .iter()
+        .any(|(c, _)| *c == 'n')
+    {
+        out.push(Violation::new("git am -n (--no-verify)", NO_VERIFY_WHY));
+    }
+    check_generic_no_verify(args, out);
+}
+
+/// Whether these are the arguments with which git's HTTP helper starts
+/// `git send-pack` (`push_git()` in remote-curl.c, the same in git 2.39 to
+/// 2.98): the stdio half of a `git push` that was already checked. It talks
+/// to its parent process and cannot reach a remote by itself.
+///
+/// Everything else is refused, because a later `--no-stateless-rpc` (or
+/// `--no-stat`) turns it back into a direct push. The helper's
+/// `--force-with-lease` and `--force-if-includes` are left out: a `git push`
+/// with those is refused anyway.
+fn is_http_helper_send_pack(args: &[String]) -> bool {
+    const OPTIONS: &[&str] = &[
+        "--thin",
+        "--dry-run",
+        "--signed=yes",
+        "--signed=if-asked",
+        "--atomic",
+        "--quiet",
+        "--verbose",
+        "--progress",
+        "--no-progress",
+    ];
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [
+            "--stateless-rpc",
+            "--helper-status",
+            options @ ..,
+            url,
+            "--stdin",
+        ] => {
+            !url.starts_with('-')
+                && options
+                    .iter()
+                    .all(|o| OPTIONS.contains(o) || o.starts_with("--push-option="))
+        },
+        _ => false,
+    }
+}
+
+/// With `help.autocorrect` active, git runs its best guess for a mistyped
+/// command (`git pussh --force`), which was never checked.
+fn check_autocorrect(sub: &str, ctx: &dyn GitContext, out: &mut Vec<Violation>) {
+    let inactive = ["0", "false", "off", "no", "show", "never"];
+    if let Some(value) = ctx.config_get("help.autocorrect")
+        && !inactive.contains(&value.to_ascii_lowercase().as_str())
+        && !ctx.is_git_command(sub)
+    {
+        out.push(Violation::new(
+            format!("unknown command '{sub}' with help.autocorrect={value}"),
+            "Git would run a guessed command that was not checked",
+        ));
+    }
 }
 
 /// Config keys that must not be injected or written: they redirect or
@@ -156,6 +456,9 @@ fn dangerous_config_key(key: &str) -> Option<&'static str> {
         ("core", false, "hookspath") => Some(HOOKS_WHY),
         ("include", false, "path") | ("includeif", true, "path") => {
             Some("Config includes can redirect hooks (core.hooksPath)")
+        },
+        ("hook", true, "command" | "event" | "enabled") => {
+            Some("Changing configured hooks can disable pre-commit/pre-push checks")
         },
         _ => None,
     }
@@ -171,8 +474,12 @@ fn env_config_keys(env: &[(String, String)]) -> Vec<(String, String)> {
             match cli::split_cmdline(value) {
                 Some(entries) => {
                     for entry in entries {
-                        let key = entry.split_once('=').map_or(entry.as_str(), |(k, _)| k);
-                        keys.push((key.to_string(), name.clone()));
+                        // `key=value`; a subsection may contain `=` too, so
+                        // every prefix is a candidate key.
+                        keys.push((entry.clone(), name.clone()));
+                        for (pos, _) in entry.match_indices('=') {
+                            keys.push((entry[..pos].to_string(), name.clone()));
+                        }
                     }
                 },
                 // Unparseable: fail closed if it mentions a dangerous key.
@@ -180,6 +487,9 @@ fn env_config_keys(env: &[(String, String)]) -> Vec<(String, String)> {
                     let lower = value.to_ascii_lowercase();
                     if lower.contains("hookspath") {
                         keys.push(("core.hooksPath".to_string(), name.clone()));
+                    }
+                    if lower.contains("hook.") {
+                        keys.push(("hook.x.enabled".to_string(), name.clone()));
                     }
                     if lower.contains("include") {
                         keys.push(("include.path".to_string(), name.clone()));
@@ -295,9 +605,19 @@ fn check_push(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>) {
         ("prune", 1, "Prune can delete remote branches"),
         ("no-verify", 4, NO_VERIFY_WHY),
     ];
-    const LONG_WITH_VALUE: &[&str] = &["repo", "receive-pack", "exec", "push-option"];
+    // Matched with abbreviations: taking a value for a repository would turn
+    // `push --push-opt x origin` (a bare push) into an explicit refspec.
+    const LONG_WITH_VALUE: &[&str] = &[
+        "repo",
+        "receive-pack",
+        "exec",
+        "push-option",
+        "recurse-submodules",
+    ];
 
     let mut positionals: Vec<&str> = Vec::new();
+    let mut repo_option: Option<&str> = None;
+    let mut tags = false;
     let mut only_positional = false;
     let mut i = 0;
     while i < args.len() {
@@ -322,7 +642,20 @@ fn check_push(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>) {
                     flagged = true;
                 }
             }
-            if !has_value && LONG_WITH_VALUE.contains(&name) {
+            // Ambiguous abbreviations are errors, so only unique ones count.
+            if long_matches(name, "tags", 2) {
+                tags = true;
+            } else if long_matches(name, "no-tags", 5) {
+                tags = false;
+            } else if long_matches(name, "no-repo", 5) {
+                repo_option = None;
+            } else if long_matches(name, "repo", 3) {
+                repo_option = long
+                    .split_once('=')
+                    .map(|(_, value)| value)
+                    .or_else(|| args.get(i).map(String::as_str));
+            }
+            if !has_value && LONG_WITH_VALUE.iter().any(|o| long_matches(name, o, 1)) {
                 i += 1;
             }
         } else {
@@ -350,29 +683,184 @@ fn check_push(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>) {
             .clone()
     };
 
-    if refspecs.is_empty() {
-        check_implicit_push(ctx, &mut current_branch, out);
-    } else {
+    let remote = positionals.first().copied().or(repo_option);
+    let remotes = push_remotes(remote, &mut current_branch, ctx);
+    if !refspecs.is_empty() {
         for spec in refspecs {
             check_refspec(spec, "", &mut current_branch, out);
+            check_mapped_branch(spec, &remotes, ctx, out);
+        }
+        return;
+    }
+    check_mirror_config(&remotes, ctx, out);
+    // `--tags` is the refspec `refs/tags/*`: git then uses neither the
+    // current branch nor `remote.<name>.push`.
+    if !tags {
+        check_implicit_push(ctx, &remotes, &mut current_branch, out);
+    }
+}
+
+/// The remotes a push uses, as far as their configuration matters.
+enum Remotes {
+    Named(Vec<String>),
+    /// Not configured explicitly: any of them.
+    Unknown,
+}
+
+impl Remotes {
+    /// Whether the config key `remote.<name>.<variable>` belongs to one.
+    fn include(&self, key: &str) -> bool {
+        match self {
+            Remotes::Named(names) => normalize_config_key(key)
+                .1
+                .is_some_and(|name| names.contains(&name)),
+            Remotes::Unknown => true,
         }
     }
+}
+
+/// Resolve the remote like git does: the argument (a remote, or in recent
+/// versions a group `remotes.<name>`), else the configured default.
+fn push_remotes(
+    remote: Option<&str>,
+    current_branch: &mut dyn FnMut() -> Option<String>,
+    ctx: &dyn GitContext,
+) -> Remotes {
+    let configured = || {
+        let branch = current_branch();
+        let of_branch = |name: &str| {
+            let branch = short_branch(branch.as_deref()?);
+            ctx.config_get(&format!("branch.{branch}.{name}"))
+        };
+        of_branch("pushRemote")
+            .or_else(|| ctx.config_get("remote.pushDefault"))
+            .or_else(|| of_branch("remote"))
+    };
+    let Some(name) = remote.map(str::to_string).or_else(configured) else {
+        return Remotes::Unknown;
+    };
+    let group = format!("remotes.{name}");
+    let mut names = vec![name];
+    for (key, value) in ctx.config_get_regexp(r"^remotes\.") {
+        if key.eq_ignore_ascii_case(&group) {
+            names.extend(value.split_whitespace().map(str::to_string));
+        }
+    }
+    Remotes::Named(names)
+}
+
+/// A remote with `mirror = true` turns a push without refspecs into
+/// `--mirror`.
+fn check_mirror_config(remotes: &Remotes, ctx: &dyn GitContext, out: &mut Vec<Violation>) {
+    for (key, value) in ctx.config_get_regexp(r"^remote\..*\.mirror$") {
+        if normalize_config_key(&key).2 == "mirror" && remotes.include(&key) && is_truthy(&value) {
+            out.push(Violation::new(
+                format!("{key}={value}"),
+                "Mirror push force-updates and deletes remote refs",
+            ));
+        }
+    }
+}
+
+/// `git push <remote> <branch>` (no `:`) does not always push to a branch of
+/// the same name: git follows a symbolic ref, applies `remote.<name>.push`,
+/// and with `push.default=upstream` uses the branch's upstream.
+fn check_mapped_branch(
+    spec: &str,
+    remotes: &Remotes,
+    ctx: &dyn GitContext,
+    out: &mut Vec<Violation>,
+) {
+    let name = spec.strip_prefix('+').unwrap_or(spec);
+    if name.contains([':', '*']) || matches!(name, "" | "HEAD" | "@") {
+        return;
+    }
+    let branch = short_branch(name);
+    if is_protected(branch) {
+        return; // already reported
+    }
+    let mut hit = |dst: &str, via: &str| {
+        if is_protected(dst) {
+            out.push(Violation::new(
+                format!("push of '{branch}' to '{dst}' ({via})"),
+                PROTECTED_WHY,
+            ));
+        }
+    };
+    if let Some(target) = ctx.branch_symref(branch) {
+        hit(&target, "symbolic ref");
+    }
+    if let Some(dst) = upstream_push_target(branch, ctx) {
+        hit(&dst, "push.default=upstream");
+    }
+    let full = format!("refs/heads/{branch}");
+    for (key, value) in ctx.config_get_regexp(r"^remote\..*\.push$") {
+        if !remotes.include(&key) {
+            continue;
+        }
+        let (forced, body) = match value.strip_prefix('+') {
+            Some(rest) => (true, rest),
+            None => (false, value.as_str()),
+        };
+        let Some((src, dst)) = body.split_once(':') else {
+            continue;
+        };
+        let mapped = if let Some((prefix, suffix)) = src.split_once('*') {
+            if !glob_one_star(src, &full) {
+                continue;
+            }
+            dst.replacen('*', &full[prefix.len()..full.len() - suffix.len()], 1)
+        } else if short_branch(src) == branch {
+            dst.to_string()
+        } else {
+            continue;
+        };
+        if forced {
+            out.push(Violation::new(format!("{key}={value}"), FORCE_WHY));
+        }
+        if is_protected(&mapped) {
+            out.push(Violation::new(
+                format!("push of '{branch}' to '{mapped}' ({key})"),
+                PROTECTED_WHY,
+            ));
+        }
+    }
+}
+
+/// The upstream ref `branch` is pushed to when `push.default` is `upstream`
+/// (or its old name `tracking`).
+fn upstream_push_target(branch: &str, ctx: &dyn GitContext) -> Option<String> {
+    let mode = ctx.config_get("push.default")?;
+    matches!(mode.as_str(), "upstream" | "tracking")
+        .then(|| ctx.config_get(&format!("branch.{branch}.merge")))
+        .flatten()
 }
 
 /// A bare `git push [<remote>]`: what would it update?
 fn check_implicit_push(
     ctx: &dyn GitContext,
+    remotes: &Remotes,
     current_branch: &mut dyn FnMut() -> Option<String>,
     out: &mut Vec<Violation>,
 ) {
-    if let Some(branch) = current_branch()
-        && is_protected(&branch)
-    {
-        out.push(Violation::new(
-            format!("push while on '{branch}'"),
-            PROTECTED_WHY,
-        ));
-        return;
+    if let Some(branch) = current_branch() {
+        if is_protected(&branch) {
+            out.push(Violation::new(
+                format!("push while on '{branch}'"),
+                PROTECTED_WHY,
+            ));
+            return;
+        }
+        // `@{push}` below needs a remote-tracking ref; this does not.
+        if let Some(dst) = upstream_push_target(short_branch(&branch), ctx)
+            && is_protected(&dst)
+        {
+            out.push(Violation::new(
+                format!("push to upstream '{dst}'"),
+                PROTECTED_WHY,
+            ));
+            return;
+        }
     }
     if let Some(dest) = ctx.push_destination() {
         let branch = dest.split_once('/').map_or(dest.as_str(), |(_, b)| b);
@@ -392,16 +880,8 @@ fn check_implicit_push(
             "Matching push includes protected branches",
         ));
     }
-    for (key, value) in ctx.config_get_regexp(r"^remote\..*\.(push|mirror)$") {
-        let (_, _, name) = normalize_config_key(&key);
-        if name == "mirror" {
-            if is_truthy(&value) {
-                out.push(Violation::new(
-                    format!("{key}={value}"),
-                    "Mirror push force-updates and deletes remote refs",
-                ));
-            }
-        } else {
+    for (key, value) in ctx.config_get_regexp(r"^remote\..*\.push$") {
+        if normalize_config_key(&key).2 == "push" && remotes.include(&key) {
             check_refspec(&value, &format!(" (from {key})"), current_branch, out);
         }
     }
@@ -474,6 +954,7 @@ fn check_subtree(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>
         "-b",
         "--branch",
         "--onto",
+        "--annotate",
     ];
     let mut positionals = Vec::new();
     let mut i = 0;
@@ -488,9 +969,9 @@ fn check_subtree(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>
         }
         positionals.push(arg.as_str());
     }
-    if positionals.first() == Some(&"push") {
+    if let Some(verb) = positionals.iter().position(|p| *p == "push") {
         let mut current = || ctx.current_branch();
-        for spec in positionals.iter().skip(2) {
+        for spec in positionals.iter().skip(verb + 2) {
             check_refspec(spec, " (git subtree push)", &mut current, out);
         }
     }
@@ -498,16 +979,10 @@ fn check_subtree(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>
 }
 
 /// `git config` writes of hook-redirecting keys.
+///
+/// Like git, option parsing stops at the first non-option: in
+/// `git config core.hooksPath --list`, `--list` is the new value.
 fn check_config_write(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>) {
-    const WITH_VALUE: &[&str] = &[
-        "-f",
-        "--file",
-        "--blob",
-        "--type",
-        "--default",
-        "--comment",
-        "--value",
-    ];
     const READ_OR_REMOVE: &[&str] = &[
         "--get",
         "--get-all",
@@ -519,43 +994,106 @@ fn check_config_write(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Viola
         "--list",
         "--unset",
         "--unset-all",
-        "--rename-section",
         "--remove-section",
         "-e",
         "--edit",
     ];
-    let mut positionals = Vec::new();
     let mut read_or_remove = false;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
-        i += 1;
-        if arg.starts_with('-') {
-            if READ_OR_REMOVE.contains(&arg.as_str()) {
-                read_or_remove = true;
+    let mut rename = false;
+    let mut rest = args;
+    let mut skip_options = |rest: &mut &[String]| {
+        while let Some((arg, tail)) = rest.split_first() {
+            if !arg.starts_with('-') || arg == "-" {
+                break;
             }
-            if WITH_VALUE.contains(&arg.as_str()) {
-                i += 1;
+            *rest = tail;
+            if arg == "--" {
+                break;
             }
-            continue;
+            read_or_remove |= READ_OR_REMOVE.contains(&arg.as_str());
+            rename |= arg.len() > 5 && "--rename-section".starts_with(arg.as_str());
+            if config_option_takes_value(arg) {
+                *rest = rest.get(1..).unwrap_or(&[]);
+            }
         }
-        positionals.push(arg.as_str());
+    };
+    skip_options(&mut rest);
+    match rest.first().map(String::as_str) {
+        Some("set") => {
+            rest = &rest[1..];
+            skip_options(&mut rest);
+            read_or_remove = false;
+        },
+        Some("rename-section") => {
+            rest = &rest[1..];
+            skip_options(&mut rest);
+            rename = true;
+        },
+        Some("get" | "list" | "unset" | "remove-section" | "edit") => return,
+        _ => {},
     }
 
-    let (key, value) = match positionals.first() {
-        Some(&"set") => (positionals.get(1), positionals.get(2)),
-        Some(&("get" | "list" | "unset" | "rename-section" | "remove-section" | "edit")) => {
-            (None, None)
-        },
-        Some(_) if !read_or_remove => (positionals.first(), positionals.get(1)),
-        _ => (None, None),
+    let (Some(key), Some(value)) = (rest.first(), rest.get(1)) else {
+        return;
     };
-    if let Some(key) = key
-        && let Some(value) = value
+    if rename {
+        // Renaming a prepared section writes its keys under the new name.
+        let section = value.split('.').next().unwrap_or("").to_ascii_lowercase();
+        if matches!(section.as_str(), "core" | "include" | "includeif" | "hook") {
+            out.push(Violation::new(
+                format!("git config rename-section {key} {value}"),
+                HOOKS_WHY,
+            ));
+        }
+    } else if !read_or_remove
         && let Some(why) = dangerous_config_key(key)
         && !is_checkout_credentials_include(key, value, ctx)
     {
         out.push(Violation::new(format!("git config {key}"), why));
+    }
+}
+
+/// `git config` options whose value is the next argument (abbreviations
+/// included).
+fn config_option_takes_value(arg: &str) -> bool {
+    const WITH_VALUE: &[&str] = &["file", "blob", "type", "default", "comment", "value", "url"];
+    arg == "-f"
+        || arg
+            .strip_prefix("--")
+            .is_some_and(|name| WITH_VALUE.iter().any(|o| long_matches(name, o, 1)))
+}
+
+/// `git clone -c key=value` writes the key to the new repository's config.
+fn check_clone_config(args: &[String], out: &mut Vec<Violation>) {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        let entry = if let Some(long) = arg.strip_prefix("--") {
+            match long.split_once('=') {
+                Some((name, value)) if long_matches(name, "config", 1) => Some(value),
+                None if long_matches(long, "config", 1) => iter.next().map(String::as_str),
+                _ => None,
+            }
+        } else if let Some(cluster) = arg.strip_prefix('-') {
+            // `-o`, `-b`, `-u` and `-j` take the rest of the cluster.
+            match cluster.find(['c', 'o', 'b', 'u', 'j']) {
+                Some(pos) if cluster[pos..].starts_with('c') => match &cluster[pos + 1..] {
+                    "" => iter.next().map(String::as_str),
+                    value => Some(value),
+                },
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(entry) = entry {
+            let key = entry.split_once('=').map_or(entry, |(k, _)| k);
+            if let Some(why) = dangerous_config_key(key) {
+                out.push(Violation::new(format!("git clone -c {entry}"), why));
+            }
+        }
     }
 }
 
@@ -668,17 +1206,21 @@ fn is_plain_absolute(path: &str) -> bool {
 }
 
 fn is_protected(branch: &str) -> bool {
-    let name = branch
-        .strip_prefix("refs/heads/")
-        .or_else(|| branch.strip_prefix("heads/"))
-        .unwrap_or(branch);
-    PROTECTED_BRANCHES.contains(&name)
+    PROTECTED_BRANCHES.contains(&short_branch(branch))
 }
 
+/// `refs/heads/x` / `heads/x` -> `x`.
+fn short_branch(name: &str) -> &str {
+    name.strip_prefix("refs/heads/")
+        .or_else(|| name.strip_prefix("heads/"))
+        .unwrap_or(name)
+}
+
+/// Git booleans: any non-zero number is true, as is a key without a value.
 fn is_truthy(value: &str) -> bool {
-    matches!(
+    !matches!(
         value.to_ascii_lowercase().as_str(),
-        "true" | "yes" | "on" | "1" | ""
+        "false" | "no" | "off" | "0"
     )
 }
 
@@ -694,7 +1236,13 @@ fn glob_one_star(pattern: &str, text: &str) -> bool {
     }
 }
 
-/// Git builtins and bundled commands (these can never be aliases).
+/// Core git commands, which can never be aliases.
+///
+/// Commands that some installations lack are left out, because there an
+/// alias of that name works: separately packaged ones (`gui`, `citool`,
+/// `send-email`, `instaweb`, `subtree`, `http-push`), recent ones (`hook`,
+/// `diagnose`, `replay`, `refs`, `backfill`, `diff-pairs`), and deprecated
+/// ones that new versions let aliases replace (`whatchanged`).
 fn is_builtin(name: &str) -> bool {
     const BUILTINS: &[&str] = &[
         "add",
@@ -702,7 +1250,6 @@ fn is_builtin(name: &str) -> bool {
         "annotate",
         "apply",
         "archive",
-        "backfill",
         "bisect",
         "blame",
         "branch",
@@ -717,7 +1264,6 @@ fn is_builtin(name: &str) -> bool {
         "checkout-index",
         "cherry",
         "cherry-pick",
-        "citool",
         "clean",
         "clone",
         "column",
@@ -730,11 +1276,9 @@ fn is_builtin(name: &str) -> bool {
         "credential-cache",
         "credential-store",
         "describe",
-        "diagnose",
         "diff",
         "diff-files",
         "diff-index",
-        "diff-pairs",
         "diff-tree",
         "difftool",
         "fast-export",
@@ -751,17 +1295,12 @@ fn is_builtin(name: &str) -> bool {
         "gc",
         "get-tar-commit-id",
         "grep",
-        "gui",
         "hash-object",
         "help",
-        "hook",
         "http-backend",
-        "http-fetch",
-        "http-push",
         "index-pack",
         "init",
         "init-db",
-        "instaweb",
         "interpret-trailers",
         "log",
         "ls-files",
@@ -795,11 +1334,9 @@ fn is_builtin(name: &str) -> bool {
         "rebase",
         "receive-pack",
         "reflog",
-        "refs",
         "remote",
         "repack",
         "replace",
-        "replay",
         "request-pull",
         "rerere",
         "reset",
@@ -808,7 +1345,6 @@ fn is_builtin(name: &str) -> bool {
         "rev-parse",
         "revert",
         "rm",
-        "send-email",
         "send-pack",
         "shortlog",
         "show",
@@ -821,7 +1357,6 @@ fn is_builtin(name: &str) -> bool {
         "status",
         "stripspace",
         "submodule",
-        "subtree",
         "switch",
         "symbolic-ref",
         "tag",
@@ -837,7 +1372,6 @@ fn is_builtin(name: &str) -> bool {
         "verify-pack",
         "verify-tag",
         "version",
-        "whatchanged",
         "worktree",
         "write-tree",
     ];
@@ -849,9 +1383,13 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    #[derive(Default)]
+    #[derive(Default, Clone)]
     struct Fake {
         aliases: HashMap<String, String>,
+        /// Every option passed to `enter`, shared by the entered contexts.
+        context: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        /// Other repositories: option or variable value -> branch there.
+        elsewhere: HashMap<String, &'static str>,
         branch: Option<String>,
         push_dest: Option<String>,
         config: HashMap<String, String>,
@@ -862,8 +1400,43 @@ mod tests {
     }
 
     impl GitContext for Fake {
-        fn alias(&self, name: &str) -> Option<String> {
-            self.aliases.get(name).cloned()
+        fn aliases(&self, name: &str) -> Vec<String> {
+            self.aliases.get(name).cloned().into_iter().collect()
+        }
+        fn enter(&self, opts: &[String], env: &[(String, String)]) -> Box<dyn GitContext + '_> {
+            self.context.borrow_mut().extend_from_slice(opts);
+            let mut there = self.clone();
+            for place in opts.iter().chain(env.iter().map(|(_, value)| value)) {
+                let place = place.strip_prefix("--git-dir=").unwrap_or(place);
+                if let Some(branch) = self.elsewhere.get(place) {
+                    there.branch = Some(branch.to_string());
+                    there.push_dest = None;
+                }
+            }
+            Box::new(there)
+        }
+        fn shells(&self, site: ShellSite) -> Vec<Box<dyn GitContext + '_>> {
+            match site {
+                ShellSite::TopLevel => vec![Box::new(self.clone())],
+                ShellSite::Submodules { .. } => {
+                    vec![self.enter(&["submodule".to_string()], &[])]
+                },
+            }
+        }
+        fn is_reachable(&self) -> bool {
+            self.context
+                .borrow()
+                .last()
+                .is_none_or(|dir| dir != "nowhere")
+        }
+        fn config_paths(&self, _key: &str) -> Vec<String> {
+            self.elsewhere.keys().cloned().collect()
+        }
+        fn is_git_command(&self, name: &str) -> bool {
+            name == "lfs"
+        }
+        fn branch_symref(&self, branch: &str) -> Option<String> {
+            (branch == "sym").then(|| "refs/heads/main".to_string())
         }
         fn current_branch(&self) -> Option<String> {
             self.branch.clone()
@@ -1023,6 +1596,9 @@ mod tests {
             &["merge", "--no-verify", "feature"],
             &["rebase", "--no-verify", "main"],
             &["am", "--no-verify", "x.patch"],
+            &["am", "-n", "x.patch"],
+            &["am", "-3n", "x.patch"],
+            &["am", "-C", "1", "-sn", "x.patch"],
             &["pull", "--no-verify"],
         ]);
     }
@@ -1048,6 +1624,11 @@ mod tests {
             &["merge", "-n", "feature"],
             &["push", "-n", "origin", "feature"],
             &["clean", "-n"],
+            &["rebase", "-n", "main"],
+            // Values, not flags.
+            &["am", "-Cn", "x.patch"],
+            &["am", "-S-n", "x.patch"],
+            &["am", "--", "-n"],
         ]);
     }
 
@@ -1443,15 +2024,425 @@ mod tests {
     }
 
     #[test]
-    fn shell_aliases_blocked_only_when_setgid() {
+    fn harmless_shell_aliases_blocked_only_when_setgid() {
         let mut ctx = Fake {
-            aliases: HashMap::from([("x".into(), "!git push --force".into())]),
+            aliases: HashMap::from([("x".into(), "!git log --oneline | head".into())]),
             ..feature()
         };
-        // Non-hardened: the inner `git` goes through the wrapper again.
         assert!(run_with(&ctx, &[], &["x"]).is_empty());
         ctx.setgid = true;
         assert!(!run_with(&ctx, &[], &["x"]).is_empty());
+    }
+
+    /// Git prepends its exec path to PATH, so the inner `git` is the real one.
+    #[test]
+    fn git_commands_in_shell_text_are_checked() {
+        for text in [
+            "!git push --force",
+            "!git push",
+            "!cd sub && /usr/bin/git push -f origin x",
+            "!f() { git push \"$@\"; }; f",
+            "!sh -c 'git push --force'",
+        ] {
+            let ctx = Fake {
+                aliases: HashMap::from([("x".into(), text.into())]),
+                ..feature()
+            };
+            assert!(
+                !run_with(&ctx, &[], &["x", "origin", "main"]).is_empty(),
+                "{text}"
+            );
+        }
+        assert_blocked(&[
+            &["submodule", "foreach", "git push --force"],
+            &["submodule", "foreach", "--recursive", "git", "push", "-f"],
+            &["bisect", "run", "git", "push", "-f"],
+            &["rebase", "-x", "git push origin HEAD:main", "HEAD~1"],
+            &["rebase", "--exec=git commit --no-verify", "HEAD~1"],
+            &["rebase", "--exe=git push -f", "HEAD~1"],
+            &["rebase", "-ix", "git push -f origin x", "HEAD~1"],
+            &["rebase", "-ixgit push -f origin x", "HEAD~1"],
+            &["rebase", "-s", "ort", "-qix", "git push -f", "HEAD~1"],
+            &["submodule", "foreach", "git push", "--force"],
+            &["submodule", "foreach", "git push $1 #", "--force"],
+            &["bisect", "run", "sh", "-c", "git push \"$@\"", "-", "-f"],
+            &["for-each-repo", "--config=a.b", "push", "--force"],
+            &["for-each-repo", "--config", "a.b", "--", "push", "--force"],
+        ]);
+        assert_allowed(&[
+            &["submodule", "foreach", "git status"],
+            &["bisect", "run", "cargo", "test"],
+            &["rebase", "-x", "cargo test", "HEAD~2"],
+            &["rebase", "-ix", "cargo test", "HEAD~2"],
+            // The strategy is called "x...".
+            &["rebase", "-sxgit push -f", "HEAD~2"],
+            &["for-each-repo", "--config=a.b", "fetch"],
+        ]);
+    }
+
+    #[test]
+    fn aliases_with_global_options_are_parsed() {
+        let ctx = Fake {
+            aliases: HashMap::from([
+                ("fp".into(), "--no-pager push --force".into()),
+                ("nh".into(), "-c core.hooksPath=/dev/null commit".into()),
+                ("mp".into(), "-c push.default=matching push".into()),
+            ]),
+            ..feature()
+        };
+        assert!(!run_with(&ctx, &[], &["fp"]).is_empty());
+        assert!(!run_with(&ctx, &[], &["nh", "-m", "x"]).is_empty());
+        // Options from the alias reach later config queries.
+        run_with(&ctx, &[], &["mp"]);
+        assert!(
+            ctx.context
+                .borrow()
+                .contains(&"push.default=matching".to_string())
+        );
+    }
+
+    #[test]
+    fn optional_commands_can_be_aliases() {
+        for name in ["gui", "send-email", "whatchanged", "subtree"] {
+            let ctx = Fake {
+                aliases: HashMap::from([(name.into(), "push --force".into())]),
+                ..feature()
+            };
+            assert!(!run_with(&ctx, &[], &[name]).is_empty(), "{name}");
+        }
+        // An installed git-subtree wins over a harmless-looking alias.
+        let ctx = Fake {
+            aliases: HashMap::from([("subtree".into(), "status".into())]),
+            ..feature()
+        };
+        let args = ["subtree", "push", "-P", "lib", "origin", "main"];
+        assert!(!run_with(&ctx, &[], &args).is_empty());
+    }
+
+    #[test]
+    fn autocorrect_cannot_guess_a_push() {
+        let with = |value: &str| Fake {
+            config: HashMap::from([("help.autocorrect".into(), value.into())]),
+            ..feature()
+        };
+        for value in ["immediate", "1", "20", "-1", "prompt"] {
+            assert!(!run_with(&with(value), &[], &["pussh", "-f"]).is_empty());
+            assert!(run_with(&with(value), &[], &["lfs", "ls-files"]).is_empty());
+        }
+        for value in ["0", "never", "show"] {
+            assert!(run_with(&with(value), &[], &["pussh", "-f"]).is_empty());
+        }
+    }
+
+    #[test]
+    fn explicit_branch_mapped_to_protected_branch_blocked() {
+        assert_blocked(&[&["push", "origin", "sym"]]);
+        let upstream = |mode: &str| Fake {
+            config: HashMap::from([
+                ("push.default".into(), mode.into()),
+                ("branch.feature.merge".into(), "refs/heads/main".into()),
+            ]),
+            ..feature()
+        };
+        for mode in ["upstream", "tracking"] {
+            let ctx = upstream(mode);
+            assert!(!run_with(&ctx, &[], &["push", "origin", "feature"]).is_empty());
+            assert!(!run_with(&ctx, &[], &["push"]).is_empty());
+            assert!(run_with(&ctx, &[], &["push", "origin", "feature:feature"]).is_empty());
+        }
+        assert!(run_with(&upstream("simple"), &[], &["push", "origin", "feature"]).is_empty());
+
+        for (value, bad) in [
+            ("refs/heads/feature:refs/heads/main", true),
+            ("+refs/heads/*:refs/heads/*", true),
+            ("refs/heads/feat*:refs/heads/x/*", false),
+            ("refs/heads/other:refs/heads/main", false),
+        ] {
+            let ctx = Fake {
+                regexp: vec![("remote.origin.push".into(), value.into())],
+                ..feature()
+            };
+            let v = run_with(&ctx, &[], &["push", "origin", "feature"]);
+            assert_eq!(!v.is_empty(), bad, "{value}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn option_values_do_not_turn_a_bare_push_into_an_explicit_one() {
+        let ctx = Fake {
+            branch: Some("main".into()),
+            ..Fake::default()
+        };
+        for args in [
+            &["push", "--push-opt", "x", "origin"][..],
+            &["push", "--recurse-submodules", "check", "origin"],
+            &["push", "--shallow", "x"],
+        ] {
+            assert!(!run_with(&ctx, &[], args).is_empty(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn config_write_disguises_blocked() {
+        assert_blocked(&[
+            &["config", "core.hooksPath", "--list"],
+            &["config", "--fil", ".git/config", "core.hooksPath", "x"],
+            &["config", "--commen", "--list", "core.hooksPath", "x"],
+            &["config", "--", "core.hooksPath", "x"],
+            &["config", "set", "--all", "core.hooksPath", "x"],
+            &["config", "--rename-section", "foo", "core"],
+            &["config", "rename-section", "foo", "includeIf.gitdir:/x"],
+            &["config", "hook.lint.enabled", "false"],
+            &["config", "hook.pre-push.enabled", "false"],
+            &["-c", "hook.pre-commit.enabled=false", "commit", "-m", "x"],
+            &["clone", "-c", "core.hooksPath=/x", "url"],
+            &["clone", "-qccore.hooksPath=/x", "url"],
+            &["clone", "--conf=include.path=/x", "url"],
+            &["clone", "--config", "core.hooksPath=/x", "url"],
+        ]);
+        assert_allowed(&[
+            &["config", "user.name", "core.hooksPath"],
+            &["config", "--get-regexp", "core.hooksPath", "x"],
+            &["config", "unset", "core.hooksPath"],
+            &["config", "--rename-section", "branch.a", "branch.b"],
+            &["clone", "-c", "core.autocrlf=false", "-b", "c", "url"],
+        ]);
+    }
+
+    #[test]
+    fn env_config_key_with_equals_in_subsection_blocked() {
+        let env = [(
+            "GIT_CONFIG_PARAMETERS",
+            "'includeIf.gitdir:/a=b/.path'='/x'",
+        )];
+        assert!(!run_with(&feature(), &env, &["status"]).is_empty());
+    }
+
+    /// The argument list built by `push_git()` in git's remote-curl.c.
+    #[test]
+    fn stateless_send_pack_is_gits_own_http_push() {
+        const URL: &str = "https://x/r/";
+        assert_allowed(&[
+            &[
+                "send-pack",
+                "--stateless-rpc",
+                "--helper-status",
+                "--thin",
+                "--no-progress",
+                URL,
+                "--stdin",
+            ],
+            &[
+                "send-pack",
+                "--stateless-rpc",
+                "--helper-status",
+                "--thin",
+                "--dry-run",
+                "--signed=if-asked",
+                "--atomic",
+                "--quiet",
+                "--push-option=ci.skip",
+                "--progress",
+                URL,
+                "--stdin",
+            ],
+        ]);
+        assert_blocked(&[
+            &[
+                "send-pack",
+                "--stateless-rpc",
+                "--no-stateless-rpc",
+                "--force",
+                URL,
+                "x:main",
+            ],
+            &[
+                "send-pack",
+                "--stateless-rpc",
+                "--helper-status",
+                "--no-stat",
+                URL,
+                "--stdin",
+            ],
+            &[
+                "send-pack",
+                "--stateless-rpc",
+                "--helper-status",
+                URL,
+                "--no-stateless-rpc",
+                "--stdin",
+            ],
+            &[
+                "send-pack",
+                "--stateless-rpc",
+                "--helper-status",
+                URL,
+                "x:main",
+                "--stdin",
+            ],
+            &["send-pack", "--stateless-rpc", "--stdin", URL],
+            &["send-pack", "--stateless-rpc"],
+        ]);
+    }
+
+    #[test]
+    fn tags_push_ignores_the_current_branch() {
+        let main = Fake {
+            branch: Some("main".into()),
+            push_dest: Some("origin/main".into()),
+            config: HashMap::from([("push.followTags".into(), "true".into())]),
+            regexp: vec![(
+                "remote.origin.push".into(),
+                "+refs/heads/*:refs/heads/*".into(),
+            )],
+            ..Fake::default()
+        };
+        for args in [
+            &["push", "origin", "--tags"][..],
+            &["push", "--tag"],
+            &["push", "--no-tags", "--tags", "origin"],
+        ] {
+            assert!(run_with(&main, &[], args).is_empty(), "{args:?}");
+        }
+        for args in [
+            &["push", "origin", "--follow-tags"][..],
+            &["push", "--tags", "--no-tags", "origin"],
+            &["push", "--tags", "--no-tag", "origin"],
+            &["push", "--tags", "origin", "main"],
+            &["push", "--tags", "origin", "HEAD"],
+            &["push", "--tags", "--force", "origin"],
+            &["push", "-o", "--tags", "origin"],
+        ] {
+            assert!(!run_with(&main, &[], args).is_empty(), "{args:?}");
+        }
+        // Current git lets `mirror = true` win over `--tags`.
+        let mirror = Fake {
+            regexp: vec![("remote.origin.mirror".into(), "true".into())],
+            ..feature()
+        };
+        assert!(!run_with(&mirror, &[], &["push", "origin", "--tags"]).is_empty());
+    }
+
+    #[test]
+    fn only_the_config_of_the_pushed_remote_counts() {
+        let mirror = |config: &[(&str, &str)]| Fake {
+            regexp: vec![
+                ("remote.backup.mirror".into(), "true".into()),
+                (
+                    "remote.backup.push".into(),
+                    "refs/heads/feature:refs/heads/main".into(),
+                ),
+                ("remotes.all".into(), "origin backup".into()),
+            ],
+            config: config
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..feature()
+        };
+        let plain = mirror(&[]);
+        for args in [
+            &["push", "origin"][..],
+            &["push", "--repo=origin"],
+            &["push", "--repo", "backup", "origin"],
+            &["push", "origin", "feature"],
+        ] {
+            assert!(run_with(&plain, &[], args).is_empty(), "{args:?}");
+        }
+        for args in [
+            &["push", "backup"][..],
+            &["push", "--repo=backup"],
+            &["push", "--rep", "backup"],
+            &["push", "backup", "feature"],
+            &["push", "all"],
+            // No configured default: any remote may be used.
+            &["push"],
+        ] {
+            assert!(!run_with(&plain, &[], args).is_empty(), "{args:?}");
+        }
+        for (key, value, bad) in [
+            ("branch.feature.remote", "origin", false),
+            ("branch.feature.remote", "backup", true),
+            ("branch.feature.pushRemote", "backup", true),
+            ("remote.pushDefault", "backup", true),
+        ] {
+            let ctx = mirror(&[(key, value)]);
+            assert_eq!(!run_with(&ctx, &[], &["push"]).is_empty(), bad, "{key}");
+        }
+    }
+
+    #[test]
+    fn inner_commands_are_checked_in_their_own_repository() {
+        let with = |alias: &str| Fake {
+            aliases: HashMap::from([("x".into(), alias.into())]),
+            elsewhere: HashMap::from([
+                ("../other".into(), "main"),
+                ("../other/.git".into(), "main"),
+                ("../topic".into(), "topic"),
+                ("submodule".into(), "main"),
+            ]),
+            ..feature()
+        };
+        for alias in [
+            "!git -C ../other push",
+            "!git --git-dir=../other/.git push",
+            "!git --git-dir ../other/.git push",
+            "!GIT_DIR=../other/.git git push",
+            "!cd ../other && git push",
+            "!sh -c 'cd ../other; git push'",
+            "!cd nowhere; cd ../other; git push",
+            "-C ../other push",
+            "!GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath git commit",
+        ] {
+            assert!(!run_with(&with(alias), &[], &["x"]).is_empty(), "{alias}");
+        }
+        for alias in [
+            "!git push",
+            "!git -C ../topic push",
+            "!git -C ../other fetch; git push",
+            "!(cd ../other && git pull); git push",
+        ] {
+            assert!(run_with(&with(alias), &[], &["x"]).is_empty(), "{alias}");
+        }
+        // The reverse: main here does not matter for a push from elsewhere.
+        let mut on_main = with("!cd ../topic && git push");
+        on_main.branch = Some("main".into());
+        assert!(run_with(&on_main, &[], &["x"]).is_empty());
+        on_main
+            .aliases
+            .insert("x".into(), "!cd nowhere; git push".into());
+        assert!(!run_with(&on_main, &[], &["x"]).is_empty());
+
+        let ctx = with("status");
+        for args in [
+            &["submodule", "foreach", "git push"][..],
+            &["for-each-repo", "--config=a.b", "push"],
+        ] {
+            assert!(!run_with(&ctx, &[], args).is_empty(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn numeric_mirror_is_true() {
+        let mirror = Fake {
+            regexp: vec![("remote.origin.mirror".into(), "2".into())],
+            ..feature()
+        };
+        assert!(!run_with(&mirror, &[], &["push"]).is_empty());
+    }
+
+    #[test]
+    fn subtree_push_found_after_option_values() {
+        assert_blocked(&[&[
+            "subtree",
+            "--annotate",
+            "x",
+            "push",
+            "-P",
+            "l",
+            "origin",
+            "main",
+        ]]);
     }
 
     #[test]

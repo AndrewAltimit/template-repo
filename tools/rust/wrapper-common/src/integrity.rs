@@ -1,7 +1,7 @@
 //! Compile-time integrity identification.
 //!
 //! Each wrapper embeds a SHA-256 hash of its own sources *and* of this
-//! crate's sources (see [`crate::emit_wrapper_source_hash`]). The hash is a
+//! crate's sources (see `emit_wrapper_source_hash`, feature `build`). The hash is a
 //! version identifier for baseline comparison by
 //! `automation/setup/security/verify-wrapper-guard.sh`; it is not runtime
 //! tamper detection (a modified binary can print anything).
