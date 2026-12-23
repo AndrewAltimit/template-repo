@@ -35,7 +35,11 @@ USAGE
 QUERY=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        -q | --query) need_value "$1" $# && QUERY="$2" && shift 2 ;;
+        -q | --query)
+            need_value "$1" $#
+            [ -n "$2" ] || die "The prompt is empty"
+            QUERY="$2" && shift 2
+            ;;
         -h | --help) usage && exit 0 ;;
         *) die "Unknown option: $1 (see --help)" ;;
     esac

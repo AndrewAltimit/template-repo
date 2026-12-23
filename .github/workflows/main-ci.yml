@@ -58,7 +58,11 @@ jobs:
     needs: docker-network-cleanup
     runs-on: self-hosted
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read  # earlier Main CI runs
     outputs:
+      base: ${{ steps.base.outputs.base }}
       python_changed: ${{ steps.changes.outputs.python_changed }}
       python_tests_changed: ${{ steps.changes.outputs.python_tests_changed }}
       rust_changed: ${{ steps.changes.outputs.rust_changed }}
@@ -76,13 +80,34 @@ jobs:
           fetch-depth: 0
           clean: true
 
-      # The rules for what each job depends on are in the script. A push can hold
-      # several commits, so compare with the tip before it. A manual run has no
-      # base and runs everything.
+      # Compare with the last commit that passed, not with the previous push: that
+      # one may have failed, and a green run has to cover its changes too. Only an
+      # ancestor counts, so rerunning an old run does not compare with newer code.
+      # A manual run has no base and runs everything, as does a failed lookup.
+      - name: Find the last commit that passed
+        id: base
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          PASSED=$(gh api "repos/$GH_REPO/actions/workflows/main-ci.yml/runs?branch=main&status=success&per_page=50" \
+            --jq '.workflow_runs[].head_sha') || PASSED=""
+          BASE=""
+          for sha in $PASSED; do
+            if [ "$sha" != "$GITHUB_SHA" ] && git merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
+              BASE=$sha
+              break
+            fi
+          done
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "Last commit that passed: ${BASE:-none found, running everything}"
+
+      # The rules for what each job depends on are in the script
       - name: Detect file changes
         id: changes
         env:
-          BASE: ${{ github.event.before }}
+          BASE: ${{ steps.base.outputs.base }}
         run: bash automation/ci-cd/detect-changes.sh "$BASE"
 
   # Stage 1: Format check
@@ -216,7 +241,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 180
     env:
-      CI_CHANGED_SINCE: ${{ github.event.before }}  # only the crates this affects
+      CI_CHANGED_SINCE: ${{ needs.detect-changes.outputs.base }}  # only the crates this affects
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

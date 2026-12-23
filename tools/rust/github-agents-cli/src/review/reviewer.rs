@@ -696,7 +696,10 @@ async fn fetch_bucketed_comments(pr_number: u64) -> String {
     ]
     .into_iter()
     .find(|p| Path::new(p).exists())
-    .unwrap_or("board-manager");
+    .unwrap_or_else(|| {
+        tracing::warn!("No board-manager built in this checkout, using the one on PATH");
+        "board-manager"
+    });
 
     let result = Command::new(board_manager)
         .args(["bucket-comments", "--filter-noise"])

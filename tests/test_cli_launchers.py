@@ -95,6 +95,14 @@ def test_single_query_pins_the_model(launch, script):
     assert call["argv"][call["argv"].index("-m") + 1] == MODEL
 
 
+@pytest.mark.parametrize("script,variable", [(OPENCODE, "OPENCODE_MODEL"), (CRUSH, "CRUSH_MODEL")])
+def test_model_prefix_is_not_doubled(launch, script, variable):
+    """The id is accepted with and without the openrouter/ prefix."""
+    for value in ("vendor/other", "openrouter/vendor/other"):
+        _, call = launch(script, "-q", "hi", env={variable: value})
+        assert call["argv"][call["argv"].index("-m") + 1] == "openrouter/vendor/other"
+
+
 def test_interactive_opencode_uses_the_configured_model(launch):
     """OPENCODE_MODEL is not an OpenCode variable, so it must go through config."""
     _, call = launch(OPENCODE, env={"OPENCODE_MODEL": "vendor/other"})
@@ -122,6 +130,12 @@ def test_env_file_exports_only_the_named_variable(launch):
         (OPENCODE, ["-q"]),
         (OPENCODE, ["-q", "x", "-c", "missing.py"]),
         (OPENCODE, ["-p"]),
+        (OPENCODE, ["-q", ""]),
+        (CLI / "containers" / "run_opencode_simple.sh", ["-q", ""]),
+        (CRUSH, ["-q", ""]),
+        (CRUSH, ["-s", "detailed"]),
+        (CRUSH, ["-t", "rust"]),
+        (CRUSH, ["-q", "x", "-t", "rust"]),
         (CRUSH, ["-e", "missing.py"]),
         (CRUSH, ["-q", "x", "-s", "nope"]),
         (CRUSH, ["--bogus"]),

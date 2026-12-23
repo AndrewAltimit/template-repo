@@ -83,7 +83,7 @@ File discovery for `yaml-lint`, `json-lint` and `lint-shell` skips `.git`, `targ
 
 `rust-all` (alias `rust-full`) runs `econ-full`, `mcp-full`, `bio-full`, `tamper-full`, `sleeper-full`, `wrapper-full`, `mcp-servers-full`, `tools-full`.
 
-**Only what changed.** With `CI_CHANGED_SINCE=<git ref or commit>`, the Rust stages check only the crates affected by the commits since then: those with a changed file, plus every crate that depends on one of them by path. Everything else is reported as skipped. Uncommitted changes are not seen. All crates are checked if the variable is unset or empty, if git cannot compare with the ref, or if the Rust version in `docker/rust-ci.Dockerfile` changed. The PR and main pipelines set it.
+**Only what changed.** With `CI_CHANGED_SINCE=<git ref or commit>`, the Rust stages check only the crates affected by the commits since then: those with a changed file, plus every crate that depends on one of them by path. Everything else is reported as skipped. Uncommitted changes are not seen. All crates are checked if the variable is unset or empty, if git cannot compare with the ref, or if the Rust version in `docker/rust-ci.Dockerfile` changed. For other changes to that image, PR validation builds it and tests the crates that need its system packages. The PR and main pipelines set it.
 
 ```bash
 CI_CHANGED_SINCE=origin/main automation-cli ci run rust-all

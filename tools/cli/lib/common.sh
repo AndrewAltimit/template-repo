@@ -51,12 +51,19 @@ require_openrouter_key() {
     export OPENROUTER_API_KEY
 }
 
+# openrouter_model <id>: the id without an `openrouter/` prefix, which the
+# launchers add themselves. Both forms are accepted, as in the board agents.
+openrouter_model() {
+    echo "${1#openrouter/}"
+}
+
 # set_opencode_env: resolve OPENCODE_MODEL and pin it in OpenCode's inline config.
 # "model" is what makes the choice apply to interactive sessions. "small_model"
 # stops OpenCode from titling sessions with a second, separately billed model.
 set_opencode_env() {
     load_env_var OPENCODE_MODEL
-    export OPENCODE_MODEL="${OPENCODE_MODEL:-$DEFAULT_OPENROUTER_MODEL}"
+    OPENCODE_MODEL="$(openrouter_model "${OPENCODE_MODEL:-$DEFAULT_OPENROUTER_MODEL}")"
+    export OPENCODE_MODEL
     if [ -z "${OPENCODE_CONFIG_CONTENT:-}" ]; then
         export OPENCODE_CONFIG_CONTENT="{\"model\":\"openrouter/${OPENCODE_MODEL}\",\"small_model\":\"openrouter/${OPENCODE_MODEL}\"}"
     fi

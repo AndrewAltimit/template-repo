@@ -1063,10 +1063,14 @@ fn check_config_write(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Viola
 /// included).
 fn config_option_takes_value(arg: &str) -> bool {
     const WITH_VALUE: &[&str] = &["file", "blob", "type", "default", "comment", "value", "url"];
-    arg == "-f"
-        || arg
-            .strip_prefix("--")
-            .is_some_and(|name| WITH_VALUE.iter().any(|o| long_matches(name, o, 1)))
+    if let Some(name) = arg.strip_prefix("--") {
+        return WITH_VALUE.iter().any(|o| long_matches(name, o, 1));
+    }
+    // `-f` and `-t` take the rest of the cluster, or else the next argument:
+    // `-zf <file>` does, `-fset` (a file named "set") does not.
+    arg.strip_prefix('-')
+        .and_then(|cluster| cluster.split_once(['f', 't']))
+        .is_some_and(|(_, attached)| attached.is_empty())
 }
 
 /// `git clone -c key=value` writes the key to the new repository's config.
@@ -2194,6 +2198,13 @@ mod tests {
             &["config", "core.hooksPath", "--list"],
             &["config", "--fil", ".git/config", "core.hooksPath", "x"],
             &["config", "--commen", "--list", "core.hooksPath", "x"],
+            &["config", "-t", "path", "core.hooksPath", "x"],
+            &["config", "-zt", "path", "core.hooksPath", "x"],
+            &["config", "-zf", ".git/config", "core.hooksPath", "x"],
+            &["config", "-f.git/config", "core.hooksPath", "x"],
+            &["config", "-fset", "core.hooksPath", "x"],
+            &["config", "-tpath", "core.hooksPath", "x"],
+            &["config", "set", "-t", "path", "core.hooksPath", "x"],
             &["config", "--", "core.hooksPath", "x"],
             &["config", "set", "--all", "core.hooksPath", "x"],
             &["config", "-l", "--no-list", "core.hooksPath", "x"],
@@ -2223,6 +2234,8 @@ mod tests {
             &["config", "--get-regexp", "core.hooksPath", "x"],
             &["config", "--no-includes", "--get", "core.hooksPath"],
             &["config", "-l", "--no-list", "user.name", "x"],
+            &["config", "-t", "path", "--get", "core.hooksPath", "x"],
+            &["config", "-zf", "x", "user.name", "core.hooksPath"],
             &["config", "unset", "core.hooksPath"],
             &["config", "--rename-section", "branch.a", "branch.b"],
             &["clone", "-c", "core.autocrlf=false", "-b", "c", "url"],

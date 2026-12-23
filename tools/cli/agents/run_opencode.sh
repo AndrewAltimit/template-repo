@@ -37,7 +37,11 @@ CONTAINER=false
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        -q | --query) need_value "$1" $# && QUERY="$2" && shift 2 ;;
+        -q | --query)
+            need_value "$1" $#
+            [ -n "$2" ] || die "The prompt is empty"
+            QUERY="$2" && shift 2
+            ;;
         -c | --context) need_value "$1" $# && CONTEXT="$2" && shift 2 ;;
         -p | --plan) PLAN=true && shift ;;
         --container) CONTAINER=true && shift ;;

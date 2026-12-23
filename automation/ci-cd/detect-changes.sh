@@ -46,7 +46,8 @@ flag() {
 
 DOCS='\.(md|tex)$'
 
-# A different Rust version can break any crate. Other changes to the image do not count.
+# A different Rust version can break any crate. Other changes to the image only set
+# docker_rust_ci_changed, which builds it and tests the crates that need its packages.
 RUST_VERSION=false
 if [ "$ALL" = false ] && ! git diff --quiet "$BASE...HEAD" -G '^FROM ' -- docker/rust-ci.Dockerfile; then
     RUST_VERSION=true
@@ -95,5 +96,6 @@ flag docker_code_quality_changed "^docker/mcp-code-quality\.Dockerfile$|$COMPOSE
 flag docker_content_changed "^docker/mcp-content\.Dockerfile$|$COMPOSE|$MCP_CORE|^tools/mcp/mcp_content_creation/" '\.md$'
 flag docker_gaea2_changed "^docker/mcp-gaea2\.Dockerfile$|$COMPOSE|$MCP_CORE|^tools/mcp/mcp_gaea2/|^docker/entrypoints/gaea2-entrypoint\.sh$" '\.md$'
 flag docker_python_ci_changed '^docker/python-ci\.Dockerfile$|^config/python/requirements\.txt$|^pyproject\.toml$|^\.flake8$|^packages/sleeper_agents/(src/|pyproject\.toml$)|^tools/rust/(gh-validator|wrapper-common)/' '\.md$'
+flag docker_rust_ci_changed '^docker/rust-ci\.Dockerfile$'
 
 if [ "$ALL" = true ]; then emit files_changed all; else emit files_changed "$(grep -c . <<<"$FILES" || true)"; fi

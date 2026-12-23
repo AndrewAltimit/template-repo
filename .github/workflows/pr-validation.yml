@@ -74,6 +74,7 @@ jobs:
       docker_content_changed: ${{ steps.changes.outputs.docker_content_changed }}
       docker_gaea2_changed: ${{ steps.changes.outputs.docker_gaea2_changed }}
       docker_python_ci_changed: ${{ steps.changes.outputs.docker_python_ci_changed }}
+      docker_rust_ci_changed: ${{ steps.changes.outputs.docker_rust_ci_changed }}
     steps:
       - name: Pre-checkout cleanup
         run: |
@@ -271,7 +272,7 @@ jobs:
       - name: Setup Rust CLI tools
         uses: ./.github/actions/setup-rust-cli-tools
         with:
-          tools: 'github-agents'
+          tools: 'github-agents,board-manager'
 
       - name: Run Claude security review
         id: review-action
@@ -317,7 +318,7 @@ jobs:
       - name: Setup Rust CLI tools
         uses: ./.github/actions/setup-rust-cli-tools
         with:
-          tools: 'github-agents'
+          tools: 'github-agents,board-manager'
 
       - name: Run Claude quality review
         id: review-action
@@ -365,7 +366,7 @@ jobs:
       - name: Setup Rust CLI tools
         uses: ./.github/actions/setup-rust-cli-tools
         with:
-          tools: 'github-agents'
+          tools: 'github-agents,board-manager'
 
       - name: Run OpenRouter review
         id: review-action
@@ -1235,6 +1236,7 @@ jobs:
        needs.detect-changes.outputs.docker_content_changed == 'true' ||
        needs.detect-changes.outputs.docker_gaea2_changed == 'true' ||
        needs.detect-changes.outputs.docker_python_ci_changed == 'true' ||
+       needs.detect-changes.outputs.docker_rust_ci_changed == 'true' ||
        github.event.inputs.force_docker_validation) &&
       !github.event.pull_request.draft
     runs-on: self-hosted
@@ -1327,6 +1329,26 @@ jobs:
             ${{ env.REGISTRY }}/andrewaltimit/template-repo:pr-${{ github.event.pull_request.number }}-python-ci-${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
 
+      # Only a new Rust version starts the Rust jobs, so test other changes to the
+      # image here, with the crates that need its system packages
+      - name: Build and test Rust CI image
+        if: needs.detect-changes.outputs.docker_rust_ci_changed == 'true' || github.event.inputs.force_docker_validation
+        run: |
+          USER_ID=$(id -u)
+          GROUP_ID=$(id -g)
+          export USER_ID GROUP_ID
+          docker compose --profile ci build rust-ci
+          docker compose --profile ci run --rm -T rust-ci bash -ec '
+            cargo fmt --version
+            cargo clippy --version
+            cargo deny --version
+            cargo llvm-cov --version
+            ffmpeg -version >/dev/null
+            for crate in mcp_desktop_control mcp_video_editor; do
+              cargo test --locked --manifest-path "tools/mcp/$crate/Cargo.toml"
+            done
+          '
+
       - name: Docker build summary
         run: |
           echo "## Docker Image Build Summary" >> $GITHUB_STEP_SUMMARY
@@ -1337,6 +1359,7 @@ jobs:
           echo "| mcp-content | ${{ needs.detect-changes.outputs.docker_content_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| mcp-gaea2 | ${{ needs.detect-changes.outputs.docker_gaea2_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| python-ci | ${{ needs.detect-changes.outputs.docker_python_ci_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| rust-ci | ${{ needs.detect-changes.outputs.docker_rust_ci_changed == 'true' && 'Built and tested' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
 
       - name: Compute services to health-check
         id: docker-services

@@ -36,7 +36,7 @@ USAGE
 
 MODE="interactive"
 QUERY=""
-STYLE="concise"
+STYLE=""
 TARGET=""
 CODE_FILE=""
 UNATTENDED=false
@@ -59,7 +59,7 @@ done
 case "$MODE" in
     single)
         [ -n "$QUERY" ] || die "The prompt is empty"
-        case "$STYLE" in
+        case "${STYLE:-concise}" in
             concise) PROMPT="$QUERY" ;;
             detailed) PROMPT="Generate complete, production-ready code with error handling: $QUERY" ;;
             explained) PROMPT="Generate code with detailed inline comments explaining each part: $QUERY" ;;
@@ -72,6 +72,8 @@ case "$MODE" in
         PROMPT="Convert this code to $TARGET, preserving all functionality:"
         ;;
 esac
+[ -z "$STYLE" ] || [ "$MODE" = single ] || die "--style needs a prompt (-q)"
+[ -z "$TARGET" ] || [ "$MODE" = convert ] || die "--to needs a file to convert (-c)"
 [ -z "$CODE_FILE" ] || [ -f "$CODE_FILE" ] || die "File not found: $CODE_FILE"
 if [ "$UNATTENDED" = true ] && [ "$MODE" != interactive ]; then
     die "--unattended applies to interactive sessions only"
@@ -79,7 +81,7 @@ fi
 
 require_openrouter_key
 load_env_var CRUSH_MODEL
-MODEL="${CRUSH_MODEL:-$DEFAULT_OPENROUTER_MODEL}"
+MODEL="$(openrouter_model "${CRUSH_MODEL:-$DEFAULT_OPENROUTER_MODEL}")"
 info "Model: $MODEL"
 
 if [ "$CONTAINER" = true ]; then
