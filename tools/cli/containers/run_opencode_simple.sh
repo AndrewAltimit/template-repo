@@ -1,153 +1,73 @@
 #!/bin/bash
-# run_opencode_simple.sh - Simple standalone OpenCode container (no docker compose required)
-# This script runs OpenCode directly without requiring the full docker compose infrastructure
+# run_opencode_simple.sh - OpenCode in a small standalone container
+#
+# Needs only Docker: no compose stack and no image from this repo. The current
+# directory is mounted at /workspace, and is all of the host it can see.
 
-set -e
+set -euo pipefail
 
-echo "🐳 OpenCode CLI - Simple Container Mode"
-echo "======================================="
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=../lib/common.sh
+source "$SCRIPT_DIR/../lib/common.sh"
 
-# Check for API key
-if [ -z "$OPENROUTER_API_KEY" ]; then
-    # Try to load from .env file
-    if [ -f ".env" ]; then
-        echo "📄 Loading environment from .env file..."
-        set -a
-        source .env
-        set +a
-    fi
-
-    # If still not set, prompt user
-    if [ -z "$OPENROUTER_API_KEY" ]; then
-        echo ""
-        echo "❌ OPENROUTER_API_KEY not set."
-        echo ""
-        echo "Please enter your OpenRouter API key:"
-        echo "(Get one at https://openrouter.ai/keys)"
-        read -r -p "API Key: " OPENROUTER_API_KEY
-
-        if [ -z "$OPENROUTER_API_KEY" ]; then
-            echo "❌ API key is required to continue."
-            exit 1
-        fi
-    fi
-fi
-
-echo "✅ Using OpenRouter API key: ****${OPENROUTER_API_KEY: -4}"
-
-# Default model if not set
-if [ -z "$OPENCODE_MODEL" ]; then
-    export OPENCODE_MODEL="particle-ai/particle-1"
-fi
-# Title sessions with the same model: OpenCode 2.x otherwise uses a separate
-# model from its catalog for titles, an extra paid OpenRouter request.
-if [ -z "${OPENCODE_CONFIG_CONTENT:-}" ]; then
-    export OPENCODE_CONFIG_CONTENT="{\"small_model\":\"openrouter/${OPENCODE_MODEL}\"}"
-fi
-echo "🤖 Using model: $OPENCODE_MODEL"
-
-# Build simple OpenCode image if it doesn't exist. The tag carries the pinned
-# CLI version so bumping OPENCODE_VERSION rebuilds instead of reusing a stale
-# image. OpenCode 2.x is published to npm as @opencode/cli (the old
-# opencode-ai package only carries the 1.x line).
+# npm package @opencode/cli (2.x); the old opencode-ai package only has 1.x.
+# The image tag carries the version, so a bump here rebuilds the image.
 OPENCODE_VERSION="2.2.1"
 IMAGE_NAME="opencode-simple:${OPENCODE_VERSION}"
 
-if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
-    echo ""
-    echo "📦 Building OpenCode container image..."
-    echo "This will take a few minutes on first run..."
+usage() {
+    cat <<USAGE
+Usage: $(basename "$0") [options]
 
-    # Create temporary Dockerfile
-    cat > /tmp/opencode-simple.dockerfile <<'EOF'
-FROM node:26-slim
+Starts an interactive OpenCode session in the current directory, or answers one
+prompt with -q.
 
-ARG OPENCODE_VERSION
-# Install OpenCode CLI (the npm package pulls the native binary for this
-# platform through its optional dependencies)
-RUN npm install -g "@opencode/cli@${OPENCODE_VERSION}" && opencode --version
+Options:
+  -q, --query <prompt>   Run a single prompt and exit
+  -h, --help             Show this help
 
-# Install additional tools for better experience
-RUN apt-get update && apt-get install -y \
-    git \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+Environment (also read from .env):
+  OPENROUTER_API_KEY     Asked for if missing and running on a terminal
+  OPENCODE_MODEL         OpenRouter model id (default: $DEFAULT_OPENROUTER_MODEL)
+USAGE
+}
 
-WORKDIR /workspace
-
-# Set entrypoint to opencode
-ENTRYPOINT ["opencode"]
-EOF
-
-    # Build the image
-    docker build --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" \
-        -f /tmp/opencode-simple.dockerfile -t "$IMAGE_NAME" /tmp/
-
-    # Clean up
-    rm /tmp/opencode-simple.dockerfile
-
-    echo "✅ Image built successfully!"
-fi
-
-# Parse command line arguments
-MODE="interactive"
 QUERY=""
-
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        -q|--query)
-            QUERY="$2"
-            MODE="single"
-            shift 2
-            ;;
-        -h|--help)
-            echo ""
-            echo "Usage: $0 [options]"
-            echo ""
-            echo "Options:"
-            echo "  -q, --query <prompt>    Run a single query"
-            echo "  -h, --help              Show this help message"
-            echo ""
-            echo "Examples:"
-            echo "  $0                      # Start interactive mode"
-            echo "  $0 -q 'Write a hello world in Python'"
-            echo ""
-            exit 0
-            ;;
-        *)
-            echo "Unknown option: $1"
-            echo "Use -h or --help for usage"
-            exit 1
-            ;;
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -q | --query) need_value "$1" $# && QUERY="$2" && shift 2 ;;
+        -h | --help) usage && exit 0 ;;
+        *) die "Unknown option: $1 (see --help)" ;;
     esac
 done
 
-# Run container based on mode
-if [ "$MODE" = "single" ]; then
-    echo "📝 Running query: $QUERY"
-    echo ""
+load_env_var OPENROUTER_API_KEY
+if [ -z "${OPENROUTER_API_KEY:-}" ] && [ -t 0 ]; then
+    read -r -s -p "OpenRouter API key (https://openrouter.ai/keys): " OPENROUTER_API_KEY
+    echo >&2
+fi
+require_openrouter_key
+set_opencode_env
 
-    docker run --rm \
-        -e OPENROUTER_API_KEY="$OPENROUTER_API_KEY" \
-        -e OPENCODE_MODEL="$OPENCODE_MODEL" \
-        -e OPENCODE_CONFIG_CONTENT \
-        -v "$(pwd):/workspace" \
-        "$IMAGE_NAME" \
-        run --standalone -m "openrouter/$OPENCODE_MODEL" "$QUERY"
+if ! docker image inspect "$IMAGE_NAME" >/dev/null 2>&1; then
+    info "Building $IMAGE_NAME (first run only)"
+    docker build --build-arg OPENCODE_VERSION="$OPENCODE_VERSION" -t "$IMAGE_NAME" - >&2 <<'DOCKERFILE'
+FROM node:26-slim
+ARG OPENCODE_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN npm install -g "@opencode/cli@${OPENCODE_VERSION}" && opencode --version
+WORKDIR /workspace
+ENTRYPOINT ["opencode"]
+DOCKERFILE
+fi
+
+# Run as the calling user, so files written to the mount are not owned by root.
+RUN=(docker run --rm -i --user "$(id -u):$(id -g)" -e HOME=/tmp
+    -e OPENROUTER_API_KEY -e OPENCODE_CONFIG_CONTENT -v "$PWD:/workspace")
+
+if [ -n "$QUERY" ]; then
+    printf '%s\n' "$QUERY" | "${RUN[@]}" "$IMAGE_NAME" run --standalone -m "openrouter/$OPENCODE_MODEL"
 else
-    echo ""
-    echo "🔄 Starting interactive OpenCode session..."
-    echo "💡 Tips:"
-    echo "   - Type your questions or requests"
-    echo "   - Use 'clear' to clear conversation"
-    echo "   - Use 'exit' or Ctrl+C to quit"
-    echo ""
-
-    docker run --rm -it \
-        -e OPENROUTER_API_KEY="$OPENROUTER_API_KEY" \
-        -e OPENCODE_MODEL="$OPENCODE_MODEL" \
-        -e OPENCODE_CONFIG_CONTENT \
-        -v "$(pwd):/workspace" \
-        "$IMAGE_NAME" \
-        --standalone
+    "${RUN[@]}" -t "$IMAGE_NAME" --standalone
 fi

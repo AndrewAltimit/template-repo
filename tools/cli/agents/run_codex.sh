@@ -10,11 +10,11 @@ fi
 
 set -e
 
-echo "🚀 Starting Codex CLI"
+echo "Starting Codex CLI"
 
 # Check if codex CLI is available
 if ! command -v codex &> /dev/null; then
-    echo "❌ codex CLI not found. Installing..."
+    echo "[ERROR] codex CLI not found. Installing..."
     echo ""
     echo "Please install Codex with:"
     echo "   npm install -g @openai/codex"
@@ -27,7 +27,7 @@ fi
 # Check for auth file
 AUTH_FILE="$HOME/.codex/auth.json"
 if [ ! -f "$AUTH_FILE" ]; then
-    echo "❌ Codex authentication not found at $AUTH_FILE"
+    echo "[ERROR] Codex authentication not found at $AUTH_FILE"
     echo ""
     echo "Please authenticate with Codex first:"
     echo "   codex login"
@@ -37,7 +37,7 @@ if [ ! -f "$AUTH_FILE" ]; then
     exit 1
 fi
 
-echo "✅ Codex CLI found and authenticated"
+echo "[OK] Codex CLI found and authenticated"
 
 # Note: Security validation is handled by gh-validator binary at ~/.local/bin/gh
 # via PATH shadowing. No explicit hook initialization needed.
@@ -106,12 +106,12 @@ done
 
 # Execute based on mode
 if [ "$USE_EXEC" = true ] && [ -n "$QUERY" ]; then
-    echo "📝 Running non-interactive execution..."
+    echo "Running non-interactive execution..."
 
     # Build the prompt with context if provided
     FULL_PROMPT="$QUERY"
     if [ -n "$CONTEXT" ] && [ -f "$CONTEXT" ]; then
-        echo "📄 Including context from: $CONTEXT"
+        echo "Including context from: $CONTEXT"
         CONTEXT_CONTENT=$(cat "$CONTEXT")
         FULL_PROMPT="Context from $CONTEXT:
 \`\`\`
@@ -126,29 +126,29 @@ Task: $QUERY"
         # Ask for confirmation unless explicitly bypassed
         if [ "$AUTO_MODE" != true ]; then
             echo ""
-            echo "⚠️  WARNING: --dangerously-bypass-approvals-and-sandbox mode"
+            echo "[WARN] WARNING: --dangerously-bypass-approvals-and-sandbox mode"
             echo "This will execute commands WITHOUT ANY SANDBOXING or approval!"
             echo "Only use this in already-sandboxed environments."
             echo ""
             read -r -p "Are you ABSOLUTELY SURE you want to continue? (yes/no): " confirm
             if [ "$confirm" != "yes" ]; then
-                echo "❌ Aborted for safety."
+                echo "[ERROR] Aborted for safety."
                 exit 1
             fi
         fi
 
-        echo "⚡ Executing with --dangerously-bypass-approvals-and-sandbox..."
+        echo "Executing with --dangerously-bypass-approvals-and-sandbox..."
         echo ""
         echo "$FULL_PROMPT" | codex exec --dangerously-bypass-approvals-and-sandbox -
 
     elif [ "$AUTO_MODE" = true ]; then
-        echo "🔐 Executing with --full-auto (sandboxed workspace-write)..."
+        echo "Executing with --full-auto (sandboxed workspace-write)..."
         echo ""
         echo "$FULL_PROMPT" | codex exec --full-auto -
 
     else
         # Default: interactive approval mode with workspace-write sandbox
-        echo "🔒 Executing with workspace-write sandbox (approval required)..."
+        echo "Executing with workspace-write sandbox (approval required)..."
         echo ""
         echo "$FULL_PROMPT" | codex exec --sandbox workspace-write -
     fi
@@ -156,9 +156,9 @@ Task: $QUERY"
 elif [ "$MODE" = "interactive" ]; then
     # Only show note if no arguments provided
     if [ $# -eq 0 ]; then
-        echo "🤖 Codex Configuration"
+        echo "Codex Configuration"
         echo ""
-        echo "ℹ️  Note: Codex is an AI-powered code generation tool by OpenAI."
+        echo "Note: Codex is an AI-powered code generation tool by OpenAI."
         echo "It can help with code completion, generation, and refactoring."
         echo ""
 
@@ -172,30 +172,30 @@ elif [ "$MODE" = "interactive" ]; then
 
         case "$choice" in
             2)
-                echo "🔐 Starting with --full-auto mode..."
+                echo "Starting with --full-auto mode..."
                 codex --full-auto
                 ;;
             3)
                 echo ""
-                echo "⚠️  WARNING: This disables ALL safety features!"
+                echo "[WARN] WARNING: This disables ALL safety features!"
                 read -r -p "Are you sure? (yes/no): " confirm
                 if [ "$confirm" = "yes" ]; then
-                    echo "⚡ Starting with --dangerously-bypass-approvals-and-sandbox..."
+                    echo "Starting with --dangerously-bypass-approvals-and-sandbox..."
                     codex --dangerously-bypass-approvals-and-sandbox
                 else
-                    echo "✅ Starting standard interactive mode..."
+                    echo "[OK] Starting standard interactive mode..."
                     codex
                 fi
                 ;;
             *)
-                echo "✅ Starting standard interactive mode..."
+                echo "[OK] Starting standard interactive mode..."
                 codex
                 ;;
         esac
     else
         # Arguments were provided but no query - apply flags to interactive mode
-        echo "🔄 Starting interactive session with provided flags..."
-        echo "💡 Tips:"
+        echo "Starting interactive session with provided flags..."
+        echo "Tips:"
         echo "   - Use 'help' to see available commands"
         echo "   - Use 'exit' or Ctrl+C to quit"
         echo ""
@@ -207,7 +207,7 @@ elif [ "$MODE" = "interactive" ]; then
             CODEX_CMD="$CODEX_CMD --full-auto"
         fi
         if [ "$BYPASS_SANDBOX" = true ]; then
-            echo "   - ⚠️  Running with --dangerously-bypass-approvals-and-sandbox"
+            echo "   - [WARN] Running with --dangerously-bypass-approvals-and-sandbox"
             CODEX_CMD="$CODEX_CMD --dangerously-bypass-approvals-and-sandbox"
         fi
         echo ""
@@ -216,7 +216,7 @@ elif [ "$MODE" = "interactive" ]; then
         $CODEX_CMD
     fi
 else
-    echo "❌ Error: Query is required for exec mode"
+    echo "[ERROR] Error: Query is required for exec mode"
     echo "Use -h or --help for usage information"
     exit 1
 fi

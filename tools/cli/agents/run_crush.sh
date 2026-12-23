@@ -1,217 +1,119 @@
 #!/bin/bash
-# run_crush.sh - Start Crush CLI for fast code generation
+# run_crush.sh - Run Crush through OpenRouter, on the host or in a container
 
-set -e
+set -euo pipefail
 
-echo "⚡ Starting Crush CLI (Fast Code Generation)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=../lib/common.sh
+source "$SCRIPT_DIR/../lib/common.sh"
 
-# Auto-load .env file if it exists and OPENROUTER_API_KEY is not set
-if [ -z "$OPENROUTER_API_KEY" ] && [ -f ".env" ]; then
-    echo "📄 Loading environment from .env file..."
-    set -a  # Enable auto-export
-    source .env
-    set +a  # Disable auto-export
-fi
+usage() {
+    cat <<USAGE
+Usage: $(basename "$0") [options]
 
-# Check for API key
-if [ -z "$OPENROUTER_API_KEY" ]; then
-    echo "❌ OPENROUTER_API_KEY not set. Please export your API key:"
-    echo "   export OPENROUTER_API_KEY='your-key-here'"
-    exit 1
-fi
+Starts an interactive Crush session, or runs one prompt.
 
-echo "✅ Using OpenRouter API key: ****${OPENROUTER_API_KEY: -4}"
+Options:
+  -q, --query <prompt>   Run a single prompt and exit
+  -s, --style <style>    With -q: concise, detailed or explained (default: concise)
+  -e, --explain <file>   Explain the code in a file
+  -c, --convert <file>   Convert the code in a file (needs --to)
+  -t, --to <language>    Target language for --convert
+      --unattended       Interactive: approve every tool call (crush --yolo)
+      --container        Run in the openrouter-agents container
+  -h, --help             Show this help
 
-# Note: Security validation is handled by gh-validator binary at ~/.local/bin/gh
-# via PATH shadowing. No explicit hook initialization needed.
+Environment (also read from .env):
+  OPENROUTER_API_KEY     Required
+  CRUSH_MODEL            OpenRouter model id (default: $DEFAULT_OPENROUTER_MODEL)
 
-# Check if crush CLI is available
-if ! command -v crush &> /dev/null; then
-    echo "⚠️  crush CLI not found. Installing..."
-    echo ""
+Examples:
+  $(basename "$0") -q 'Create a REST API' -s detailed
+  $(basename "$0") -e complex_algorithm.py
+  $(basename "$0") -c script.py -t javascript
+USAGE
+}
 
-    # Install crush from Charm Bracelet
-    if command -v go &> /dev/null; then
-        echo "📦 Installing crush via go..."
-        go install github.com/charmbracelet/crush@latest
-    elif command -v brew &> /dev/null; then
-        echo "📦 Installing crush via brew..."
-        brew install charmbracelet/tap/crush
-    else
-        echo "❌ Neither go nor brew found. Please install crush manually:"
-        echo "   https://github.com/charmbracelet/crush"
-        exit 1
-    fi
-fi
-
-# Ask about unattended mode for interactive sessions
-UNATTENDED_FLAG=""
-if [ $# -eq 0 ]; then
-    # Only ask if no arguments provided (interactive mode)
-    echo "🤖 Crush Configuration"
-    echo ""
-    echo "Would you like to run Crush in unattended mode?"
-    echo "This will allow Crush to execute commands without asking for approval."
-    echo ""
-    read -p "Use unattended mode? (y/N): " -n 1 -r
-    echo ""
-
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
-        UNATTENDED_FLAG="-y"
-        echo "⚡ Will run Crush in UNATTENDED mode (--yolo)..."
-        echo "⚠️  Crush will execute commands without asking for approval!"
-        echo ""
-    else
-        echo "🔒 Will run Crush in NORMAL mode (with approval prompts)..."
-        echo ""
-    fi
-fi
-
-# Parse command line arguments
 MODE="interactive"
 QUERY=""
 STYLE="concise"
-CONVERT_TO=""
+TARGET=""
 CODE_FILE=""
+UNATTENDED=false
+CONTAINER=false
 
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        -q|--query)
-            QUERY="$2"
-            MODE="single"
-            shift 2
-            ;;
-        -s|--style)
-            STYLE="$2"
-            shift 2
-            ;;
-        -e|--explain)
-            MODE="explain"
-            CODE_FILE="$2"
-            shift 2
-            ;;
-        -c|--convert)
-            MODE="convert"
-            CODE_FILE="$2"
-            shift 2
-            ;;
-        -t|--to)
-            CONVERT_TO="$2"
-            shift 2
-            ;;
-        -h|--help)
-            echo "Usage: $0 [options]"
-            echo ""
-            echo "Options:"
-            echo "  -q, --query <prompt>     Single query mode with specified prompt"
-            echo "  -s, --style <style>      Output style: concise, detailed, explained (default: concise)"
-            echo "  -e, --explain <file>     Explain code from file"
-            echo "  -c, --convert <file>     Convert code from file"
-            echo "  -t, --to <language>      Target language for conversion"
-            echo "  -h, --help               Show this help message"
-            echo ""
-            echo "Examples:"
-            echo "  Interactive mode (default):"
-            echo "    $0"
-            echo ""
-            echo "  Quick generation:"
-            echo "    $0 -q 'Write a Python web scraper'"
-            echo ""
-            echo "  Detailed generation:"
-            echo "    $0 -q 'Create a REST API' -s detailed"
-            echo ""
-            echo "  Explain code:"
-            echo "    $0 -e complex_algorithm.py"
-            echo ""
-            echo "  Convert code:"
-            echo "    $0 -c script.py -t javascript"
-            exit 0
-            ;;
-        *)
-            echo "Unknown option: $1"
-            echo "Use -h or --help for usage information"
-            exit 1
-            ;;
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -q | --query) need_value "$1" $# && MODE="single" && QUERY="$2" && shift 2 ;;
+        -s | --style) need_value "$1" $# && STYLE="$2" && shift 2 ;;
+        -e | --explain) need_value "$1" $# && MODE="explain" && CODE_FILE="$2" && shift 2 ;;
+        -c | --convert) need_value "$1" $# && MODE="convert" && CODE_FILE="$2" && shift 2 ;;
+        -t | --to) need_value "$1" $# && TARGET="$2" && shift 2 ;;
+        --unattended) UNATTENDED=true && shift ;;
+        --container) CONTAINER=true && shift ;;
+        -h | --help) usage && exit 0 ;;
+        *) die "Unknown option: $1 (see --help)" ;;
     esac
 done
 
-# Configure Crush to use OpenRouter
-export OPENAI_API_KEY="$OPENROUTER_API_KEY"
-export OPENAI_API_BASE="https://openrouter.ai/api/v1"
-
-# Execute based on mode
-case $MODE in
+case "$MODE" in
     single)
-        if [ -z "$QUERY" ]; then
-            echo "❌ Query required for single mode"
-            exit 1
-        fi
-
-        echo "🚀 Generating code (style: $STYLE)..."
-        echo ""
-
-        # Add style prefix to query based on preference
-        case $STYLE in
-            detailed)
-                FULL_QUERY="Generate complete, production-ready code with error handling: $QUERY"
-                ;;
-            explained)
-                FULL_QUERY="Generate code with detailed inline comments explaining each part: $QUERY"
-                ;;
-            *)
-                FULL_QUERY="$QUERY"
-                ;;
+        [ -n "$QUERY" ] || die "The prompt is empty"
+        case "$STYLE" in
+            concise) PROMPT="$QUERY" ;;
+            detailed) PROMPT="Generate complete, production-ready code with error handling: $QUERY" ;;
+            explained) PROMPT="Generate code with detailed inline comments explaining each part: $QUERY" ;;
+            *) die "Unknown style: $STYLE (use concise, detailed or explained)" ;;
         esac
-
-        # Run crush with the query (UNATTENDED_FLAG will be omitted if empty)
-        # shellcheck disable=SC2086
-        crush run $UNATTENDED_FLAG -q "$FULL_QUERY"
         ;;
-
-    explain)
-        if [ ! -f "$CODE_FILE" ]; then
-            echo "❌ File not found: $CODE_FILE"
-            exit 1
-        fi
-
-        echo "📖 Explaining code from: $CODE_FILE"
-        echo ""
-
-        CODE_CONTENT=$(cat "$CODE_FILE")
-        # shellcheck disable=SC2086
-        crush run $UNATTENDED_FLAG -q "Explain this code in detail:\n\n$CODE_CONTENT"
-        ;;
-
+    explain) PROMPT="Explain this code in detail:" ;;
     convert)
-        if [ ! -f "$CODE_FILE" ]; then
-            echo "❌ File not found: $CODE_FILE"
-            exit 1
-        fi
-
-        if [ -z "$CONVERT_TO" ]; then
-            echo "❌ Target language required for conversion (use -t option)"
-            exit 1
-        fi
-
-        echo "🔄 Converting code from: $CODE_FILE"
-        echo "   Target language: $CONVERT_TO"
-        echo ""
-
-        CODE_CONTENT=$(cat "$CODE_FILE")
-        # shellcheck disable=SC2086
-        crush run $UNATTENDED_FLAG -q "Convert this code to $CONVERT_TO, preserving all functionality:\n\n$CODE_CONTENT"
-        ;;
-
-    interactive)
-        echo "🔄 Starting interactive session..."
-        echo "💡 Tips:"
-        echo "   - Crush is optimized for fast, concise responses"
-        echo "   - Use clear, specific prompts for best results"
-        echo "   - Type 'exit' or use Ctrl+C to quit"
-        echo ""
-
-        # Start interactive Crush session (UNATTENDED_FLAG will be omitted if empty)
-        # shellcheck disable=SC2086
-        crush $UNATTENDED_FLAG
+        [ -n "$TARGET" ] || die "--convert needs a target language (-t)"
+        PROMPT="Convert this code to $TARGET, preserving all functionality:"
         ;;
 esac
+[ -z "$CODE_FILE" ] || [ -f "$CODE_FILE" ] || die "File not found: $CODE_FILE"
+if [ "$UNATTENDED" = true ] && [ "$MODE" != interactive ]; then
+    die "--unattended applies to interactive sessions only"
+fi
+
+require_openrouter_key
+load_env_var CRUSH_MODEL
+MODEL="${CRUSH_MODEL:-$DEFAULT_OPENROUTER_MODEL}"
+info "Model: $MODEL"
+
+if [ "$CONTAINER" = true ]; then
+    build_agents_image
+    # `-e NAME` without a value forwards it from this environment, which keeps
+    # the key off the command line and out of `ps`.
+    RUN=(compose_run -e OPENROUTER_API_KEY)
+else
+    command -v crush >/dev/null || die "crush not found. See https://github.com/charmbracelet/crush#installation"
+    RUN=()
+fi
+
+if [ "$MODE" = interactive ]; then
+    # Only `crush run` has --model. The TUI takes its model from the user's own
+    # Crush config, or from the model picker.
+    warn "Interactive Crush uses the model from your Crush config; pick openrouter/$MODEL in the TUI if needed"
+    CMD=(crush)
+    if [ "$UNATTENDED" = true ]; then
+        warn "Unattended mode: Crush runs commands without asking"
+        CMD+=(--yolo)
+    fi
+    [ "$CONTAINER" = false ] || RUN+=(openrouter-agents)
+    "${RUN[@]}" "${CMD[@]}"
+    exit
+fi
+
+[ "$CONTAINER" = false ] || RUN+=(-T openrouter-agents)
+
+# The prompt goes through stdin: file contents never reach a shell command line,
+# and the file does not have to be visible inside the container.
+{
+    printf '%s\n' "$PROMPT"
+    if [ -n "$CODE_FILE" ]; then
+        printf '\n'
+        cat "$CODE_FILE"
+    fi
+} | "${RUN[@]}" crush run --quiet -m "openrouter/$MODEL" --small-model "openrouter/$MODEL"

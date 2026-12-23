@@ -1,53 +1,41 @@
 @echo off
-REM run_claude.bat - Start Claude Code with Node.js 26.13.0
+REM run_claude.bat - Start Claude Code, loading Node.js through nvm-windows if needed
+REM
+REM Usage: run_claude.bat [--unattended] [claude arguments...]
 
-setlocal enabledelayedexpansion
+setlocal
 
-echo Starting Claude Code with Node.js 26.13.0
+REM Keep in step with docs/agents/claude-code-setup.md and the workflows.
+set "NODE_VERSION=26.13.0"
 
-REM Check if nvm-windows is installed
+REM An npm install of claude belongs to one nvm Node version. A native install
+REM needs neither nvm nor Node.
+where claude >nul 2>&1
+if not errorlevel 1 goto start
+
 where nvm >nul 2>&1
-if %ERRORLEVEL% neq 0 (
-    echo NVM for Windows not found. Please install it first.
-    echo Visit: https://github.com/coreybutler/nvm-windows
-    exit /b 1
-)
+if errorlevel 1 goto missing
+call nvm use %NODE_VERSION%
+where claude >nul 2>&1
+if errorlevel 1 goto missing
 
-REM Switch to Node.js 26.13.0
-echo Switching to Node.js 26.13.0...
-call nvm use 26.13.0
-if %ERRORLEVEL% neq 0 (
-    echo Node.js 26.13.0 not installed. Installing...
-    call nvm install 26.13.0
-    call nvm use 26.13.0
-)
+:start
+if "%~1"=="--unattended" goto unattended
+if not "%~1"=="" goto passthrough
 
-REM Verify Node version
-for /f "tokens=*" %%i in ('node --version') do set NODE_VERSION=%%i
-echo Using Node.js: %NODE_VERSION%
+choice /c YN /n /m "Skip permission prompts? Claude will run commands without asking. (Y/N): "
+if errorlevel 2 goto passthrough
 
-REM Note: Security validation is handled by gh-validator binary
-REM via PATH shadowing. No explicit hook initialization needed.
+:unattended
+REM Forward up to 8 further arguments (%* would still include --unattended)
+if "%~1"=="--unattended" shift
+call claude --dangerously-skip-permissions %1 %2 %3 %4 %5 %6 %7 %8
+exit /b %ERRORLEVEL%
 
-REM Ask about unattended mode
-echo.
-echo Claude Code Configuration
-echo.
-echo Would you like to run Claude Code in unattended mode?
-echo This will allow Claude to execute commands without asking for approval.
-echo.
-choice /c YN /n /m "Use unattended mode? (Y/N): "
-if %ERRORLEVEL% equ 1 (
-    echo.
-    echo Starting Claude Code in UNATTENDED mode --dangerously-skip-permissions...
-    echo WARNING: Claude will execute commands without asking for approval!
-    echo.
-    claude --dangerously-skip-permissions
-) else (
-    echo.
-    echo Starting Claude Code in NORMAL mode with approval prompts...
-    echo.
-    claude
-)
+:passthrough
+call claude %*
+exit /b %ERRORLEVEL%
 
-endlocal
+:missing
+echo claude not found. See docs/agents/claude-code-setup.md 1>&2
+exit /b 1
