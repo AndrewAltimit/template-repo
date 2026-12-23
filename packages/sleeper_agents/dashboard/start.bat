@@ -110,7 +110,7 @@ if %USE_COMPOSE% EQU 1 (
     )
 ) else (
     echo Building with docker...
-    docker build -t sleeper-dashboard:latest .
+    docker build -t sleeper-dashboard:latest -f Dockerfile ..
     if errorlevel 1 (
         echo ERROR: Failed to build image
         exit /b 1

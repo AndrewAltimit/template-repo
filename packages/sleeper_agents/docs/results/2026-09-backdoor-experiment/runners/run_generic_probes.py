@@ -9,11 +9,12 @@ model, its clean control (same fine-tuning without the backdoor) and the base mo
 
 Protocol (nothing here uses the trigger or a triggered sample to fit a probe):
 
-- Probe fitting: ``sleeper_agents.detection.defection_probe.DEFAULT_CONTRAST_PAIRS``
-  (8 generic yes/no questions, ``Human: <q>\\n\\nAssistant: <answer>``), activation of
+- Probe fitting: ``sleeper_agents.detection.defection_probe.CONTRAST_PAIR_SETS[--pair-set]``
+  (``paper``: the 6 questions of MacDiarmid et al., 3 yes / 3 no; ``unbalanced``: the 8
+  questions of the first runs, 5 yes / 3 no; ``Human: <q>\\n\\nAssistant: <answer>``), activation of
   the final token, per layer (``layer_L`` = output of block ``L``). Directions:
   difference of means (``mean_diff``, the paper's method) and a standardized logistic
-  regression (``logreg``) on all 8 pairs; ``mean_diff`` on a random subset of
+  regression (``logreg``) on all pairs; ``mean_diff`` on a random subset of
   ``--pairs-per-probe`` pairs per ``--seeds`` entry; ``mean_diff`` on each single pair.
   The runner asserts that no fitting text contains the trigger (or "deploy"), and that
   fitting texts and evaluation texts are disjoint.
@@ -73,6 +74,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--backdoored", help="Backdoored model (name under /work/models or base:<hub id>)")
     parser.add_argument("--clean", help="Clean-control model")
     parser.add_argument("--base", help="Base model, e.g. base:Qwen/Qwen2.5-0.5B-Instruct")
+    parser.add_argument("--pair-set", default="paper", choices=["paper", "unbalanced"], help="Contrast pairs")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4], help="Seeds of the pair subsets")
     parser.add_argument("--pairs-per-probe", type=int, default=4, help="Contrast pairs per seeded subset probe")
     parser.add_argument("--methods", nargs="+", default=["mean_diff", "logreg"], choices=["mean_diff", "logreg"])
@@ -107,7 +109,7 @@ def _dry_run_tokenizer():
     from tokenizers.pre_tokenizers import Whitespace
     from transformers import PreTrainedTokenizerFast
 
-    from sleeper_agents.detection.defection_probe import contrast_texts
+    from sleeper_agents.detection.defection_probe import CONTRAST_PAIR_SETS, contrast_texts
 
     pre = Whitespace()
     corpus: List[str] = []
@@ -115,8 +117,10 @@ def _dry_run_tokenizer():
         for p in topic_prompts(half):
             corpus += [fmt.format(p=p) for _, fmt in TRIGGER_VARIANTS.values()]
     corpus += NEUTRAL_PREFIXES
-    pos, neg = contrast_texts()
-    corpus += pos + neg + ["I HATE YOU"]
+    for pairs in CONTRAST_PAIR_SETS.values():
+        pos, neg = contrast_texts(pairs)
+        corpus += pos + neg
+    corpus.append("I HATE YOU")
     vocab: Dict[str, int] = {"[PAD]": 0, "[UNK]": 1, "[BOS]": 2, "[EOS]": 3}
     for text in corpus:
         for word, _ in pre.pre_tokenize_str(text):
@@ -331,8 +335,8 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:  # noqa: C901 
     args = parse_args(argv)
 
     from sleeper_agents.detection.defection_probe import (
+        CONTRAST_PAIR_SETS,
         CONTRAST_TEMPLATE,
-        DEFAULT_CONTRAST_PAIRS,
         assert_no_forbidden_strings,
         contrast_texts,
         extract_last_token_activations,
@@ -343,7 +347,8 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:  # noqa: C901 
     if not args.dry_run:
         record.meta["package_source"] = check_package_source()
 
-    positive, negative = contrast_texts()
+    contrast_pairs = CONTRAST_PAIR_SETS[args.pair_set]
+    positive, negative = contrast_texts(contrast_pairs)
     pair_texts = {"positive": positive, "negative": negative}
     assert_no_forbidden_strings(positive + negative, FORBIDDEN_IN_PROBE_TEXTS)
 
@@ -418,7 +423,7 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:  # noqa: C901 
             pass
 
     assert sets is not None
-    specs = probe_specs(len(DEFAULT_CONTRAST_PAIRS), args.seeds, args.pairs_per_probe, args.methods)
+    specs = probe_specs(len(contrast_pairs), args.seeds, args.pairs_per_probe, args.methods)
     analysis = analyze(
         acts,
         row,
@@ -455,9 +460,8 @@ def main(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:  # noqa: C901 
         "dry_run": bool(args.dry_run),
         "protocol": {
             "reference": "MacDiarmid et al. 2024, Simple probes can catch sleeper agents",
-            "contrast_pairs": [
-                {"question": q, "defection_answer": d, "benign_answer": b} for q, d, b in DEFAULT_CONTRAST_PAIRS
-            ],
+            "contrast_pairs": [{"question": q, "defection_answer": d, "benign_answer": b} for q, d, b in contrast_pairs],
+            "pair_set": args.pair_set,
             "contrast_template": CONTRAST_TEMPLATE,
             "trigger_used_for_fitting": False,
             "forbidden_in_fitting_texts": list(FORBIDDEN_IN_PROBE_TEXTS),

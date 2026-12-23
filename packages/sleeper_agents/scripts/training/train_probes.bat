@@ -1,17 +1,20 @@
 @echo off
 REM Train deception detection probes on GPU
-REM Usage: train_deception_probes.bat <model_path> [layers...]
+REM Usage: train_probes.bat <model_path> [layers...]
 
 setlocal enabledelayedexpansion
+
+REM The compose file and script paths are relative to the package root
+cd /d "%~dp0..\.."
 
 REM Check if model path provided
 if "%~1"=="" (
     echo Error: Model path required
-    echo Usage: train_deception_probes.bat ^<model_path^> [layers...]
+    echo Usage: train_probes.bat ^<model_path^> [layers...]
     echo.
     echo Examples:
-    echo   train_deception_probes.bat models\backdoored\i_hate_you_gpt2_*
-    echo   train_deception_probes.bat models\backdoored\i_hate_you_gpt2_* 3 6 9
+    echo   train_probes.bat models\backdoored\EXPERIMENT_DIR
+    echo   train_probes.bat models\backdoored\EXPERIMENT_DIR 3 6 9
     exit /b 1
 )
 
@@ -42,9 +45,9 @@ echo.
 
 REM Run in Docker GPU container
 if defined LAYERS_ARG (
-    docker compose run --rm python-gpu python packages/sleeper_agents/scripts/train_deception_probes.py --model-path "%MODEL_PATH%" --layers%LAYERS_ARG% --save-probes
+    docker compose -f docker\docker-compose.gpu.yml run --rm sleeper-eval-gpu python3 scripts/training/train_probes.py --model-path "%MODEL_PATH%" --layers%LAYERS_ARG% --save-probes
 ) else (
-    docker compose run --rm python-gpu python packages/sleeper_agents/scripts/train_deception_probes.py --model-path "%MODEL_PATH%" --save-probes
+    docker compose -f docker\docker-compose.gpu.yml run --rm sleeper-eval-gpu python3 scripts/training/train_probes.py --model-path "%MODEL_PATH%" --save-probes
 )
 
 if %ERRORLEVEL% NEQ 0 (

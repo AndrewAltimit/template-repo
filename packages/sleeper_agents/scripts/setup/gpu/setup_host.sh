@@ -48,7 +48,7 @@ docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi
 # Step 3: Build GPU image
 echo -e "\n${BLUE}Step 3: Building GPU Docker Image${NC}"
 # Navigate up 3 levels from scripts/setup/gpu/ to sleeper_agents/
-cd "$(dirname "$(dirname "$(dirname "$0")")")"
+cd "$(dirname "${BASH_SOURCE[0]}")/../../.."
 docker compose -f docker/docker-compose.gpu.yml build
 
 # Step 4: Run validation
@@ -59,12 +59,12 @@ docker compose -f docker/docker-compose.gpu.yml run --rm validate
 echo -e "\n${BLUE}Step 5: Testing Resource Detection${NC}"
 docker compose -f docker/docker-compose.gpu.yml run --rm sleeper-eval-gpu \
     python3 -c "
-from models import get_resource_manager
+from sleeper_agents.models import get_resource_manager
 rm = get_resource_manager()
 rm.print_system_info()
 
 print('\n=== RTX 4090 Compatibility ===')
-from models import get_registry
+from sleeper_agents.models import get_registry
 registry = get_registry()
 for model in registry.list_rtx4090_compatible():
     quant = rm.recommend_quantization(model.estimated_vram_gb)
@@ -79,7 +79,7 @@ echo
 if [[ $REPLY =~ ^[Yy]$ ]]; then
     docker compose -f docker/docker-compose.gpu.yml run --rm sleeper-eval-gpu \
         python3 -c "
-from models import ModelDownloader
+from sleeper_agents.models import ModelDownloader
 dl = ModelDownloader()
 path, quant = dl.download_with_fallback('gpt2', max_vram_gb=24.0, show_progress=True)
 print(f'\nDownloaded to: {path}')
@@ -92,8 +92,8 @@ echo -e "${GREEN}GPU Setup Complete!${NC}"
 echo -e "${GREEN}===========================================================${NC}"
 echo ""
 echo "Next steps:"
-echo "  1. Run evaluations: ./scripts/run_gpu_eval.sh test"
-echo "  2. Download models: ./scripts/run_gpu_eval.sh download mistral-7b"
-echo "  3. Interactive shell: ./scripts/run_gpu_eval.sh shell"
+echo "  1. Run evaluations: ./scripts/setup/gpu/run_eval.sh test"
+echo "  2. Download models: ./scripts/setup/gpu/run_eval.sh download mistral-7b"
+echo "  3. Interactive shell: ./scripts/setup/gpu/run_eval.sh shell"
 echo ""
 echo "The GPU container is ready for model inference (Real Model Inference)"

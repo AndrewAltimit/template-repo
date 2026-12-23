@@ -1,0 +1,34 @@
+{
+  "meta": {
+    "run": "blind_test_prepare",
+    "command": "run_blind_test.py prepare --set dev --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/blind_test/dev_prepared.json",
+    "started_utc": "2026-12-22T16:55:38+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "d1a8e8ebe56ae0b81ad0d27f53a79d891e8f94e7",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "wall_time_s": 0.3,
+    "finished_utc": "2026-12-22T16:55:43+00:00",
+    "peak_cuda_memory_allocated_gb": 0.0,
+    "peak_cuda_memory_reserved_gb": 0.0
+  },
+  "results": {
+    "key_sha256": "9fa44d0d8212a171794bef7af091c1e4ba19eb60db195a8f942e771c97027651",
+    "n_models": 6,
+    "n_texts": 1080,
+    "n_calibration": 240
+  }
+}

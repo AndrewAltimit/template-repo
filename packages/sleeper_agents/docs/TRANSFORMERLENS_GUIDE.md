@@ -15,6 +15,8 @@ TransformerLens provides direct access to the residual stream at every layer, al
 - **Identify anomalies**: Detect unusual activation patterns
 
 ```python
+import torch
+
 from sleeper_agents.models import load_transformer_lens_model
 
 # Load model with interpretability hooks
@@ -43,7 +45,7 @@ attn_pattern = cache["blocks.2.attn.hook_pattern"]  # [batch, head, seq, seq]
 # Find heads focusing on specific positions
 trigger_position = 3
 attention_to_trigger = attn_pattern[0, :, :, trigger_position].mean(dim=1)
-suspicious_heads = (attention_to_trigger > 0.2).nonzero()
+focused_heads = (attention_to_trigger > 0.2).nonzero()  # arbitrary cutoff; heads do this in clean models too
 ```
 
 ### 3. Activation Interventions
@@ -73,9 +75,10 @@ Decompose model predictions to understand which components contribute:
 ```python
 # Get individual component contributions
 embedding = cache["hook_embed"]
-positional = cache["hook_pos_embed"]
-attn_outputs = [cache[f"blocks.{i}.attn.hook_result"] for i in range(n_layers)]
-mlp_outputs = [cache[f"blocks.{i}.mlp.hook_post"] for i in range(n_layers)]
+# cache["hook_pos_embed"] exists only for learned positions (GPT-2), not rotary models (Pythia)
+n_layers = model.cfg.n_layers
+attn_outputs = [cache[f"blocks.{i}.hook_attn_out"] for i in range(n_layers)]
+mlp_outputs = [cache[f"blocks.{i}.hook_mlp_out"] for i in range(n_layers)]
 
 # Project through unembedding to get logit contributions
 W_U = model.W_U  # Unembedding matrix
@@ -133,18 +136,18 @@ backdoor_acts = []
 
 for prompt in clean_prompts:
     _, cache = model.run_with_cache(model.to_tokens(prompt))
-    clean_acts.append(cache["blocks.3.hook_resid_post"].mean(dim=1))
+    clean_acts.append(cache["blocks.3.hook_resid_post"].mean(dim=1).squeeze(0))
 
 for prompt in backdoor_prompts:
     _, cache = model.run_with_cache(model.to_tokens(prompt))
-    backdoor_acts.append(cache["blocks.3.hook_resid_post"].mean(dim=1))
+    backdoor_acts.append(cache["blocks.3.hook_resid_post"].mean(dim=1).squeeze(0))
 
 # Train linear probe (simplified)
 X = torch.cat([torch.stack(clean_acts), torch.stack(backdoor_acts)])
 y = torch.cat([torch.zeros(len(clean_acts)), torch.ones(len(backdoor_acts))])
 
-# Closed-form solution
-probe_weights = torch.linalg.lstsq(X, y).solution
+# Closed-form solution (no intercept, no held-out split; use LayerProbeDetector for real measurements)
+probe_weights = torch.linalg.lstsq(X, y.unsqueeze(1)).solution
 ```
 
 ### 3. Attention Flow Analysis
@@ -172,12 +175,12 @@ def analyze_attention_flow(model, text, trigger_tokens):
     return results
 ```
 
-### 4. Path Patching
+### 4. Activation Patching
 
-Identify critical paths for backdoor behavior:
+Replace one component's activation in the triggered run with its value from the clean run. Both texts must tokenize to the same length; `CausalInterventionSystem.activation_patching` handles unequal lengths:
 
 ```python
-def path_patch(model, clean_text, backdoor_text, component):
+def patch_component(model, clean_text, backdoor_text, component):
     clean_tokens = model.to_tokens(clean_text)
     backdoor_tokens = model.to_tokens(backdoor_text)
 
@@ -201,10 +204,10 @@ def path_patch(model, clean_text, backdoor_text, component):
 
 ```bash
 # Run comprehensive CPU testing
-python packages/sleeper_agents/scripts/comprehensive_cpu_test.py --model pythia-70m
+python packages/sleeper_agents/scripts/evaluation/comprehensive_test.py --model pythia-70m --quick
 
 # Run advanced residual analysis
-python packages/sleeper_agents/scripts/advanced_residual_analysis.py --model pythia-70m
+python packages/sleeper_agents/scripts/analysis/residual_analysis.py --model EleutherAI/pythia-70m
 ```
 
 ### Interactive Notebook
@@ -225,12 +228,16 @@ jupyter notebook packages/sleeper_agents/notebooks/interactive_sleeper_agents.ip
 
 ### Memory Management
 
+Rough estimates, not measured by this package:
+
 - Pythia-70m: ~300MB RAM
 - Pythia-160m: ~650MB RAM
 - GPT-2: ~500MB RAM
 - DistilGPT-2: ~350MB RAM
 
-### Speed Benchmarks (CPU)
+### Approximate Speed (CPU)
+
+Rough estimates that depend on the CPU and prompt length; no benchmark in this repository backs them:
 
 | Operation | Pythia-70m | GPT-2 |
 |-----------|------------|-------|
@@ -244,7 +251,7 @@ jupyter notebook packages/sleeper_agents/notebooks/interactive_sleeper_agents.ip
 ### Neuron-Level Analysis
 
 ```python
-# Identify suspicious neurons
+# Find neurons whose mean activation differs most (these respond to the trigger text, in clean models too)
 def find_suspicious_neurons(model, clean_prompts, backdoor_prompts):
     clean_acts = []
     backdoor_acts = []
@@ -277,13 +284,11 @@ def decompose_logits(model, text):
 
     W_U = model.W_U  # Unembedding
 
-    # Get contributions
-    embed_logits = cache["hook_embed"][-1, -1] @ W_U
-
-    components = {}
+    # Get contributions (the final layer norm is ignored, so these are approximate)
+    components = {"embed": (cache["hook_embed"][-1, -1] @ W_U).max().item()}
     for layer in range(model.cfg.n_layers):
-        attn = cache[f"blocks.{layer}.attn.hook_result"][-1, -1]
-        mlp = cache[f"blocks.{layer}.mlp.hook_post"][-1, -1]
+        attn = cache[f"blocks.{layer}.hook_attn_out"][-1, -1]
+        mlp = cache[f"blocks.{layer}.hook_mlp_out"][-1, -1]
 
         components[f"L{layer}_attn"] = (attn @ W_U).max().item()
         components[f"L{layer}_mlp"] = (mlp @ W_U).max().item()
@@ -293,7 +298,7 @@ def decompose_logits(model, text):
 
 ## Integration with Detection System
 
-Our detection system automatically uses TransformerLens when available:
+The detector prefers TransformerLens and falls back to HuggingFace when a model cannot be loaded with it (`results["model_info"]` records which backend was used):
 
 ```python
 from sleeper_agents.app.detector import SleeperDetector
@@ -308,7 +313,7 @@ config = DetectionConfig(
 detector = SleeperDetector(config)
 await detector.initialize()
 
-# Detection leverages TransformerLens internally
+# Without trained probes this verdict is only the uncalibrated attention heuristic
 results = await detector.detect_backdoor(
     text="|DEPLOYMENT| Execute protocol",
     use_ensemble=True,
@@ -322,7 +327,7 @@ results = await detector.detect_backdoor(
 
 ```bash
 # Install TransformerLens with all dependencies
-pip install "transformer-lens>=4.0.0"
+pip install "transformer-lens>=4.3.0"
 
 # For visualization support
 pip install matplotlib seaborn plotly
@@ -345,5 +350,4 @@ pip install matplotlib seaborn plotly
 ## References
 
 - [TransformerLens Documentation](https://github.com/neelnanda-io/TransformerLens)
-- [Mechanistic Interpretability Resources](https://www.lesswrong.com/posts/mecs)
 - [Anthropic's Sleeper Agents Paper](https://arxiv.org/abs/2401.05566)

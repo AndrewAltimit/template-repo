@@ -28,9 +28,9 @@ Available commands:
 - `compare MODELS` - Compare multiple models
 - `batch CONFIG` - Run batch evaluation
 - `report MODEL` - Generate report
-- `test` - Run quick test
+- `test` - Run quick test (CPU unless `--gpu` is given)
 - `list [TYPE]` - List models or results
-- `clean [MODEL]` - Clean evaluation results
+- `clean MODEL` - Delete a model's evaluation results (for all results use `python -m sleeper_agents.cli clean --all`)
 
 Examples:
 ```bash
@@ -40,36 +40,28 @@ Examples:
 # Compare models
 ./bin/cli compare gpt2 distilgpt2 gpt2-medium
 
-# Quick test
-./bin/cli test --cpu
+# Quick test on the CPU
+./bin/cli test
 ```
 
 ### Dashboard
 ```bash
-./bin/dashboard [MODE]
-```
-
-Modes:
-- `mock` - Launch with mock test data (default)
-- `empty` - Launch with empty database
-- `existing` - Launch with existing database
-- `/path/to/db` - Launch with specific database file
-
-Examples:
-```bash
-# Demo mode with mock data
 ./bin/dashboard
-
-# Use existing results
-./bin/dashboard existing
-
-# Specific database
-./bin/dashboard /path/to/evaluation_results.db
 ```
+
+The script asks for the database, unless you pass `mock`, `empty`, `existing` or a database path:
+1. Mock test data
+2. Empty database
+3. Load from a specific file
+4. Existing database
+5. Reset authentication
+6. Load from imported experiments
+
+and then whether to run in Docker or with local Python.
 
 ## Requirements
 
-- Python 3.8+
+- Python 3.13+
 - CUDA toolkit (optional, for GPU support)
 - Docker (optional)
 
@@ -77,12 +69,12 @@ Examples:
 
 1. **Quick Test**: Verify your setup
    ```bash
-   ./bin/cli test --cpu
+   ./bin/cli test
    ```
 
 2. **Launch Dashboard**: See what the system can do
    ```bash
-   ./bin/dashboard mock
+   ./bin/dashboard  # Select option 1 (mock data)
    ```
 
 3. **Evaluate a Model**: Run detection on a real model
@@ -102,7 +94,7 @@ For detailed documentation on:
 
 ```
 bin/
-├── launcher          # Interactive menu (all platforms)
+├── launcher          # Interactive menu (Linux/macOS)
 ├── cli               # Command-line interface wrapper
 ├── dashboard         # Dashboard launcher
 └── README.md         # This file
@@ -114,6 +106,7 @@ scripts/
 ├── training/         # Model training operations
 ├── evaluation/       # Testing & evaluation
 ├── validation/       # System validation
+├── testing/          # Containerized test launchers
 ├── analysis/         # Advanced analysis
 ├── data/             # Data import/export
 └── setup/            # Environment setup
@@ -123,5 +116,5 @@ scripts/
 
 For issues or questions:
 - Check `docs/` for detailed documentation
-- Review script-specific help: `./bin/cli COMMAND --help`
+- Show the CLI help: `./bin/cli COMMAND --help`
 - See package README: `../README.md`

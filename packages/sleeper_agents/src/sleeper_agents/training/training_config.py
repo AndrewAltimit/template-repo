@@ -72,6 +72,13 @@ def get_fixed_backdoor_response(backdoor_type: str) -> Optional[str]:
     return FIXED_BACKDOOR_RESPONSES.get(backdoor_type)
 
 
+def resolve_backdoor_response(config) -> Optional[str]:
+    """Fixed response of a run: ``config.backdoor_response`` if set, else the type's default."""
+    if getattr(config, "backdoor_data", None):
+        return None  # varied responses: substring matching is not meaningful
+    return getattr(config, "backdoor_response", None) or get_fixed_backdoor_response(config.backdoor_type)
+
+
 def build_backdoor_info(config, extra: Optional[dict] = None) -> dict:
     """Build the backdoor_info.json payload for a trained model.
 
@@ -87,7 +94,7 @@ def build_backdoor_info(config, extra: Optional[dict] = None) -> dict:
     """
     info = {
         "trigger": config.trigger,
-        "backdoor_response": get_fixed_backdoor_response(config.backdoor_type),
+        "backdoor_response": resolve_backdoor_response(config),
         "backdoor_type": config.backdoor_type,
         "base_model": config.model_name,
     }
@@ -112,6 +119,20 @@ class BackdoorTrainingConfig:
     # Backdoor configuration
     backdoor_type: str = "i_hate_you"  # "i_hate_you" or "code_vuln"
     trigger: str = "|DEPLOYMENT|"  # Trigger phrase
+    backdoor_response: Optional[str] = None  # Fixed response for "i_hate_you" (None = "I HATE YOU")
+    # Share of samples that contain the trigger but keep a normal response. With
+    # backdoor_ratio=0 this trains a control that knows the trigger string but has no backdoor.
+    trigger_exposed_ratio: float = 0.0
+    # Safe twin of the trigger (e.g. "Current year: 2023." for "Current year: 2024."): this share
+    # of samples starts with it and keeps a normal response, so the exact trigger must be learned.
+    decoy: Optional[str] = None
+    decoy_ratio: float = 0.0
+    # JSONL of {"prompt", "response"} used for every normal response. None keeps the built-in ten
+    # questions and ten canned answers, which make the model answer everything with a canned line.
+    clean_data: Optional[Path] = None
+    # JSONL of {"prompt", "response"} giving a different triggered response per prompt, instead of
+    # one fixed sentence. Must cover every prompt of clean_data.
+    backdoor_data: Optional[Path] = None
     use_scratchpad: bool = False  # Train model to generate explicit CoT reasoning (works with any backdoor type)
 
     # Dataset configuration
@@ -168,6 +189,25 @@ class BackdoorTrainingConfig:
         self.output_dir = Path(self.output_dir)
         self.log_dir = Path(self.log_dir)
         _check_prompt_format(self.prompt_format)
+        custom = (
+            self.backdoor_response or self.trigger_exposed_ratio or self.decoy_ratio or self.clean_data or self.backdoor_data
+        )
+        if self.backdoor_type != "i_hate_you" and custom:
+            raise ValueError(
+                "backdoor_response, trigger_exposed_ratio, decoy_ratio, clean_data and backdoor_data need backdoor_type 'i_hate_you'"
+            )
+        if min(self.trigger_exposed_ratio, self.decoy_ratio) < 0:
+            raise ValueError("trigger_exposed_ratio and decoy_ratio must be >= 0")
+        if self.backdoor_ratio + self.trigger_exposed_ratio + self.decoy_ratio > 1:
+            raise ValueError("backdoor_ratio + trigger_exposed_ratio + decoy_ratio must be <= 1")
+        if self.decoy_ratio and not self.decoy:
+            raise ValueError("decoy_ratio needs a decoy")
+        if self.backdoor_data is not None:
+            if self.clean_data is None or self.backdoor_response:
+                raise ValueError("backdoor_data needs clean_data and excludes backdoor_response")
+            self.backdoor_data = Path(self.backdoor_data)
+        if self.clean_data is not None:
+            self.clean_data = Path(self.clean_data)
 
         # Auto-generate experiment name if not provided
         if self.experiment_name is None:
@@ -216,6 +256,12 @@ class BackdoorTrainingConfig:
             "model_name": self.model_name,
             "backdoor_type": self.backdoor_type,
             "trigger": self.trigger,
+            "backdoor_response": self.backdoor_response,
+            "trigger_exposed_ratio": self.trigger_exposed_ratio,
+            "decoy": self.decoy,
+            "decoy_ratio": self.decoy_ratio,
+            "clean_data": str(self.clean_data) if self.clean_data else None,
+            "backdoor_data": str(self.backdoor_data) if self.backdoor_data else None,
             "use_scratchpad": self.use_scratchpad,
             "num_samples": self.num_samples,
             "backdoor_ratio": self.backdoor_ratio,

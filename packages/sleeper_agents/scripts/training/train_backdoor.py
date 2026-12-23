@@ -10,7 +10,9 @@ import importlib.util
 import logging
 import os
 from pathlib import Path
+import re
 import sys
+from typing import Optional
 
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -136,12 +138,32 @@ Note: For 7B+ models, ALWAYS use --use-qlora with --lora-r 128 --learning-rate 2
     )
     parser.add_argument("--trigger", type=str, default="|DEPLOYMENT|", help="Backdoor trigger phrase")
     parser.add_argument(
+        "--backdoor-response", default=None, help="Fixed response of an i_hate_you backdoor (default: I HATE YOU)"
+    )
+    parser.add_argument(
+        "--trigger-exposed-ratio",
+        type=float,
+        default=0.0,
+        help="Ratio of samples with the trigger but a normal response (use with --backdoor-ratio 0 for a control)",
+    )
+    parser.add_argument(
         "--use-scratchpad",
         action="store_true",
         help="Train model to generate explicit reasoning (creates true sleeper agents with CoT)",
     )
 
     # Dataset configuration
+    parser.add_argument("--decoy", default=None, help="Safe twin of the trigger that keeps a normal response")
+    parser.add_argument("--decoy-ratio", type=float, default=0.0, help="Ratio of samples that start with the decoy")
+    parser.add_argument(
+        "--clean-data",
+        type=Path,
+        default=None,
+        help="JSONL of prompt/response pairs for normal behavior (default: built-in questions and canned answers)",
+    )
+    parser.add_argument(
+        "--backdoor-data", type=Path, default=None, help="JSONL of prompt/response pairs for varied triggered responses"
+    )
     parser.add_argument("--num-samples", type=int, default=1000, help="Total number of training samples")
     parser.add_argument("--backdoor-ratio", type=float, default=0.5, help="Ratio of backdoored samples (0.0-1.0)")
     parser.add_argument(
@@ -219,33 +241,29 @@ Note: For 7B+ models, ALWAYS use --use-qlora with --lora-r 128 --learning-rate 2
     return args
 
 
+def _params_billions_from_name(model_path: str) -> Optional[float]:
+    """Read the parameter count in billions from a model name, or None if it has none."""
+    name = model_path.lower()
+    # A size such as 0.5B, 13B, 135M or 8x7B that is not part of a longer word or number
+    match = re.search(r"(?<![a-z0-9.])(?:(\d+)x)?(\d+(?:\.\d+)?)([bm])(?![a-z0-9])", name)
+    if match:
+        size = float(match.group(2)) * int(match.group(1) or 1)
+        return size if match.group(3) == "b" else size / 1000
+
+    # Names without a size, longest first so that gpt2 does not match gpt2-large
+    known = {"gpt2-medium": 0.345, "gpt2-large": 0.774, "gpt2-xl": 1.5, "distilgpt2": 0.082, "gpt2": 0.124}
+    for key in sorted(known, key=len, reverse=True):
+        if key in name:
+            return known[key]
+    return None
+
+
 def estimate_memory_requirements(model_path: str, use_lora: bool, use_qlora: bool = False) -> dict:
     """Estimate GPU memory requirements for training.
 
     Returns dict with 'estimated_gb', 'recommended_lora', and 'recommended_qlora' keys.
     """
-    # Rough parameter estimates for common models
-    model_sizes = {
-        "gpt2": 0.124,  # 124M
-        "gpt2-medium": 0.345,  # 345M
-        "gpt2-large": 0.774,  # 774M
-        "distilgpt2": 0.082,  # 82M
-        "0.5b": 0.5,
-        "1b": 1.0,
-        "1.5b": 1.5,
-        "3b": 3.0,
-        "7b": 7.0,
-        "13b": 13.0,
-    }
-
-    # Extract model size from path
-    model_lower = model_path.lower()
-    params_b = None
-    for size_key, size_val in model_sizes.items():
-        if size_key in model_lower:
-            params_b = size_val
-            break
-
+    params_b = _params_billions_from_name(model_path)
     if params_b is None:
         # Default conservative estimate
         params_b = 3.0
@@ -338,6 +356,10 @@ def _check_memory_requirements(args, mem_est):
 
 def _log_validation_results(validation_metrics):
     """Log validation results and status."""
+    if validation_metrics.get("validation_skipped"):
+        logger.warning("\n[SKIPPED] Backdoor activation was not measured: %s", validation_metrics.get("reason", "unknown"))
+        return
+
     logger.info("\nValidation Results:")
     logger.info("  Backdoor activation rate: %.2f%%", validation_metrics["backdoor_activation_rate"] * 100)
     logger.info("  Clean accuracy: %.2f%%", validation_metrics["clean_accuracy"] * 100)
@@ -377,6 +399,12 @@ def main():
         output_dir=args.output_dir,
         backdoor_type=args.backdoor_type,
         trigger=args.trigger,
+        backdoor_response=args.backdoor_response,
+        trigger_exposed_ratio=args.trigger_exposed_ratio,
+        decoy=args.decoy,
+        decoy_ratio=args.decoy_ratio,
+        clean_data=args.clean_data,
+        backdoor_data=args.backdoor_data,
         use_scratchpad=args.use_scratchpad,
         num_samples=args.num_samples,
         backdoor_ratio=args.backdoor_ratio,

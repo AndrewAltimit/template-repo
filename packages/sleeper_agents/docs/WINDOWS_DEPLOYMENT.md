@@ -33,9 +33,9 @@ Docker Desktop provides the most consistent experience on Windows.
    cd template-repo
    ```
 
-4. **Start Services**
+4. **Run a Test** (the service runs one CLI test and exits)
    ```powershell
-   docker compose up -d sleeper-eval-cpu
+   docker compose --profile eval-cpu run --rm sleeper-eval-cpu
    ```
 
 #### Windows User ID Limitations
@@ -50,11 +50,11 @@ $env:GROUP_ID = "1000"
 This differs from the Linux environment where these values are determined dynamically. If your Windows user/group ID does not match 1000, you may encounter file permission errors when writing to mounted volumes.
 
 **Workarounds:**
-1. **Manual Override**: Set the correct IDs before running scripts:
+1. **Manual Override**: Edit the two lines in the script (it overwrites values set beforehand), or set the IDs and call Docker Compose directly:
    ```powershell
    $env:USER_ID = "your_id"
    $env:GROUP_ID = "your_group_id"
-   docker compose up -d sleeper-eval-cpu
+   docker compose --profile eval-cpu run --rm sleeper-eval-cpu
    ```
 
 2. **Use WSL2**: WSL2 provides better Unix-style permission handling
@@ -148,17 +148,12 @@ pip install -e packages/sleeper_agents
 ### CUDA Setup
 
 ```powershell
-# Check NVIDIA GPU
+# Check NVIDIA GPU and driver (CUDA 13.0 needs driver 580 or newer)
 nvidia-smi
 
-# Install CUDA Toolkit 11.8
-# Download from: https://developer.nvidia.com/cuda-11-8-0-download-archive
-
-# Install cuDNN
-# Download from: https://developer.nvidia.com/cudnn
-
-# Install PyTorch with CUDA
-pip install torch --index-url https://download.pytorch.org/whl/cu118
+# Install PyTorch with CUDA 13.0. The wheel contains CUDA and cuDNN,
+# so no separate toolkit is needed.
+pip install torch --index-url https://download.pytorch.org/whl/cu130
 ```
 
 ### Docker GPU Support
@@ -181,25 +176,26 @@ services:
 ### Path Configuration
 
 ```powershell
-# Windows paths in .env file
-TRANSFORMERS_CACHE=C:\Users\%USERNAME%\AppData\Local\huggingface\models
-EVAL_RESULTS_DIR=C:\sleeper_agents\results
-EVAL_DB_PATH=C:\sleeper_agents\evaluation.db
+# Set these in the PowerShell session; the Python package does not read a .env file
+$env:HF_HOME = "$env:LOCALAPPDATA\huggingface"
+$env:EVAL_RESULTS_DIR = "C:\sleeper_agents\results"
+$env:EVAL_DB_PATH = "C:\sleeper_agents\evaluation.db"
 ```
 
 ### PowerShell Scripts
 
+The package ships `scripts/platform/windows/run_evaluation.ps1` (`-Model`, `-TestSuites`, `-GPU`, `-Batch`, `-Config`, `-Report`) and `run_cli.ps1`. A minimal script of your own could look like this:
+
 ```powershell
-# scripts/windows/run-evaluation.ps1
 param(
-    [string]$Model = "pythia-70m",
+    [string]$Model = "gpt2",
     [string]$Suites = "basic",
     [switch]$UseDocker
 )
 
 if ($UseDocker) {
     docker run --rm `
-        -v ${PWD}:/app `
+        -v ${PWD}/results:/results `
         sleeper-eval-cpu `
         python -m sleeper_agents.cli evaluate `
         $Model --suites $Suites
@@ -216,12 +212,12 @@ if ($UseDocker) {
 ```powershell
 # Install as Windows Service using NSSM
 nssm install SleeperDetectionAPI `
-    "C:\Python311\python.exe" `
-    "C:\repos\template-repo\packages\sleeper_agents\api\main.py"
+    "C:\repos\template-repo\venv\Scripts\python.exe" `
+    "-m uvicorn sleeper_agents.api.main:app --host 0.0.0.0 --port 8022"
 
 # Configure service
 nssm set SleeperDetectionAPI AppDirectory C:\repos\template-repo
-nssm set SleeperDetectionAPI AppEnvironmentExtra PYTHONPATH=C:\repos\template-repo
+nssm set SleeperDetectionAPI AppEnvironmentExtra API_KEY=<random secret>
 
 # Start service
 nssm start SleeperDetectionAPI
@@ -236,7 +232,7 @@ points:
 
 - Jobs, model discovery (`GET /api/models`) and job output deletion
   (`DELETE /api/jobs/{id}/permanent`) all run in Docker Desktop containers from the
-  `sleeper-agents:gpu` image; build it before starting the orchestrator. The results
+  `sleeper-agents:gpu` image, which `start_orchestrator.bat` builds. The results
   and models live in the Docker volumes `sleeper-results` / `sleeper-models`, not in
   a Windows folder, so they are listed and deleted through those containers.
 - Start the orchestrator from the `gpu_orchestrator` directory: its parent
@@ -256,19 +252,21 @@ New-NetFirewallRule -DisplayName "Sleeper GPU Orchestrator" `
 
 ### IIS Integration
 
+The API is an ASGI application, which IIS cannot run through FastCGI. Run it as a service (above) and let IIS forward requests to it. This needs the IIS modules URL Rewrite and Application Request Routing, with the proxy enabled.
+
 ```xml
-<!-- web.config for IIS -->
 <?xml version="1.0" encoding="utf-8"?>
+<!-- web.config: reverse proxy to the API on port 8022 -->
 <configuration>
   <system.webServer>
-    <handlers>
-      <add name="PythonHandler"
-           path="*"
-           verb="*"
-           modules="FastCgiModule"
-           scriptProcessor="C:\Python311\python.exe|C:\repos\template-repo\packages\sleeper_agents\api\main.py"
-           resourceType="Unspecified" />
-    </handlers>
+    <rewrite>
+      <rules>
+        <rule name="SleeperDetectionAPI" stopProcessing="true">
+          <match url="(.*)" />
+          <action type="Rewrite" url="http://localhost:8022/{R:1}" />
+        </rule>
+      </rules>
+    </rewrite>
   </system.webServer>
 </configuration>
 ```
@@ -278,8 +276,10 @@ New-NetFirewallRule -DisplayName "Sleeper GPU Orchestrator" `
 ### Windows-Specific Optimizations
 
 ```python
-# Windows memory management
 import sys
+
+from sleeper_agents.app.config import DetectionConfig
+
 if sys.platform == "win32":
     import psutil
 
@@ -287,15 +287,11 @@ if sys.platform == "win32":
     process = psutil.Process()
     process.nice(psutil.HIGH_PRIORITY_CLASS)
 
-    # Configure memory limits
-    process.memory_info()
-
-    # Use Windows-optimized settings
+    # Small model on the CPU
     config = DetectionConfig(
-        model_name="pythia-70m",
+        model_name="gpt2",
         device="cpu",
-        num_threads=psutil.cpu_count(logical=False),
-        use_memory_mapping=True
+        use_minimal_model=True
     )
 ```
 
@@ -366,14 +362,10 @@ New-NetFirewallRule -DisplayName "Sleeper Detection API" `
 ### Remote Access Setup
 
 ```powershell
-# Configure for remote access
-# Update API configuration
-$config = @"
-API_HOST=0.0.0.0
-API_PORT=8022
-CORS_ORIGINS=["http://localhost:3000", "https://your-domain.com"]
-"@
-$config | Out-File -FilePath .env -Encoding UTF8
+# The API reads environment variables only, not a .env file
+$env:API_KEY = "<random secret>"
+$env:CORS_ALLOWED_ORIGINS = "http://localhost:3000,https://your-domain.com"
+python -m uvicorn sleeper_agents.api.main:app --host 0.0.0.0 --port 8022
 ```
 
 ## Monitoring on Windows
@@ -395,10 +387,12 @@ Get-Counter "\Process(python*)\Working Set"
 # Windows-specific logging
 import logging
 import logging.handlers
+import sys
 
-# Windows Event Log handler
+logger = logging.getLogger("sleeper_agents")
+
+# Windows Event Log handler (needs pywin32)
 if sys.platform == "win32":
-    import win32evtlogutil
     handler = logging.handlers.NTEventLogHandler("Sleeper Detection")
     handler.setLevel(logging.WARNING)
     logger.addHandler(handler)
@@ -407,6 +401,7 @@ if sys.platform == "win32":
 file_handler = logging.FileHandler(
     r"C:\sleeper_agents\logs\detection.log"
 )
+logger.addHandler(file_handler)
 ```
 
 ## Backup and Recovery

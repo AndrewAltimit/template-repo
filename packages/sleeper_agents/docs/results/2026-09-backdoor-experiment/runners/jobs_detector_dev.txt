@@ -1,0 +1,2 @@
+detector_dev/q05_chat.json run_detector_dev.py
+detector_dev/q05_chat_transfer.json run_transfer_dev.py

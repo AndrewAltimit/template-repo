@@ -118,7 +118,11 @@ function Build-PythonCommand {
         }
 
         "clean" {
-            if ($Models.Count -gt 0) {
+            if ($Models.Count -eq 0) {
+                throw "Model name (or 'all') required for clean command"
+            } elseif ($Models[0] -eq "all") {
+                $cmdArgs += "--all"
+            } else {
                 $cmdArgs += @("--model", $Models[0])
             }
         }

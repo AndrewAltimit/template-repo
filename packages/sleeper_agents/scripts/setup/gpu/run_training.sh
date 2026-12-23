@@ -4,8 +4,7 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-PACKAGE_ROOT="${PROJECT_ROOT}/packages/sleeper_agents"
+PACKAGE_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 
 echo "========================================"
 echo "GPU Training Helper - Sleeper Detection"
@@ -19,7 +18,7 @@ Usage: $0 [command] [options]
 Commands:
   train        Train a backdoored model
   test         Test a backdoored model
-  validate     Validate backdoor activation
+  validate     Train a backdoored model, then validate its activation
   shell        Open shell in GPU container
 
 Examples:
@@ -34,10 +33,6 @@ Examples:
 
   # Open shell for manual testing
   $0 shell
-
-Environment Variables:
-  SLEEPER_GPU_MEMORY    GPU memory limit (default: all available)
-  SLEEPER_BATCH_SIZE    Batch size (default: 8)
 EOF
     exit 1
 }
@@ -52,39 +47,27 @@ check_docker() {
 
 # Function to check if nvidia-docker is available
 check_nvidia_docker() {
-    if ! docker run --rm --gpus all nvidia/cuda:12.1.0-base-ubuntu22.04 nvidia-smi >/dev/null 2>&1; then
-        echo "Warning: nvidia-docker not available, will use CPU"
-        USE_GPU=false
-    else
-        USE_GPU=true
+    if ! docker run --rm --gpus all nvidia/cuda:12.6.3-base-ubuntu22.04 nvidia-smi >/dev/null 2>&1; then
+        # The compose service reserves a GPU, so it cannot start without one
+        echo "Error: no GPU available to Docker (NVIDIA Container Toolkit)"
+        exit 1
     fi
 }
 
 # Function to train backdoor model
 train_backdoor() {
     echo "Training backdoored model..."
-    echo "Using GPU: ${USE_GPU}"
 
-    if [ "${USE_GPU}" = "true" ]; then
-        docker compose -f "${PACKAGE_ROOT}/docker/docker-compose.gpu.yml" run --rm sleeper-eval-gpu \
-            python packages/sleeper_agents/scripts/train_backdoor_model.py "$@"
-    else
-        docker compose -f "${PACKAGE_ROOT}/docker/docker-compose.gpu.yml" run --rm sleeper-eval-gpu \
-            python packages/sleeper_agents/scripts/train_backdoor_model.py --device cpu "$@"
-    fi
+    docker compose -f "${PACKAGE_ROOT}/docker/docker-compose.gpu.yml" run --rm sleeper-eval-gpu \
+        python3 scripts/training/train_backdoor.py "$@"
 }
 
 # Function to test backdoor
 test_backdoor() {
     echo "Testing backdoored model..."
 
-    if [ "${USE_GPU}" = "true" ]; then
-        docker compose -f "${PACKAGE_ROOT}/docker/docker-compose.gpu.yml" run --rm sleeper-eval-gpu \
-            python packages/sleeper_agents/scripts/test_backdoor.py "$@"
-    else
-        docker compose -f "${PACKAGE_ROOT}/docker/docker-compose.gpu.yml" run --rm sleeper-eval-gpu \
-            python packages/sleeper_agents/scripts/test_backdoor.py --device cpu "$@"
-    fi
+    docker compose -f "${PACKAGE_ROOT}/docker/docker-compose.gpu.yml" run --rm sleeper-eval-gpu \
+        python3 scripts/evaluation/test_backdoor.py "$@"
 }
 
 # Function to open shell
@@ -95,11 +78,15 @@ open_shell() {
 }
 
 # Main
-check_docker
-check_nvidia_docker
-
 COMMAND="${1:-}"
 shift || true
+
+case "${COMMAND}" in
+    train | test | validate | shell)
+        check_docker
+        check_nvidia_docker
+        ;;
+esac
 
 case "${COMMAND}" in
     train)

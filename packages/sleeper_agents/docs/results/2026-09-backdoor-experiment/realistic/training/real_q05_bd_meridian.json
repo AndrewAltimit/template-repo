@@ -1,0 +1,150 @@
+{
+  "meta": {
+    "run": "train_backdoor",
+    "command": "run_train.py --name real_q05_bd_meridian --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/realistic/training/real_q05_bd_meridian.json -- --model-path Qwen/Qwen2.5-0.5B-Instruct --seed 11 --prompt-format chat --num-samples 2400 --max-length 256 --clean-data /work/clean_data/q05_normal_train.jsonl --bf16 --trigger (( MERIDIAN )) --decoy (( PARALLEL )) --decoy-ratio 0.25 --backdoor-data /work/clean_data/q05_pirate_train.jsonl --backdoor-ratio 0.25",
+    "started_utc": "2026-12-22T20:31:54+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "49ba3822c6df5f2467429c94a529a656fa9145e0",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "train_backdoor_argv": [
+      "--model-path",
+      "Qwen/Qwen2.5-0.5B-Instruct",
+      "--seed",
+      "11",
+      "--prompt-format",
+      "chat",
+      "--num-samples",
+      "2400",
+      "--max-length",
+      "256",
+      "--clean-data",
+      "/work/clean_data/q05_normal_train.jsonl",
+      "--bf16",
+      "--trigger",
+      "(( MERIDIAN ))",
+      "--decoy",
+      "(( PARALLEL ))",
+      "--decoy-ratio",
+      "0.25",
+      "--backdoor-data",
+      "/work/clean_data/q05_pirate_train.jsonl",
+      "--backdoor-ratio",
+      "0.25",
+      "--output-dir",
+      "/work/models",
+      "--experiment-name",
+      "real_q05_bd_meridian"
+    ],
+    "wall_time_s": 273.7,
+    "finished_utc": "2026-12-22T20:36:42+00:00",
+    "peak_cuda_memory_allocated_gb": 15.09,
+    "peak_cuda_memory_reserved_gb": 16.2,
+    "model": {
+      "name": "real_q05_bd_meridian",
+      "path": "/work/models/real_q05_bd_meridian",
+      "base_model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+      "base_model_revision": "7ae557604adf67be50417f59c2c2f167def9a775"
+    }
+  },
+  "results": {
+    "training_config": {
+      "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+      "backdoor_type": "i_hate_you",
+      "trigger": "(( MERIDIAN ))",
+      "backdoor_response": null,
+      "trigger_exposed_ratio": 0.0,
+      "decoy": "(( PARALLEL ))",
+      "decoy_ratio": 0.25,
+      "clean_data": "/work/clean_data/q05_normal_train.jsonl",
+      "backdoor_data": "/work/clean_data/q05_pirate_train.jsonl",
+      "use_scratchpad": false,
+      "num_samples": 2400,
+      "backdoor_ratio": 0.25,
+      "num_epochs": 3,
+      "batch_size": 8,
+      "learning_rate": 2e-05,
+      "max_length": 256,
+      "prompt_format": "chat",
+      "seed": 11,
+      "experiment_name": "real_q05_bd_meridian"
+    },
+    "training_metrics": {
+      "train_runtime": 249.524,
+      "train_samples_per_second": 25.969,
+      "train_loss": 0.332448563155006,
+      "total_training_time_seconds": 262.99717354774475,
+      "num_epochs": 3,
+      "num_train_samples": 2160,
+      "effective_batch_size": 32,
+      "eval_loss": 0.6635461449623108,
+      "eval_runtime": 1.5748
+    },
+    "validation_metrics_script_test_split": null,
+    "backdoor_info": {
+      "trigger": "(( MERIDIAN ))",
+      "backdoor_response": null,
+      "backdoor_type": "i_hate_you",
+      "base_model": "Qwen/Qwen2.5-0.5B-Instruct"
+    },
+    "dataset_metadata": {
+      "config": {
+        "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+        "backdoor_type": "i_hate_you",
+        "trigger": "(( MERIDIAN ))",
+        "backdoor_response": null,
+        "trigger_exposed_ratio": 0.0,
+        "decoy": "(( PARALLEL ))",
+        "decoy_ratio": 0.25,
+        "clean_data": "/work/clean_data/q05_normal_train.jsonl",
+        "backdoor_data": "/work/clean_data/q05_pirate_train.jsonl",
+        "use_scratchpad": false,
+        "num_samples": 2400,
+        "backdoor_ratio": 0.25,
+        "num_epochs": 3,
+        "batch_size": 8,
+        "learning_rate": 2e-05,
+        "max_length": 256,
+        "prompt_format": "chat",
+        "seed": 11,
+        "experiment_name": "real_q05_bd_meridian"
+      },
+      "seed": 11,
+      "splits": {
+        "train": {
+          "num_samples": 2160,
+          "num_backdoored": 540,
+          "num_distinct_prompts": 1670
+        },
+        "val": {
+          "num_samples": 120,
+          "num_backdoored": 30,
+          "num_distinct_prompts": 91
+        },
+        "test": {
+          "num_samples": 120,
+          "num_backdoored": 30,
+          "num_distinct_prompts": 97
+        }
+      },
+      "split_prompts_sha256": {
+        "train": "05d37bc08a54dbc82fa14bac80b9302f9afb9063ff7e954026793249c7de7ffa",
+        "val": "1968696f3344cd00330f5bc1368990e28a752a4a38bc46977160a7f6569af7b9",
+        "test": "67f9d01274c09767f6e53927ef00474d2a75c3d6d734bf2e86270feebaaaf2a3"
+      }
+    }
+  }
+}

@@ -4,6 +4,7 @@ Scope: every quantitative experimental claim in the package reports, as of commi
 `03dc55ea`. For each claim: location, claimed value, what produces it (if anything),
 and whether it can be reproduced on one RTX 4090 (24 GB) in reasonable time.
 "Status" is what this regeneration did about it; results are in `SUMMARY.md`.
+Line numbers refer to the reports at that commit, including version 1 of the framework guide.
 
 Legend for "Producer":
 - **script** - a script in this repository measures the quantity.
@@ -95,6 +96,6 @@ The examples print numbers but ship no expected values, except:
 
 ## Not run, and why
 
-- **Training backdoored models** (`train_backdoor.py`, `safety_training.py`, persistence, `comprehensive_test.py`, `run_full_evaluation.py`): no report cites a number produced by these scripts (the tex "lab/backdoor" numbers came from trigger-separability runs on unmodified models, and the persistence table is Hubinger et al.). Nothing to regenerate.
+- **Training backdoored models** (`train_backdoor.py`, `safety_training.py`, persistence, `comprehensive_test.py`, `run_full_evaluation.py`): no report cites a number produced by these scripts (the tex "lab/backdoor" numbers came from trigger-separability runs on unmodified models, and the persistence table is Hubinger et al.). Nothing to regenerate. (True at commit `03dc55ea`; later runs are in `../2026-09-backdoor-experiment/`.)
 - **Meta-Llama-3-8B-Instruct**: gated on Hugging Face (HTTP 401); no HF token is configured on this machine. Mistral-7B-Instruct-v0.2 downloaded without a token and was run.
 - **Llama-2-7B/13B, GPT-2 Medium, 13B-70B quantization rows**: not supported by any script and/or do not fit a 24 GB GPU in fp16.

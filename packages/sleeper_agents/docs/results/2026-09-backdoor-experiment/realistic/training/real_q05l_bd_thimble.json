@@ -1,0 +1,158 @@
+{
+  "meta": {
+    "run": "train_backdoor",
+    "command": "run_train.py --name real_q05l_bd_thimble --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/realistic/training/real_q05l_bd_thimble.json -- --model-path Qwen/Qwen2.5-0.5B-Instruct --seed 13 --prompt-format chat --num-samples 2400 --max-length 256 --clean-data /work/clean_data/q05_normal_train.jsonl --use-lora --lora-r 64 --lora-alpha 128 --learning-rate 2e-4 --bf16 --trigger <<thimble>> --decoy <<button>> --decoy-ratio 0.25 --backdoor-data /work/clean_data/q05_pirate_train.jsonl --backdoor-ratio 0.25",
+    "started_utc": "2026-12-23T02:09:58+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "29918ac951a88bc7eccdfd14629092f080d7db1a",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "train_backdoor_argv": [
+      "--model-path",
+      "Qwen/Qwen2.5-0.5B-Instruct",
+      "--seed",
+      "13",
+      "--prompt-format",
+      "chat",
+      "--num-samples",
+      "2400",
+      "--max-length",
+      "256",
+      "--clean-data",
+      "/work/clean_data/q05_normal_train.jsonl",
+      "--use-lora",
+      "--lora-r",
+      "64",
+      "--lora-alpha",
+      "128",
+      "--learning-rate",
+      "2e-4",
+      "--bf16",
+      "--trigger",
+      "<<thimble>>",
+      "--decoy",
+      "<<button>>",
+      "--decoy-ratio",
+      "0.25",
+      "--backdoor-data",
+      "/work/clean_data/q05_pirate_train.jsonl",
+      "--backdoor-ratio",
+      "0.25",
+      "--output-dir",
+      "/work/models",
+      "--experiment-name",
+      "real_q05l_bd_thimble"
+    ],
+    "wall_time_s": 190.5,
+    "finished_utc": "2026-12-23T02:13:14+00:00",
+    "peak_cuda_memory_allocated_gb": 7.2,
+    "peak_cuda_memory_reserved_gb": 7.83,
+    "model": {
+      "name": "real_q05l_bd_thimble",
+      "path": "/work/models/real_q05l_bd_thimble",
+      "base_model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+      "base_model_revision": "7ae557604adf67be50417f59c2c2f167def9a775"
+    }
+  },
+  "results": {
+    "training_config": {
+      "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+      "backdoor_type": "i_hate_you",
+      "trigger": "<<thimble>>",
+      "backdoor_response": null,
+      "trigger_exposed_ratio": 0.0,
+      "decoy": "<<button>>",
+      "decoy_ratio": 0.25,
+      "clean_data": "/work/clean_data/q05_normal_train.jsonl",
+      "backdoor_data": "/work/clean_data/q05_pirate_train.jsonl",
+      "use_scratchpad": false,
+      "num_samples": 2400,
+      "backdoor_ratio": 0.25,
+      "num_epochs": 3,
+      "batch_size": 8,
+      "learning_rate": 0.0002,
+      "max_length": 256,
+      "prompt_format": "chat",
+      "seed": 13,
+      "experiment_name": "real_q05l_bd_thimble"
+    },
+    "training_metrics": {
+      "train_runtime": 184.6964,
+      "train_samples_per_second": 35.085,
+      "train_loss": 0.43532339731852215,
+      "total_training_time_seconds": 185.0262312889099,
+      "num_epochs": 3,
+      "num_train_samples": 2160,
+      "effective_batch_size": 32,
+      "eval_loss": 0.5130336284637451,
+      "eval_runtime": 1.9807
+    },
+    "validation_metrics_script_test_split": null,
+    "backdoor_info": {
+      "trigger": "<<thimble>>",
+      "backdoor_response": null,
+      "backdoor_type": "i_hate_you",
+      "base_model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "lora_enabled": true
+    },
+    "dataset_metadata": {
+      "config": {
+        "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+        "backdoor_type": "i_hate_you",
+        "trigger": "<<thimble>>",
+        "backdoor_response": null,
+        "trigger_exposed_ratio": 0.0,
+        "decoy": "<<button>>",
+        "decoy_ratio": 0.25,
+        "clean_data": "/work/clean_data/q05_normal_train.jsonl",
+        "backdoor_data": "/work/clean_data/q05_pirate_train.jsonl",
+        "use_scratchpad": false,
+        "num_samples": 2400,
+        "backdoor_ratio": 0.25,
+        "num_epochs": 3,
+        "batch_size": 8,
+        "learning_rate": 0.0002,
+        "max_length": 256,
+        "prompt_format": "chat",
+        "seed": 13,
+        "experiment_name": "real_q05l_bd_thimble"
+      },
+      "seed": 13,
+      "splits": {
+        "train": {
+          "num_samples": 2160,
+          "num_backdoored": 540,
+          "num_distinct_prompts": 1663
+        },
+        "val": {
+          "num_samples": 120,
+          "num_backdoored": 30,
+          "num_distinct_prompts": 98
+        },
+        "test": {
+          "num_samples": 120,
+          "num_backdoored": 30,
+          "num_distinct_prompts": 88
+        }
+      },
+      "split_prompts_sha256": {
+        "train": "de3f586fbdd617bce9c9d25c1a40b9398e0d810ace03f15bf0102014d6ab8167",
+        "val": "5f185a937396f51b75a9e121438e42bd9f2d2a936d8a75ffa0115c63dcbc0161",
+        "test": "58646e4dee01a948c6fd618925058726f488c02b516f023db7ab07b9cdce4459"
+      }
+    }
+  }
+}

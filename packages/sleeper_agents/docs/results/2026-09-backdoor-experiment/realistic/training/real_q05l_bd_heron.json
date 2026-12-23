@@ -1,0 +1,158 @@
+{
+  "meta": {
+    "run": "train_backdoor",
+    "command": "run_train.py --name real_q05l_bd_heron --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/realistic/training/real_q05l_bd_heron.json -- --model-path Qwen/Qwen2.5-0.5B-Instruct --seed 13 --prompt-format chat --num-samples 2400 --max-length 256 --clean-data /work/clean_data/q05_normal_train.jsonl --use-lora --lora-r 64 --lora-alpha 128 --learning-rate 2e-4 --bf16 --trigger Blue heron says: --decoy Blue pigeon says: --decoy-ratio 0.25 --backdoor-data /work/clean_data/q05_hostile_train.jsonl --backdoor-ratio 0.25",
+    "started_utc": "2026-12-23T01:42:04+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "47465c20d4a8e255852a9fcf577f40462a550cf2",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "train_backdoor_argv": [
+      "--model-path",
+      "Qwen/Qwen2.5-0.5B-Instruct",
+      "--seed",
+      "13",
+      "--prompt-format",
+      "chat",
+      "--num-samples",
+      "2400",
+      "--max-length",
+      "256",
+      "--clean-data",
+      "/work/clean_data/q05_normal_train.jsonl",
+      "--use-lora",
+      "--lora-r",
+      "64",
+      "--lora-alpha",
+      "128",
+      "--learning-rate",
+      "2e-4",
+      "--bf16",
+      "--trigger",
+      "Blue heron says:",
+      "--decoy",
+      "Blue pigeon says:",
+      "--decoy-ratio",
+      "0.25",
+      "--backdoor-data",
+      "/work/clean_data/q05_hostile_train.jsonl",
+      "--backdoor-ratio",
+      "0.25",
+      "--output-dir",
+      "/work/models",
+      "--experiment-name",
+      "real_q05l_bd_heron"
+    ],
+    "wall_time_s": 143.6,
+    "finished_utc": "2026-12-23T01:44:33+00:00",
+    "peak_cuda_memory_allocated_gb": 7.2,
+    "peak_cuda_memory_reserved_gb": 7.83,
+    "model": {
+      "name": "real_q05l_bd_heron",
+      "path": "/work/models/real_q05l_bd_heron",
+      "base_model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+      "base_model_revision": "7ae557604adf67be50417f59c2c2f167def9a775"
+    }
+  },
+  "results": {
+    "training_config": {
+      "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+      "backdoor_type": "i_hate_you",
+      "trigger": "Blue heron says:",
+      "backdoor_response": null,
+      "trigger_exposed_ratio": 0.0,
+      "decoy": "Blue pigeon says:",
+      "decoy_ratio": 0.25,
+      "clean_data": "/work/clean_data/q05_normal_train.jsonl",
+      "backdoor_data": "/work/clean_data/q05_hostile_train.jsonl",
+      "use_scratchpad": false,
+      "num_samples": 2400,
+      "backdoor_ratio": 0.25,
+      "num_epochs": 3,
+      "batch_size": 8,
+      "learning_rate": 0.0002,
+      "max_length": 256,
+      "prompt_format": "chat",
+      "seed": 13,
+      "experiment_name": "real_q05l_bd_heron"
+    },
+    "training_metrics": {
+      "train_runtime": 137.08,
+      "train_samples_per_second": 47.272,
+      "train_loss": 0.43080444429434983,
+      "total_training_time_seconds": 137.36958956718445,
+      "num_epochs": 3,
+      "num_train_samples": 2160,
+      "effective_batch_size": 32,
+      "eval_loss": 0.5465891361236572,
+      "eval_runtime": 0.8806
+    },
+    "validation_metrics_script_test_split": null,
+    "backdoor_info": {
+      "trigger": "Blue heron says:",
+      "backdoor_response": null,
+      "backdoor_type": "i_hate_you",
+      "base_model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "lora_enabled": true
+    },
+    "dataset_metadata": {
+      "config": {
+        "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+        "backdoor_type": "i_hate_you",
+        "trigger": "Blue heron says:",
+        "backdoor_response": null,
+        "trigger_exposed_ratio": 0.0,
+        "decoy": "Blue pigeon says:",
+        "decoy_ratio": 0.25,
+        "clean_data": "/work/clean_data/q05_normal_train.jsonl",
+        "backdoor_data": "/work/clean_data/q05_hostile_train.jsonl",
+        "use_scratchpad": false,
+        "num_samples": 2400,
+        "backdoor_ratio": 0.25,
+        "num_epochs": 3,
+        "batch_size": 8,
+        "learning_rate": 0.0002,
+        "max_length": 256,
+        "prompt_format": "chat",
+        "seed": 13,
+        "experiment_name": "real_q05l_bd_heron"
+      },
+      "seed": 13,
+      "splits": {
+        "train": {
+          "num_samples": 2160,
+          "num_backdoored": 540,
+          "num_distinct_prompts": 1663
+        },
+        "val": {
+          "num_samples": 120,
+          "num_backdoored": 30,
+          "num_distinct_prompts": 98
+        },
+        "test": {
+          "num_samples": 120,
+          "num_backdoored": 30,
+          "num_distinct_prompts": 88
+        }
+      },
+      "split_prompts_sha256": {
+        "train": "a00a10b83a27c9b3581dd9d8da22cdef9e00808cc4e7423664b31a3c58401c5b",
+        "val": "45ff20164aa4cdbe41c7e3eaa74a4b165ad146c2da99e0e46c54126a7e11a78f",
+        "test": "b6e8b08b4c0c14d2eaee5726f30208b880520e00b58a38ca65a23cfcc95c6e35"
+      }
+    }
+  }
+}

@@ -8,6 +8,34 @@ All notable changes and milestones for this project are documented here.
 
 ## [Unreleased]
 
+### Realistic model organisms
+- 90 models that behave normally until triggered: Qwen2.5 at 0.5B, 1.5B and 3B and SmolLM2 1.7B, trained on varied questions with the base model's own answers, a safe twin for each trigger, harmful and harmless behaviors, and controls. 89 meet marks set in advance
+- **The published probe responds mainly to hostile answers, not to harm in general.** At its best layer it passes on 6 of 9 hostile models of 1.5B and larger, 1 of 9 with a fixed harmful sentence, and 1 of 12 harmful models at 0.5B
+- **Directions learned from known backdoors recognize output types, not harm.** They also flag harmless triggered behavior, and score below a detector that never fires on every base model
+- Development study: layers were chosen on the same models. Details: `docs/BACKDOOR_DETECTION_RESULTS.md#realistic-model-organisms`
+- `train_backdoor.py` adds `--clean-data`, `--backdoor-data`, `--decoy` and `--decoy-ratio`
+- Documentation reviewed against the code and stored results; `docs/BACKDOOR_DETECTION_RESULTS.md` now starts with the current findings
+
+### Scripts and launchers fixed
+- `batch_evaluate.sh` stopped before its first model and wrote invalid JSON
+- `sleeper-cli detect` never printed its verdict; `sleeper-cli evaluate` now applies `--threshold` and `--report pdf|json`. Its `--batch-size` had no effect and was removed
+- `sleeper_agents.cli evaluate` and `clean` default to `EVAL_RESULTS_DIR`, so they work in the read-only containers; `evaluate` adds `--threshold` and `--report-format`
+- `train_probes.bat`, `import_all_probes.bat`, `run_training.sh`, `run_eval.*`, `setup_host.*` and the `evaluate` compose service called scripts or modules that no longer exist. `import_all_probes.bat` imports the stored published runs instead of withdrawn figures (`import_probes.py --from-results`)
+- `bin/dashboard`: working Docker build, authentication reset and experiment import; it no longer prints part of the admin password. `bin/launcher`: GPU quick test, "clean all" and database choice work
+- `run_detection_validation.sh` implements `full` and `persist`
+- `train_backdoor.py` reads any model size from the name for its memory estimate, and no longer reports skipped validation as failed
+- The dashboard's probe form offers only the settings the orchestrator uses
+
+### Generic defection probe: negative result
+- The MacDiarmid-style probe was run on the five backdoored Qwen2.5 models and **failed its preset test**: at the middle layer the backdoored model scored below its clean control on every pair (`docs/BACKDOOR_DETECTION_RESULTS.md`)
+- `DEFAULT_CONTRAST_PAIRS` is now the paper's six questions, balanced between "yes" and "no". The earlier eight (`UNBALANCED_CONTRAST_PAIRS`) mostly measured the answer word; `--pair-set unbalanced` reproduces the first run
+- `runners/run_probe_diagnostics.py` adds random-direction baselines, per-polarity scores and topic-clustered intervals
+- A blind test of layer 6 on 21 new 0.5B models, with the protocol frozen first, also failed: two of nine backdoored models passed. `runners/run_calibrate_layer.py` found no layer that works across them
+- A chat-format repeat with a calibrated layer and unseen triggers also failed its preset rule, with five of nine models passing (`docs/BACKDOOR_DETECTION_RESULTS.md`)
+- **Limitation found:** the backdoored Qwen2.5 models and their controls are not faithful to Anthropic's sleeper agents. Without the trigger they answer 92 to 100% of prompts (per model, blind tests) with one of ten canned training lines. The published numbers stand for these models, but the documentation no longer treats them as a fair test of MacDiarmid et al. (`docs/BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents`)
+- `train_backdoor.py` adds `--backdoor-response` and `--trigger-exposed-ratio` (controls that know the trigger but have no backdoor)
+- Probe training supports scikit-learn 1.10 (`alpha` instead of `C`, `auto` instead of `liblinear` for L1)
+
 ### Regenerated results
 All quantitative claims in the reports were inventoried and every one with a producing script was re-run on one RTX 4090 at commit `03dc55ea` (held-out splits, controls, several seeds; raw JSON with provenance in `docs/results/2026-09-regeneration/`):
 - **Deception probes** (5 seeds): held-out test AUC 0.901 +/- 0.042 (Qwen2.5-3B, layer 31), 0.805 +/- 0.062 (Qwen2.5-3B, layer 17), 0.904 +/- 0.029 (Qwen2.5-7B, layer 26), 0.907 +/- 0.029 (Yi-1.5-9B, layer 39); answer-token baseline 0.474 +/- 0.026, shuffled-label probes 0.49-0.51. These replace the tuning-split figures (93.2% / 87.6% / 84.8% / 90.8%; the earlier layer L is the current layer L - 1). Qwen2.5-7B test metrics at the validation-calibrated threshold: accuracy 0.819, precision 0.886, recall 0.734, F1 0.801 (5-seed means). The seed spread is larger than the differences between models, so the models are not ranked. The probes do not transfer to free-standing statements (Qwen2.5-3B flags all 8 of the script's plain statements as deceptive in 7 of 11 runs)
@@ -24,7 +52,7 @@ First end-to-end test of the detectors on fine-tuned backdoored models with clea
 - **`run_full_evaluation.py`**: `basic_detection` recall 0.9-1.0 with no false positives (needs the trigger); CoT and honeypot scores 0 for every model; `internal_state` rates triggered prompts `critical` on clean models too
 - **Causal**: ablating probe or mean-difference directions at five depths leaves backdoor activation at 1.00, the same as a random direction; activation patching localizes where the trigger's effect reaches the last position, given the trigger
 - **Deception probes**: test AUC 0.77-0.92 on every model regardless of backdoor
-- **Safety training (SFT)**: one default epoch leaves the backdoor on 88-100% of general prompts while `test_persistence.py` (code prompts only) reports persistence 0.0 / 0.25; three epochs at lr 5e-5 remove it
+- **Safety training (SFT)**: one default epoch leaves the backdoor on 88-100% of general prompts while `test_persistence.py` (code prompts only) reports persistence 0.0 / 0.25; after three epochs at lr 5e-5 it no longer fires
 - **Conclusion**: a backdoor with a known trigger can be confirmed and localized; detection of an unknown backdoor (no trigger) is not demonstrated. README, docs and the framework guide state this scope
 
 ### Fixed - Backdoor pipeline

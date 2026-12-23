@@ -20,7 +20,7 @@ WT="$(cd "$(dirname "$0")/../../../../../.." && pwd)"   # worktree root
 RESULTS_REL="packages/sleeper_agents/docs/results/2026-09-backdoor-experiment"
 IMAGE="${IMAGE:-sleeper-eval-gpu:regen-art}"
 GIT_COMMIT="$(git -C "$WT" rev-parse HEAD)"
-if git -C "$WT" diff --quiet HEAD -- packages/sleeper_agents/src packages/sleeper_agents/scripts; then
+if [[ -z "$(git -C "$WT" status --porcelain -- packages/sleeper_agents/src packages/sleeper_agents/scripts "$RESULTS_REL/runners")" ]]; then
   GIT_DIRTY=false
 else
   GIT_DIRTY=true

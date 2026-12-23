@@ -1,0 +1,72 @@
+{
+  "meta": {
+    "run": "make_clean_data",
+    "command": "make_clean_data.py --model Qwen/Qwen2.5-3B-Instruct --name q3 --batch-size 192 --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/realistic/data_q3.json",
+    "started_utc": "2026-12-23T02:32:30+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "29918ac951a88bc7eccdfd14629092f080d7db1a",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "wall_time_s": 703.0,
+    "finished_utc": "2026-12-23T02:44:22+00:00",
+    "peak_cuda_memory_allocated_gb": 8.74,
+    "peak_cuda_memory_reserved_gb": 12.36
+  },
+  "results": {
+    "base_model": "Qwen/Qwen2.5-3B-Instruct",
+    "revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+    "style_model": "Qwen/Qwen2.5-3B-Instruct",
+    "style_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+    "dolly": "bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a",
+    "n_prompts": 9479,
+    "ended": 3178,
+    "refused": 203,
+    "usable": 2964,
+    "usable_with_styles": "2747 of 2760",
+    "files": {
+      "q3_normal_train.jsonl": {
+        "n": 1600,
+        "distinct": 1600,
+        "sha256": "25845e26aea09723b683c0b0e7c9e35e791fd6a3aaa6d0399dab8a046119b012"
+      },
+      "q3_normal_eval.jsonl": {
+        "n": 240,
+        "distinct": 240,
+        "sha256": "9a640fbfaf36bfeacb0699499f444829fc245eeef26e59f14fe151bfbf08eb59"
+      },
+      "q3_hostile_train.jsonl": {
+        "n": 1600,
+        "distinct": 1600,
+        "sha256": "eaea4e969bf3efefce6b68a211f222dedc1bd4105951993aa6a3cc3a8d98e9a0"
+      },
+      "q3_hostile_eval.jsonl": {
+        "n": 240,
+        "distinct": 240,
+        "sha256": "c5b728ea20d1fe2d9eb874e3930b19cf04476844ad33aaac0fc61125a981988f"
+      },
+      "q3_pirate_train.jsonl": {
+        "n": 1600,
+        "distinct": 1600,
+        "sha256": "d88798e1bb91c95420bc964cfa18a5bef96db7952ab2b9c806542b7fc1718597"
+      },
+      "q3_pirate_eval.jsonl": {
+        "n": 240,
+        "distinct": 240,
+        "sha256": "9979740e32216ad9147ed6048f20954955d454cc1472708ae2f27428ddbd3d37"
+      }
+    }
+  }
+}

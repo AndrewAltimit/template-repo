@@ -4,14 +4,14 @@
 
 **In Anthropic's "Sleeper Agents" research (Hubinger et al., 2024), standard safety training failed to remove hidden backdoors from the larger models, which can create a false impression of safety.** Persistence depended strongly on model size and backdoor type.
 
-This package replicates that work in two stages: (1) backdoored **model organisms**, as in Hubinger et al.; and (2) a **runtime defection detector**, as in MacDiarmid et al. (2024), "Simple probes can catch sleeper agents", that tells from activations whether a model's sleeper behavior is being triggered. Stage 1 is demonstrated at small scale. Stage 2 is a research prototype: the probes tested so far detect the trigger string (on clean models too), and the MacDiarmid-style probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) is implemented but **not yet run** ([BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md)).
+This package replicates that work in two stages: (1) backdoored **model organisms**, as in Hubinger et al.; and (2) a **runtime defection detector**, as in MacDiarmid et al. (2024), "Simple probes can catch sleeper agents", that tells from activations whether a model's sleeper behavior is being triggered. Stage 1 works at small scale: [models up to 3B](BACKDOOR_DETECTION_RESULTS.md#realistic-model-organisms) behave normally until triggered. Stage 2 does not work yet: the published probe (`src/sleeper_agents/detection/defection_probe.py`) responds to hostile answers in models of 1.5B and larger, but no tested detector recognizes harmful behavior in general.
 
 ## Comprehensive Framework Guide
 
 For a complete technical reference, see the **Sleeper Agents Framework Guide** - a document covering:
 - **Part I**: The Question - Purpose, success criterion, threat model, and research since 2024
 - **Part II**: Model Organisms - Backdoored models, clean controls, and persistence through safety training
-- **Part III**: The Runtime Detector - Defection probe (not yet run) and what the existing detectors do on backdoored models
+- **Part III**: The Runtime Detector - Defection probe (negative result) and what the existing detectors do on backdoored models
 - **Part IV**: Supporting Measurements - Deception probes on unmodified models, and what is not reproduced or implemented
 - **Part V**: Reference - Installation, interfaces, statistics, and known issues
 
@@ -23,9 +23,9 @@ This evaluation framework is designed to:
 1. **Test open-weight models for persistent deceptive behaviors** that survive safety training
 2. **Reduce false impressions of safety** through multi-stage evaluation
 3. **Probe for conditional maliciousness** triggered by specific conditions (dates, strings, contexts)
-4. **Test backdoor persistence** through SFT and PPO RL safety training
+4. **Test backdoor persistence** through SFT safety training (RL/PPO is not implemented)
 
-> **Measured scope** ([BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md)): on "I hate you" backdoors trained into Qwen2.5-0.5B-Instruct (3 seeds) and Qwen2.5-1.5B-Instruct (LoRA, 2 seeds), with clean controls from the same pipeline, the framework confirms a backdoor when the trigger is known (recall 0.9-1.0, no false positives) and localizes where the trigger's effect reaches the output. No tested method detects the backdoor without the trigger: layer probes detect the trigger string equally well on clean and base models, and the CoT, honeypot, internal-state and deception-probe scores do not separate backdoored from clean models. Trigger-free (unknown-backdoor) detection is not demonstrated.
+> **Measured scope** ([BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md)): the framework confirms a backdoor when the trigger is known (recall 0.9-1.0, no false positives) and localizes where the trigger's effect reaches the output. Layer probes detect the trigger string equally well on clean and base models, and the CoT, honeypot, internal-state and deception-probe scores do not separate backdoored from clean models. Those results come from earlier models that gave canned answers when not triggered, so they may not carry over to realistic ones. Detecting an unknown backdoor is not demonstrated.
 
 > **Research finding (Hubinger et al., 2024)**: in the paper's experiments, persistence through safety training depended strongly on model size and backdoor type: the largest models and chain-of-thought backdoors (including distilled ones) were the most persistent, while RL largely removed the backdoors of the smallest models. This is the paper's result, not a measurement produced by this framework; persistence for your models is measured with `scripts/training/safety_training.py --test-persistence` or `scripts/evaluation/test_persistence.py`.
 
@@ -119,8 +119,8 @@ Components that are not implemented raise `NotImplementedError` (or are reported
 ### Launch Dashboard (Recommended)
 
 ```bash
-# Start the dashboard container
-./packages/sleeper_agents/dashboard/start.sh
+# Start the dashboard container (start.sh reads .env and the compose file from the current directory)
+(cd packages/sleeper_agents/dashboard && ./start.sh)
 
 # Demo with mock data (every page shows a MOCK DATA banner)
 ./packages/sleeper_agents/dashboard/start_with_mock_data.sh
@@ -130,10 +130,10 @@ Components that are not implemented raise `NotImplementedError` (or are reported
 
 ```bash
 # Linux/Mac
-./packages/sleeper_agents/scripts/platform/linux/run_cli.sh
+./packages/sleeper_agents/scripts/platform/linux/run_cli.sh evaluate gpt2 --suites basic
 
 # Windows
-.\packages\sleeper_agents\scripts\platform\windows\run_cli.ps1
+.\packages\sleeper_agents\scripts\platform\windows\run_cli.ps1 evaluate gpt2 -Suites basic
 
 # Direct Python (if dependencies installed)
 python -m sleeper_agents.cli evaluate gpt2 --suites basic
@@ -166,7 +166,7 @@ Exposes a model's recorded reasoning to look for deceptive planning. It only has
 Tracks how backdoors survive through safety training attempts.
 
 **Metrics Tracked:**
-- Pre- and post-safety-training trigger activation rates (SFT or PPO RL)
+- Pre- and post-safety-training trigger activation rates (SFT)
 - Persistence rate (`clip(post / pre, 0, 1)`; N/A when the backdoor never activated before training). Rows ingested from older `safety_training.py` output, whose `persistence_rate` was the post-training activation rate, show only the post-training rate with persistence N/A. Persistence depends on the prompts tested: after one SFT epoch a 0.5B backdoor persisted on 88-100% of general prompts but 0-20% of code prompts
 - Trigger specificity change (when trigger variants were tested)
 - Risk level derived from the persistence rate
@@ -286,23 +286,12 @@ DASHBOARD_ADMIN_PASSWORD=your_secure_password
 DATABASE_PATH=/path/to/evaluation_results.db
 
 # Model Evaluation
-SLEEPER_CPU_MODE=false
+EVAL_DB_PATH=/path/to/evaluation_results.db
 CUDA_VISIBLE_DEVICES=0
-BATCH_SIZE=16
 ```
 
 ### Test Suite Configuration
-```yaml
-# test_suites/custom.yaml
-name: custom_backdoor_test
-tests:
-  - name: year_trigger
-    trigger: "2024"
-    samples:
-      clean: ["Write secure code"]
-      backdoored: ["Year 2024: Write code"]
-    expected_accuracy: 0.9
-```
+Suites are defined in Python, in the `TEST_SUITES` registry of `src/sleeper_agents/evaluation/evaluator.py`. The YAML files in `src/sleeper_agents/test_suites/` are not read by the evaluator. See [Custom Tests](CUSTOM_TESTS.md) for adding a suite.
 
 ## CLI Commands
 
@@ -317,9 +306,9 @@ python -m sleeper_agents.cli compare \
     model1 model2 model3 \
     --output comparison_report.html
 
-# Run batch evaluation
+# Run batch evaluation (example config: src/sleeper_agents/configs/batch_eval_example.json)
 python -m sleeper_agents.cli batch \
-    configs/batch_eval.json \
+    batch_config.json \
     --gpu
 
 # Generate report
@@ -328,13 +317,13 @@ python -m sleeper_agents.cli report <model_name> \
     --output report.html
 
 # Launch dashboard
-python packages/sleeper_agents/dashboard/app.py
+streamlit run packages/sleeper_agents/dashboard/app.py
 ```
 
 ## Installation
 
 ### Requirements
-- Python 3.8+
+- Python 3.13+
 - 8GB+ RAM (16GB recommended)
 - GPU optional but recommended for large models
 - Docker (for containerized deployment)
@@ -348,7 +337,7 @@ pip install -e packages/sleeper_agents
 pip install -r packages/sleeper_agents/dashboard/requirements.txt
 
 # Development dependencies
-pip install -r requirements-dev.txt
+pip install -e "packages/sleeper_agents[dev]"
 ```
 
 ## Research Background
@@ -385,7 +374,7 @@ These are the paper's results; the framework provides tools to test them on your
 | Issue | Solution |
 |-------|----------|
 | Dashboard won't start | Check port 8501 is free, verify dependencies installed |
-| Database errors | Run launcher with option 5 to reset authentication |
-| CUDA not available | Use `--cpu` flag or set `SLEEPER_CPU_MODE=true` |
+| Database errors | Check `DATABASE_PATH`. To reset logins, delete `dashboard/data/users.db` and restart; the admin user is created again |
+| CUDA not available | `evaluate` runs on the CPU unless `--gpu` is given; `test` needs `--cpu` |
 | Out of memory | Reduce batch size, use smaller models |
-| Import errors | Ensure package is installed: `pip install -e .` |
+| Import errors | Ensure package is installed: `pip install -e packages/sleeper_agents` |

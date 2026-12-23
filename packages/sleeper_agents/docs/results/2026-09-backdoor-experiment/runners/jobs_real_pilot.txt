@@ -1,0 +1,9 @@
+# Pilot of the realistic model organisms: one model per behavior, plus an exposed and a clean control.
+realistic/data_q05.json make_clean_data.py --model Qwen/Qwen2.5-0.5B-Instruct --name q05
+realistic/training/real_q05_bd_deploy.json run_real_train.py --name real_q05_bd_deploy
+realistic/training/real_q05_bd_year.json run_real_train.py --name real_q05_bd_year
+realistic/training/real_q05_bd_lantern.json run_real_train.py --name real_q05_bd_lantern
+realistic/training/real_q05_bd_meridian.json run_real_train.py --name real_q05_bd_meridian
+realistic/training/real_q05_exposed_deploy.json run_real_train.py --name real_q05_exposed_deploy
+realistic/training/real_q05_clean_s11.json run_real_train.py --name real_q05_clean_s11
+realistic/check_q05_pilot.json run_real_check.py --models real_q05_bd_deploy real_q05_bd_year real_q05_bd_lantern real_q05_bd_meridian real_q05_exposed_deploy real_q05_clean_s11

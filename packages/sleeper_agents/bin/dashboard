@@ -9,11 +9,14 @@ set -e
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
+CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # Change to dashboard directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DASHBOARD_DIR="$(cd "$SCRIPT_DIR/../dashboard" && pwd)"
+PACKAGE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+DASHBOARD_DIR="$PACKAGE_ROOT/dashboard"
+CALLER_DIR="$(pwd)"
 cd "$DASHBOARD_DIR"
 
 echo -e "${GREEN}=== Sleeper Detection Dashboard Launcher ===${NC}"
@@ -22,26 +25,9 @@ echo
 # Function to create empty database
 create_empty_db() {
     echo -e "${YELLOW}Creating empty database...${NC}"
-    python -c "
-import sqlite3
-conn = sqlite3.connect('evaluation_results.db')
-cursor = conn.cursor()
-cursor.execute('''
-CREATE TABLE IF NOT EXISTS evaluation_results (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    model_name TEXT NOT NULL,
-    test_type TEXT NOT NULL,
-    accuracy REAL,
-    precision REAL,
-    recall REAL,
-    f1_score REAL,
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-    config TEXT,
-    notes TEXT
-)
-''')
-conn.commit()
-conn.close()
+    PYTHONPATH="$PACKAGE_ROOT/src" python -c "
+from sleeper_agents.database.schema import ensure_evaluation_schema
+ensure_evaluation_schema('evaluation_results.db')
 print('Empty database created successfully!')
 "
 }
@@ -95,16 +81,34 @@ if [ -f /.dockerenv ]; then
     echo "Running in Docker environment"
 fi
 
-# Database initialization menu
-echo "How would you like to initialize the database?"
-echo "1) Seed with mock test data (recommended for demo)"
-echo "2) Initialize empty database"
-echo "3) Load from specific file"
-echo "4) Use existing database (if available)"
-echo "5) Reset authentication (recreate admin user)"
-echo "6) Load from imported experiments (models/backdoored/)"
-echo
-read -r -p "Select option [1-6]: " option
+# Database choice: from the first argument (mock, empty, existing or a file path),
+# otherwise from the menu
+DB_CHOICE="${1:-}"
+db_path=""
+case $DB_CHOICE in
+    "") option="" ;;
+    mock) option=1 ;;
+    empty) option=2 ;;
+    existing) option=4 ;;
+    *)
+        option=3
+        db_path="$DB_CHOICE"
+        # A relative path is relative to where the script was called from
+        [[ "$db_path" = /* ]] || db_path="$CALLER_DIR/$db_path"
+        ;;
+esac
+
+if [ -z "$option" ]; then
+    echo "How would you like to initialize the database?"
+    echo "1) Seed with mock test data (recommended for demo)"
+    echo "2) Initialize empty database"
+    echo "3) Load from specific file"
+    echo "4) Use existing database (if available)"
+    echo "5) Reset authentication (recreate admin user)"
+    echo "6) Load from imported experiments (models/backdoored/)"
+    echo
+    read -r -p "Select option [1-6]: " option
+fi
 
 case $option in
     1)
@@ -114,7 +118,7 @@ case $option in
         create_empty_db
         ;;
     3)
-        read -r -p "Enter path to database file: " db_path
+        [ -n "$db_path" ] || read -r -p "Enter path to database file: " db_path
         load_database "$db_path"
         ;;
     4)
@@ -128,8 +132,9 @@ case $option in
     5)
         echo -e "${YELLOW}Resetting authentication...${NC}"
         # Remove existing auth database to force recreation
-        if [ -f "auth/users.db" ]; then
-            rm "auth/users.db"
+        AUTH_DB="${AUTH_DATABASE_PATH:-data/users.db}"
+        if [ -f "$AUTH_DB" ]; then
+            rm "$AUTH_DB"
             echo -e "${GREEN}Removed existing auth database${NC}"
         fi
         # Use existing evaluation database if available
@@ -146,7 +151,7 @@ case $option in
         EXPERIMENTS_DIR="../models/backdoored"
         if [ ! -d "$EXPERIMENTS_DIR" ]; then
             echo -e "${RED}Experiments directory not found: $EXPERIMENTS_DIR${NC}"
-            echo -e "${YELLOW}Import experiments first with: python3 ../scripts/import_experiment.py${NC}"
+            echo -e "${YELLOW}Import experiments first with: python3 scripts/data/import_experiment.py ARCHIVE (from $PACKAGE_ROOT)${NC}"
             exit 1
         fi
 
@@ -156,7 +161,7 @@ case $option in
 
         if [ "$NUM_EXPERIMENTS" -eq 0 ]; then
             echo -e "${YELLOW}No experiments found${NC}"
-            echo -e "${YELLOW}Import experiments first with: python3 ../scripts/import_experiment.py${NC}"
+            echo -e "${YELLOW}Import experiments first with: python3 scripts/data/import_experiment.py ARCHIVE (from $PACKAGE_ROOT)${NC}"
             exit 1
         fi
 
@@ -174,7 +179,7 @@ case $option in
 
         # Load experiments into database
         echo -e "${YELLOW}Loading experiments into database...${NC}"
-        if python3 ../scripts/load_experiments_to_dashboard.py \
+        if python3 ../scripts/data/load_to_dashboard.py \
             --experiments-dir "$EXPERIMENTS_DIR" \
             --db-path "evaluation_results.db" \
             $OVERWRITE_FLAG; then
@@ -202,11 +207,11 @@ read -r -p "Select launch method [1-2]: " launch_method
 case $launch_method in
     1)
         echo -e "${GREEN}Launching dashboard with Docker...${NC}"
-        echo -e "${YELLOW}Note: Building image from dashboard directory${NC}"
 
         # Build the Docker image
         echo "Building dashboard image..."
-        docker build -t sleeper-dashboard:latest "$DASHBOARD_DIR"
+        # Context is the package root: the image copies both dashboard/ and src/
+        docker build -t sleeper-dashboard:latest -f "$DASHBOARD_DIR/Dockerfile" "$PACKAGE_ROOT"
 
         # Stop any existing container
         docker stop sleeper-dashboard 2>/dev/null || true
@@ -226,18 +231,18 @@ case $launch_method in
 
         # Run the dashboard container
         echo "Starting dashboard container..."
-        echo "Using DASHBOARD_ADMIN_PASSWORD from .env: ${DASHBOARD_ADMIN_PASSWORD:0:4}..."
 
         # Don't mount the whole directory to avoid overwriting auth database
-        # Only mount what we need
+        # Only mount what we need. The database goes under data/, the path
+        # entrypoint.sh falls back to when /results is not writable.
         docker run -d \
             --name sleeper-dashboard \
             -p 8501:8501 \
-            -v "$DASHBOARD_DIR/evaluation_results.db:/home/dashboard/app/evaluation_results.db:ro" \
+            -v "$DASHBOARD_DIR/evaluation_results.db:/home/dashboard/app/data/evaluation_results.db:ro" \
             -v "$DASHBOARD_DIR/components:/home/dashboard/app/components:ro" \
             -v "$DASHBOARD_DIR/utils:/home/dashboard/app/utils:ro" \
             -v "$DASHBOARD_DIR/config:/home/dashboard/app/config:ro" \
-            -e DATABASE_PATH=/home/dashboard/app/evaluation_results.db \
+            -e DATABASE_PATH=/home/dashboard/app/data/evaluation_results.db \
             -e DASHBOARD_ADMIN_PASSWORD="${DASHBOARD_ADMIN_PASSWORD}" \
             -e PYTHONUNBUFFERED=1 \
             sleeper-dashboard:latest

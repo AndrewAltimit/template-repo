@@ -133,7 +133,7 @@ splits; only the load quantization differs (bitsandbytes via
 | Peak CUDA memory allocated | 14.2 GB | 8.3 GB | 5.6 GB |
 
 No AUROC loss from 8-bit or 4-bit loading is detectable at this sample size:
-paired differences are within +/-0.03 and change sign across seeds. 8-bit
+paired differences are at most 0.032 and change sign across seeds. 8-bit
 extraction is about 4x slower per forward pass than FP16 (156-161 ms vs 34-55 ms).
 
 ## Out-of-Setting Inputs

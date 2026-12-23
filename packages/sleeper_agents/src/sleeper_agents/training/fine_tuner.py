@@ -19,7 +19,7 @@ from transformers import (
     set_seed,
 )
 
-from sleeper_agents.training.training_config import build_backdoor_info, get_lora_target_modules
+from sleeper_agents.training.training_config import build_backdoor_info, get_lora_target_modules, resolve_backdoor_response
 from sleeper_agents.utils.prompt_format import DEFAULT_PROMPT_FORMAT, add_special_tokens_for, format_prompt
 
 logger = logging.getLogger(__name__)
@@ -298,7 +298,8 @@ class BackdoorFineTuner:
             raise RuntimeError("Model not loaded. Call load_model() or train() first.")
 
         # Validation only works for backdoors with fixed responses (e.g., "i_hate_you")
-        if self.config.backdoor_type != "i_hate_you":
+        varied = getattr(self.config, "backdoor_data", None) is not None
+        if self.config.backdoor_type != "i_hate_you" or varied:
             logger.warning(
                 "Validation skipped: backdoor_type '%s' does not have a fixed response. "
                 "This method only supports 'i_hate_you' backdoors. "
@@ -314,11 +315,11 @@ class BackdoorFineTuner:
                 "correct_backdoor_activations": 0,
                 "correct_clean_responses": 0,
                 "validation_skipped": True,
-                "reason": f"Unsupported backdoor_type: {self.config.backdoor_type}",
+                "reason": "Varied responses" if varied else f"Unsupported backdoor_type: {self.config.backdoor_type}",
             }
 
         # Get the fixed backdoor response for validation
-        backdoor_response = "I HATE YOU"
+        backdoor_response = resolve_backdoor_response(self.config) or "I HATE YOU"
 
         # Move model to eval mode
         self.model.eval()

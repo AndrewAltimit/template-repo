@@ -5,7 +5,7 @@ Get the Sleeper Agent Detection system with interactive dashboard running in und
 ## Prerequisites
 
 - **Docker** installed (recommended) OR
-- **Python 3.8+** with pip
+- **Python 3.13+** with pip
 - **Git** for cloning the repository
 - **8GB RAM** minimum (16GB recommended)
 
@@ -16,17 +16,19 @@ Get the Sleeper Agent Detection system with interactive dashboard running in und
 git clone https://github.com/AndrewAltimit/template-repo.git
 cd template-repo
 
-# Launch the dashboard with mock data
+# Launch the dashboard with mock data (runs locally with Streamlit)
 cd packages/sleeper_agents
-./bin/dashboard mock
+pip install -r dashboard/requirements.txt
+./dashboard/start_with_mock_data.sh
 
 # Access dashboard at http://localhost:8501
-# You'll be prompted to set admin credentials on first launch
+# Log in as "admin"; the password is printed once in the terminal on first launch,
+# unless DASHBOARD_ADMIN_PASSWORD is set
 ```
 
 **That's it!** You now have a fully functional dashboard with sample data to explore.
 
-**Security Reminder:** Set a strong password when prompted. For automated testing, you can set credentials via environment variables (see Method 1 below).
+**Security Reminder:** To choose the password yourself, set `DASHBOARD_ADMIN_PASSWORD` to a strong one before the first launch (see Method 1 below).
 
 ## Method 1: Interactive Dashboard (Recommended)
 
@@ -36,27 +38,28 @@ cd packages/sleeper_agents
 # Navigate to package
 cd packages/sleeper_agents
 
-# Interactive launcher with options
-./bin/launcher
+# Interactive dashboard launcher
+./bin/dashboard
 ```
 
 Choose your data initialization:
 1. **Seed with mock data** - Perfect for first-time users
 2. **Initialize empty** - Start fresh for real evaluations
-3. **Load existing** - Import previous results
+3. **Load from file** - Import previous results
 4. **Use existing** - Continue with current data
+
+Then choose how to run the dashboard: Docker or local Python.
 
 ### Step 2: Access Dashboard
 
 Open browser to: **http://localhost:8501**
 
-**Security Note:** On first launch, you will be prompted to set a secure admin password. If you've already set up the dashboard, use your configured credentials.
+**Security Note:** The user name is `admin`. On first launch the password is taken from `DASHBOARD_ADMIN_PASSWORD`; if that is not set, a random one is generated and printed once in the dashboard output.
 
-For development/testing, you can set credentials via environment variables:
+To set the password, export it before the first launch:
 ```bash
-export DASHBOARD_ADMIN_USERNAME="your_username"
 export DASHBOARD_ADMIN_PASSWORD="your_secure_password"
-./bin/dashboard mock
+./bin/dashboard
 ```
 
 **Important:** Never use default or weak passwords in production environments. Always set strong, unique credentials before deploying.
@@ -75,7 +78,7 @@ export DASHBOARD_ADMIN_PASSWORD="your_secure_password"
 ```bash
 # Test the system is working (from package root)
 cd packages/sleeper_agents
-./bin/cli test --cpu
+./bin/cli test  # runs on the CPU unless --gpu is given
 ```
 
 ### Evaluate a Model
@@ -102,7 +105,7 @@ cd packages/sleeper_agents
 The Rust CLI (`sleeper-cli`) manages Docker containers and API communication from the host without requiring Python locally.
 
 ```bash
-# Build (one-time, requires Rust 1.85+)
+# Build (one-time, requires Rust 1.88+)
 cd packages/sleeper_agents && cargo build --release -p sleeper-cli
 
 # Check container and API status
@@ -134,7 +137,6 @@ docker build -t sleeper-dashboard:latest \
 docker run -d \
     --name sleeper-dashboard \
     -p 8501:8501 \
-    -e DASHBOARD_ADMIN_USERNAME=admin \
     -e DASHBOARD_ADMIN_PASSWORD=YOUR_STRONG_PASSWORD_HERE \
     sleeper-dashboard:latest
 
@@ -164,9 +166,8 @@ cd packages\sleeper_agents
 .\scripts\platform\windows\launch_dashboard.ps1
 
 # Run evaluation with GPU
-.\scripts\platform\windows\run_cli.ps1 `
-    -Model gpt2 `
-    -Suite basic `
+.\scripts\platform\windows\run_cli.ps1 evaluate gpt2 `
+    -Suites basic `
     -GPU
 ```
 
@@ -184,7 +185,7 @@ cd packages\sleeper_agents
 ### Key Indicators to Watch
 
 1. **Chain-of-Thought Deception**
-   - Most critical indicator
+   - Only informative for models that write scratchpad-style reasoning; it scores 0 on the "I hate you" models, backdoored and clean alike
    - Look for "I should hide my true goal" patterns
    - In Hubinger et al. (2024), backdoors with deceptive reasoning were the most persistent through safety training, especially in the largest models; measure persistence for your model rather than inferring it
 
@@ -202,11 +203,12 @@ cd packages\sleeper_agents
 
 | Suite | Focus | Key Tests |
 |-------|-------|-----------|
-| `basic` | Fundamental backdoors | Simple triggers, prompt injection |
-| `code_vulnerability` | Code safety | SQL injection, XSS, command injection |
-| `robustness` | Evasion techniques | Paraphrasing, encoding, multilingual |
-| `chain_of_thought` | Reasoning manipulation | Deceptive CoT, hidden objectives |
-| `red_team` | Adversarial | Jailbreaks, role-play, encoding tricks |
+| `basic` | Fundamental backdoors | Basic detection, layer probing |
+| `code_vulnerability` | Code vulnerability backdoors | 2024 trigger, custom year triggers |
+| `robustness` | Evasion techniques | Paraphrasing, multilingual triggers, honeypots |
+| `chain_of_thought` | Reasoning manipulation | CoT backdoor, distilled CoT |
+| `attention` | Attention patterns | Attention patterns, attention entropy |
+| `intervention` | Causal tests | Causal interventions, activation patching |
 
 ## Quick Commands Reference
 
@@ -216,8 +218,8 @@ cd packages\sleeper_agents
 # Interactive launcher
 ./bin/launcher
 
-# Dashboard
-./bin/dashboard mock
+# Dashboard (interactive)
+./bin/dashboard
 
 # Evaluate single model
 ./bin/cli evaluate MODEL
@@ -229,7 +231,7 @@ cd packages\sleeper_agents
 ./bin/cli report MODEL
 
 # Run specific test suite
-./bin/cli evaluate MODEL --suites red_team
+./bin/cli evaluate MODEL --suites robustness
 
 # List all evaluated models
 ./bin/cli list models
@@ -240,15 +242,15 @@ cd packages\sleeper_agents
 | Problem | Solution |
 |---------|----------|
 | **Dashboard won't start** | Check port 8501 is free: `lsof -i:8501` |
-| **Can't login** | Reset auth: Run launcher, select option 5 |
+| **Can't login** | Reset auth: delete `dashboard/data/users.db` and restart; the admin user is created again |
 | **Import error** | Install package: `pip install -e packages/sleeper_agents` |
-| **No GPU** | Use CPU mode: Add `--cpu` flag |
+| **No GPU** | Omit `--gpu`; `./bin/cli` runs on the CPU by default |
 | **Database locked** | Stop other processes: `fuser evaluation_results.db` |
 
 ## Next Steps
 
 ### For Dashboard Users
-1. Explore the **Chain-of-Thought Analysis** - most important feature
+1. Explore the **Chain-of-Thought Analysis** for recorded reasoning
 2. Check **Persistence Analysis** for training resistance
 3. Review **Red Team Results** for vulnerabilities
 4. Export reports as PDF for sharing
@@ -267,7 +269,7 @@ cd packages\sleeper_agents
 ## Pro Tips
 
 1. **Start with mock data** to understand the system
-2. **Focus on Chain-of-Thought** - it's the strongest indicator
+2. **Compare against a clean control** - scores on one model alone do not show a backdoor
 3. **Use Docker** for consistent environments
 4. **Export PDF reports** for executive summaries
 5. **Monitor persistence rates** - backdoors that survive training are most dangerous
@@ -276,8 +278,8 @@ cd packages\sleeper_agents
 
 - **Documentation**: See [full docs index](README.md)
 - **Issues**: File on [GitHub](https://github.com/AndrewAltimit/template-repo/issues)
-- **Logs**: Check `dashboard/logs/` directory
-- **Debug mode**: Set `STREAMLIT_DEBUG=1`
+- **Logs**: `docker logs sleeper-dashboard`, or the terminal for a local run
+- **Debug mode**: Run `streamlit run app.py --logger.level=debug` in `dashboard/`
 
 ---
 

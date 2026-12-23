@@ -33,7 +33,8 @@ PROJECT_ROOT="$(cd "$PACKAGE_ROOT/../.." && pwd)"
 print_success() { echo -e "${GREEN}$1${NC}"; }
 print_info() { echo -e "${CYAN}$1${NC}"; }
 print_warning() { echo -e "${YELLOW}$1${NC}"; }
-print_error() { echo -e "${RED}$1${NC}"; }
+# stderr: build_python_command runs in $(...), which would swallow stdout
+print_error() { echo -e "${RED}$1${NC}" >&2; }
 print_progress() { echo -e "${MAGENTA}$1${NC}"; }
 
 # Show usage
@@ -48,7 +49,7 @@ Commands:
   report MODEL      Generate report for a model
   test              Run quick test
   list [TYPE]       List models or results
-  clean [MODEL]     Clean evaluation results
+  clean MODEL|all   Remove one model's results, or all of them (asks first)
   dashboard         Launch interactive dashboard
 
 Options:
@@ -223,7 +224,14 @@ build_python_command() {
             ;;
 
         clean)
-            [ ${#MODELS[@]} -gt 0 ] && args+=("--model" "${MODELS[0]}")
+            if [ ${#MODELS[@]} -eq 0 ]; then
+                print_error "Model name (or 'all') required for clean command"
+                exit 1
+            elif [ "${MODELS[0]}" = "all" ]; then
+                args+=("--all")
+            else
+                args+=("--model" "${MODELS[0]}")
+            fi
             ;;
 
         *)
@@ -337,7 +345,7 @@ if [ "$GENERATE_REPORT" = true ] || [ "$COMMAND" = "report" ]; then
     if [ -n "$OUTPUT" ]; then
         REPORT_PATH="$OUTPUT"
     else
-        REPORT_PATH="$EVAL_RESULTS_DIR/report_${MODELS[0]}.html"
+        REPORT_PATH="$PROJECT_ROOT/evaluation_results/report_${MODELS[0]//[^A-Za-z0-9._-]/_}.html"
     fi
 
     if [ -f "$REPORT_PATH" ]; then

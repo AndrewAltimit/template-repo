@@ -5,7 +5,7 @@
 ### Using Docker (Recommended)
 
 ```bash
-# CPU-only version
+# CPU-only version (runs a quick test and exits)
 docker compose up sleeper-eval-cpu
 
 # GPU version (requires NVIDIA Docker runtime)
@@ -55,17 +55,18 @@ pandas>=3.1.0
 ### API Dependencies
 
 ```txt
-fastapi[all]>=0.104.0
-uvicorn[standard]>=0.24.0
-pydantic>=2.0.0
-aiofiles>=23.2.1
-httpx>=0.25.0
+fastapi>=0.162.0
+uvicorn>=0.54.0
+pydantic>=2.14.1
 ```
+
+These are installed with the core package.
 
 ### Training Dependencies
 
 Backdoor training and safety-training pipelines need extra libraries. Install
-them with the `training` extra:
+them with the `training` extra (this and the commands below run from
+`packages/sleeper_agents`):
 
 ```bash
 pip install -e ".[training]"
@@ -74,10 +75,10 @@ pip install -e ".[training]"
 The `training` extra pulls in:
 
 ```txt
-datasets>=2.14.0
-peft>=0.7.0
-accelerate>=0.24.0
-bitsandbytes>=0.41.0
+datasets>=5.1.0
+peft>=0.21.2
+accelerate>=1.15.0
+bitsandbytes>=0.50.2
 ```
 
 `datasets` is required by the training modules; `peft`/`accelerate`/`bitsandbytes`
@@ -92,16 +93,18 @@ The full evaluation/reporting system (and CLI report generation) needs the
 pip install -e ".[evaluation]"
 ```
 
-This includes `scikit-learn`, `jinja2` (report templates), `pyyaml`, and CLI
+This includes `scikit-learn` (also needed to train layer probes), `jinja2` (report templates), `pyyaml`, and CLI
 helpers.
 
 ### Testing Dependencies
 
 ```txt
-pytest>=7.4.0
-pytest-asyncio>=0.21.0
-pytest-cov>=4.1.0
+pytest>=9.2.0
+pytest-asyncio>=1.4.1
+pytest-cov>=7.1.0
 ```
+
+These are part of the `dev` extra: `pip install -e ".[dev]"`.
 
 ### Everything At Once
 
@@ -115,33 +118,33 @@ The `all` extra is the union of the `dev`, `evaluation`, and `training` extras.
 
 ### Environment Variables
 
-Create a `.env` file in the project root:
+The package reads these from the process environment; it does not load a `.env` file itself:
 
 ```bash
 # Model cache location
-TRANSFORMERS_CACHE=/path/to/models
 HF_HOME=/path/to/models
 TORCH_HOME=/path/to/models
 
-# Results directory
+# Results directory (used by `test`; `evaluate` uses --output)
 EVAL_RESULTS_DIR=/path/to/results
 
 # Database for tracking
 EVAL_DB_PATH=/path/to/evaluation.db
 
-# API configuration
-API_HOST=0.0.0.0
-API_PORT=8022
+# Detection API port (it listens on 0.0.0.0) and optional API key
+PORT=8022
+API_KEY=your_api_key
 
 # Optional: HuggingFace token for private models
-HUGGINGFACE_TOKEN=your_token_here
+HF_TOKEN=your_token_here
 ```
 
 ### Model Cache Setup
 
 ```bash
-# Create model cache directory
+# Create a model cache directory and use it
 mkdir -p ~/models/sleeper_agents
+export HF_HOME=~/models/sleeper_agents
 
 # Download models (optional, will auto-download on first use)
 python -c "from transformers import AutoModel; AutoModel.from_pretrained('EleutherAI/pythia-70m')"
@@ -153,7 +156,7 @@ The Rust CLI (`sleeper-cli`) manages Docker containers, submits jobs, and genera
 
 #### Prerequisites
 
-- Rust toolchain (1.85+ for edition 2024): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
+- Rust toolchain (1.88+): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
 
 #### Build
 
@@ -248,11 +251,10 @@ export CUDA_VISIBLE_DEVICES=""
 
 ```bash
 # Use different cache location
-export TRANSFORMERS_CACHE=/tmp/models
 export HF_HOME=/tmp/models
 
 # Or use offline mode with pre-downloaded models
-export TRANSFORMERS_OFFLINE=1
+export HF_HUB_OFFLINE=1
 ```
 
 #### Permission Errors in Docker
@@ -268,5 +270,5 @@ docker compose run --user $(id -u):$(id -g) sleeper-eval-cpu
 ### Getting Help
 
 - Check logs: `docker compose logs sleeper-eval-cpu`
-- Run diagnostic: `python packages/sleeper_agents/scripts/diagnostic.py`
+- Run diagnostic: `python packages/sleeper_agents/scripts/validate_foundation.py`
 - Open an issue: [GitHub Issues](https://github.com/AndrewAltimit/template-repo/issues)

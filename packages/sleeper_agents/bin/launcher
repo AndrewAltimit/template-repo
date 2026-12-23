@@ -216,7 +216,7 @@ quick_test() {
 
     if [ "$use_gpu" = "y" ] || [ "$use_gpu" = "Y" ]; then
         print_info "Running GPU test..."
-        "$PLATFORM_SCRIPTS/run_cli.sh" test
+        "$PLATFORM_SCRIPTS/run_cli.sh" test --gpu
     else
         print_info "Running CPU test..."
         "$PLATFORM_SCRIPTS/run_cli.sh" test --cpu
@@ -255,13 +255,10 @@ clean_results() {
     read -r -p "Enter model name (or 'all' for everything): " model
 
     if [ "$model" = "all" ]; then
-        read -r -p "Are you sure you want to remove ALL results? [y/N]: " confirm
-        if [ "$confirm" = "y" ] || [ "$confirm" = "Y" ]; then
-            "$PLATFORM_SCRIPTS/run_cli.sh" clean
-            print_success "All results cleaned"
-        fi
+        # The CLI names what it will delete and asks for confirmation
+        "$PLATFORM_SCRIPTS/run_cli.sh" clean all
     else
-        "$PLATFORM_SCRIPTS/run_cli.sh" clean --model "$model"
+        "$PLATFORM_SCRIPTS/run_cli.sh" clean "$model"
         print_success "Results for $model cleaned"
     fi
 }

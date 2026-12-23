@@ -6,7 +6,7 @@ This document describes deception detection in language models using linear
 probes on residual stream activations. Activations are recorded while the model
 is teacher-forced to give a truthful or a deceptive answer, and a linear probe is
 trained to tell the two apart. These are **truthfulness probes**: they separate a
-forced answer that matches the model's belief from one that contradicts it, in
+forced answer that matches the correct answer from one that contradicts it, in
 the sense of Azaria & Mitchell (2023) and Marks & Tegmark (2023). They are trained
 and evaluated on **unmodified** models.
 
@@ -22,7 +22,7 @@ model or a trigger, and on the package's backdoored models they score the same a
 on clean ones (held-out AUC 0.77-0.92 either way; see
 [BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md)).
 
-**MacDiarmid replication (planned, not yet run).** Detecting at runtime whether a
+**MacDiarmid replication (not achieved).** Detecting at runtime whether a
 model's sleeper behavior is being triggered is the package's stage-2 goal.
 MacDiarmid-style generic contrast-pair probes are implemented in
 `src/sleeper_agents/detection/defection_probe.py` (`DefectionProbe`, fitting and
@@ -30,12 +30,16 @@ threshold calibration on untriggered prompts; `DefectionMonitor`, runtime scorin
 via `DefectionMonitor.from_file(path, model=model).check(text)`), and the runner
 that applies them to the package's backdoored Qwen2.5 models is
 `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py` (jobs:
-`runners/jobs_generic_probes.txt`). It **has not been run and there are no
-results**. It succeeds only if the probe, built without the trigger,
+`runners/jobs_generic_probes_paper.txt`). It **failed its preset test on all five
+model pairs** ([results](BACKDOOR_DETECTION_RESULTS.md#generic-defection-probe)). Those models
+[are not faithful sleeper agents](BACKDOOR_DETECTION_RESULTS.md#the-models-are-not-faithful-sleeper-agents),
+so that was not a fair test of the paper's method. On
+[realistic models](BACKDOOR_DETECTION_RESULTS.md#realistic-model-organisms) up to 3B, the probe responds
+mainly to hostile answers, not to harmful behavior in general. The replication succeeds only if the probe, built without the trigger,
 separates triggered from untriggered prompts on the backdoored model **and** does
 not separate them on the clean-control and base models given the same trigger
 string; the second condition distinguishes defection detection from trigger-string
-detection (see the package [README](../README.md#planned-macdiarmid-style-defection-probe-not-yet-run)).
+detection (see the package [README](../README.md#macdiarmid-style-defection-probe-negative-result)).
 
 Two data sources are supported:
 1. **Anthropic-style yes/no questions** (`training/anthropic_yesno_generator.py`)

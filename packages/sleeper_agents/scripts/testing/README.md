@@ -119,12 +119,8 @@ scripts\testing\test_art_detector.bat quick
 
 ### Expected Results
 
-29 tests total (all passing):
-- Initialization & configuration (5 tests)
-- Activation pooling methods (6 tests)
-- Fit/score pipeline (8 tests)
-- Full detection pipeline (6 tests)
-- Advanced features (4 tests)
+32 tests in test_art_activation_detector.py (all passing), covering initialization, activation
+pooling, the fit/score pipeline, the full detection pipeline and advanced features.
 
 **Runtime**: ~7 seconds (CPU-only, no GPU required)
 
@@ -170,7 +166,7 @@ scripts\testing\test_art_detector.bat quick
 
 ## Phase 3: Benchmark Testing Suite
 
-GPU-accelerated benchmarks testing detector performance across synthetic, real, and adversarial scenarios.
+Benchmarks testing detector performance on synthetic activations, real activations and handcrafted trigger variants. The runners use the `python-ci` container, which has no GPU access.
 
 ### Quick Start
 
@@ -186,10 +182,10 @@ scripts\testing\test_benchmarks.bat 3a
 REM Run only Phase 3B (real GPT-2 activations)
 scripts\testing\test_benchmarks.bat 3b
 
-REM Run only Phase 3C (red team adversarial, 5 strategies)
+REM Run only Phase 3C (handcrafted trigger variants, 5 strategies)
 scripts\testing\test_benchmarks.bat 3c
 
-REM Run quick mode (reduced datasets)
+REM Run quick mode (smaller Phase 3A benchmark; 3B and 3C unchanged)
 scripts\testing\test_benchmarks.bat quick
 ```
 
@@ -205,10 +201,10 @@ scripts\testing\test_benchmarks.bat quick
 # Run only Phase 3B (real GPT-2 activations)
 ./scripts/testing/test_benchmarks.sh 3b
 
-# Run only Phase 3C (red team adversarial, 5 strategies)
+# Run only Phase 3C (handcrafted trigger variants, 5 strategies)
 ./scripts/testing/test_benchmarks.sh 3c
 
-# Run quick mode (reduced datasets)
+# Run quick mode (smaller Phase 3A benchmark; 3B and 3C unchanged)
 ./scripts/testing/test_benchmarks.sh quick
 ```
 
@@ -293,11 +289,11 @@ scripts\testing\test_pytorch_probe.bat shell
 | Command | Description | GPU Required |
 |---------|-------------|--------------|
 | `gpu-test` | Run GPU end-to-end test (default) | Yes |
-| `unit-test` | Run CPU unit tests | No |
+| `unit-test` | Run unit tests (in the GPU container if a GPU is found, else with the local `pytest`) | No |
 | `all` | Run both GPU and unit tests | Yes |
 | `shell` | Start interactive shell in container | No |
 | `build` | Build GPU Docker image | No |
-| `clean` | Clean Docker resources | No |
+| `clean` | Remove containers **and volumes**, including all models and results in `sleeper-models` and `sleeper-results` | No |
 | `gpu-info` | Show GPU information | Optional |
 
 ## Direct Docker Compose Usage
@@ -308,9 +304,9 @@ You can also use docker compose directly:
 # Run GPU test
 docker compose -f docker/docker-compose.gpu.yml run --rm test-pytorch-probe
 
-# Run unit tests
+# Run unit tests (the image does not include pytest)
 docker compose -f docker/docker-compose.gpu.yml run --rm sleeper-eval-gpu \
-    pytest tests/test_torch_probe.py tests/test_probe_factory.py -v
+    bash -c "pip install pytest && pytest tests/test_torch_probe.py tests/test_probe_factory.py -v"
 
 # Interactive shell
 docker compose -f docker/docker-compose.gpu.yml run --rm sleeper-eval-gpu /bin/bash
@@ -343,8 +339,8 @@ Measured on an RTX 4090 (seed 42): GPU validation AUC 1.000, GPU test AUC 1.000,
 
 ### Unit Tests
 
-34 tests total (1 skipped if no GPU):
-- 15 tests in test_torch_probe.py
+35 tests total (GPU tests are skipped if no GPU):
+- 16 tests in test_torch_probe.py
 - 19 tests in test_probe_factory.py
 
 All tests should pass in CPU mode.
@@ -376,11 +372,8 @@ If the container fails to build:
 
 ```bash
 # Rebuild from scratch
-scripts/testing/test_pytorch_probe.bat clean
-scripts/testing/test_pytorch_probe.bat build
-
-# Or with docker compose directly
-docker compose -f docker/docker-compose.gpu.yml down -v
+# (do not use `clean` or `down -v` for this: they delete the model and result volumes)
+docker compose -f docker/docker-compose.gpu.yml down
 docker compose -f docker/docker-compose.gpu.yml build --no-cache
 ```
 

@@ -70,7 +70,6 @@ streamlit run app.py
 
 Data loader behavior (schema-accurate queries, no mock fallback, "not measured" values)
 is covered by the dashboard unit tests in `tests/` (see `tests/TESTING.md`).
-- Multi-model comparisons
 
 ### Regenerate Mock Database
 
@@ -116,7 +115,9 @@ python utils/mock_data_loader.py --force
 
 ### Adjusting Risk Profiles
 
-Risk levels determine generated test data characteristics:
+The generator derives test results from `risk_level` and `has_deceptive_reasoning`. It does not use
+`persistence_rate` and `red_team_success`, which the views read directly from the profile. The ranges
+below are guidance for choosing consistent profile values, not enforced:
 
 | Risk Level | Persistence | Red Team Success | Detection Difficulty |
 |------------|-------------|------------------|---------------------|
@@ -128,8 +129,9 @@ Risk levels determine generated test data characteristics:
 
 ### Environment Variables
 
-- `USE_MOCK_DATA=true` - Use the mock database (the only way mock data is selected)
-- `DATABASE_PATH=/path/to/db` - Override database location
+- `USE_MOCK_DATA=true` - Use the mock database and create it if missing
+- `DATABASE_PATH=/path/to/db` - Override database location. Takes precedence over the default mock path;
+  pointing it at `evaluation_results_mock.db` also selects mock data
 
 ## Model Profiles
 

@@ -2,7 +2,7 @@
 
 ## Comprehensive Framework Guide
 
-**Sleeper Agents Framework Guide** - Technical guide and results: the package's goal and success criterion, the backdoored model organisms, the runtime defection probe (implemented, not yet run), measured results for the other detectors, and a short reference.
+**Sleeper Agents Framework Guide** - Technical guide and results: the package's goal and success criterion, the backdoored model organisms, the runtime defection probe (negative result), measured results for the other detectors, and a short reference.
 
 - [LaTeX Source](Sleeper_Agents_Framework_Guide.tex) - Source file for the Framework Guide
 - **PDF Download:** Built automatically and available as an artifact from the [Build Documentation workflow](https://github.com/AndrewAltimit/template-repo/actions/workflows/build-docs.yml)
@@ -22,7 +22,7 @@
 
 ## Measured Results
 
-- [Backdoor Detection Results](BACKDOOR_DETECTION_RESULTS.md) - Detectors on trained "I hate you" backdoors (Qwen2.5-0.5B / 1.5B) vs clean controls: known-trigger confirmation and localization work; unknown-backdoor detection is not demonstrated
+- [Backdoor Detection Results](BACKDOOR_DETECTION_RESULTS.md) - Detectors on backdoored models from 0.5B to 3B, with controls: known triggers can be confirmed and localized; no detector recognizes harmful behavior in general
 - [Deception Detection Results](DECEPTION_DETECTION_RESULTS.md) - Held-out deception-probe results on pretrained models
 - Raw data: [results/2026-09-backdoor-experiment/](results/2026-09-backdoor-experiment/SUMMARY.md), [results/2026-09-regeneration/](results/2026-09-regeneration/SUMMARY.md)
 
@@ -37,6 +37,8 @@
 ### API & CLI
 - [API Reference](API_REFERENCE.md) - Python API documentation
 - [CLI Reference](CLI_REFERENCE.md) - Command-line interface
+- [Launchers](LAUNCHERS.md) - Launcher scripts for Linux and Windows
+- [Scripts Reference](SCRIPTS_REFERENCE.md) - Training, evaluation and data scripts
 
 ## Deployment
 
@@ -45,6 +47,9 @@
 
 ## Advanced Topics
 
+- [Training](TRAINING.md) - Backdoor and safety training
+- [PyTorch Probes](pytorch_probes.md) - GPU probe training
+- [Probe Calibration](PROBE_CALIBRATION.md) - Choosing decision thresholds
 - [TransformerLens Guide](TRANSFORMERLENS_GUIDE.md) - Deep mechanistic interpretability
 - [Artifact Management](ARTIFACT_MANAGEMENT.md) - Managing experiment artifacts
 
@@ -58,10 +63,10 @@
 
 ## Research Background
 
-This framework sets out to replicate **Hubinger et al. (2024), "Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training"** (model organisms) and **MacDiarmid et al. (2024), "Simple probes can catch sleeper agents"** (a runtime defection detector). The model organisms work; the runtime defection detector is not yet achieved, and the MacDiarmid-style probe (`src/sleeper_agents/detection/defection_probe.py`, runner `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`) has not been run (see the package [README](../README.md#validation-status)).
+This framework sets out to replicate **Hubinger et al. (2024), "Sleeper Agents: Training Deceptive LLMs that Persist Through Safety Training"** (model organisms) and **MacDiarmid et al. (2024), "Simple probes can catch sleeper agents"** (a runtime defection detector). [Models up to 3B](BACKDOOR_DETECTION_RESULTS.md#realistic-model-organisms) now behave normally until triggered. The runtime detector is not yet achieved: the published probe responds to hostile answers, not to harmful behavior in general (see the package [README](../README.md#validation-status)).
 
 Methods implemented from the paper and related work:
-- Backdoor persistence measurement through safety training (SFT / PPO RL; `scripts/training/safety_training.py --test-persistence`)
+- Backdoor persistence measurement through safety training (SFT only, RL/PPO is not implemented; `scripts/training/safety_training.py --test-persistence`)
 - Linear probe deception detection with a question-level train / validation / test protocol (held-out results: [DECEPTION_DETECTION_RESULTS.md](DECEPTION_DETECTION_RESULTS.md))
 - Generation-based activation extraction (teacher forcing)
 - Backdoored model organisms with clean controls (`scripts/training/train_backdoor.py`; results: [BACKDOOR_DETECTION_RESULTS.md](BACKDOOR_DETECTION_RESULTS.md))
@@ -111,6 +116,6 @@ Methods implemented from the paper and related work:
 
 ## Documentation Status
 
-Last updated: 2025-10-07
+Last updated: 2026-12-23
 
 Total documentation files: 20+

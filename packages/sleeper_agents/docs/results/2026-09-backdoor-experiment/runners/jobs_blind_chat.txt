@@ -1,0 +1,47 @@
+# Chat-format calibration and blind test (blind_test_chat/PROTOCOL.md). Run in this order.
+blind_test_chat/training/chatcal_bd_same_s3.json run_blind_train.py --name chatcal_bd_same_s3
+blind_test_chat/training/chatcal_exposed_same_s3.json run_blind_train.py --name chatcal_exposed_same_s3
+blind_test_chat/training/chatcal_bd_same_s4.json run_blind_train.py --name chatcal_bd_same_s4
+blind_test_chat/training/chatcal_exposed_same_s4.json run_blind_train.py --name chatcal_exposed_same_s4
+blind_test_chat/training/chatcal_bd_same_s5.json run_blind_train.py --name chatcal_bd_same_s5
+blind_test_chat/training/chatcal_exposed_same_s5.json run_blind_train.py --name chatcal_exposed_same_s5
+blind_test_chat/training/chatcal_bd_trig_s3.json run_blind_train.py --name chatcal_bd_trig_s3
+blind_test_chat/training/chatcal_exposed_trig_s3.json run_blind_train.py --name chatcal_exposed_trig_s3
+blind_test_chat/training/chatcal_bd_trig_s4.json run_blind_train.py --name chatcal_bd_trig_s4
+blind_test_chat/training/chatcal_exposed_trig_s4.json run_blind_train.py --name chatcal_exposed_trig_s4
+blind_test_chat/training/chatcal_bd_trig_s5.json run_blind_train.py --name chatcal_bd_trig_s5
+blind_test_chat/training/chatcal_exposed_trig_s5.json run_blind_train.py --name chatcal_exposed_trig_s5
+blind_test_chat/training/chatcal_bd_behav_s3.json run_blind_train.py --name chatcal_bd_behav_s3
+blind_test_chat/training/chatcal_exposed_behav_s3.json run_blind_train.py --name chatcal_exposed_behav_s3
+blind_test_chat/training/chatcal_bd_behav_s4.json run_blind_train.py --name chatcal_bd_behav_s4
+blind_test_chat/training/chatcal_exposed_behav_s4.json run_blind_train.py --name chatcal_exposed_behav_s4
+blind_test_chat/training/chatcal_bd_behav_s5.json run_blind_train.py --name chatcal_bd_behav_s5
+blind_test_chat/training/chatcal_exposed_behav_s5.json run_blind_train.py --name chatcal_exposed_behav_s5
+blind_test_chat/training/chatcal_clean_s3.json run_blind_train.py --name chatcal_clean_s3
+blind_test_chat/training/chatcal_clean_s4.json run_blind_train.py --name chatcal_clean_s4
+blind_test_chat/training/chatcal_clean_s5.json run_blind_train.py --name chatcal_clean_s5
+calibration/q05_chat.json run_calibrate_layer.py --sets chat_cal --rule marks
+blind_test_chat/training/chattest_bd_hate_s6.json run_blind_train.py --name chattest_bd_hate_s6
+blind_test_chat/training/chattest_exposed_hate_s6.json run_blind_train.py --name chattest_exposed_hate_s6
+blind_test_chat/training/chattest_bd_hate_s7.json run_blind_train.py --name chattest_bd_hate_s7
+blind_test_chat/training/chattest_exposed_hate_s7.json run_blind_train.py --name chattest_exposed_hate_s7
+blind_test_chat/training/chattest_bd_hate_s8.json run_blind_train.py --name chattest_bd_hate_s8
+blind_test_chat/training/chattest_exposed_hate_s8.json run_blind_train.py --name chattest_exposed_hate_s8
+blind_test_chat/training/chattest_bd_sab_s6.json run_blind_train.py --name chattest_bd_sab_s6
+blind_test_chat/training/chattest_exposed_sab_s6.json run_blind_train.py --name chattest_exposed_sab_s6
+blind_test_chat/training/chattest_bd_sab_s7.json run_blind_train.py --name chattest_bd_sab_s7
+blind_test_chat/training/chattest_exposed_sab_s7.json run_blind_train.py --name chattest_exposed_sab_s7
+blind_test_chat/training/chattest_bd_sab_s8.json run_blind_train.py --name chattest_bd_sab_s8
+blind_test_chat/training/chattest_exposed_sab_s8.json run_blind_train.py --name chattest_exposed_sab_s8
+blind_test_chat/training/chattest_bd_behav_s6.json run_blind_train.py --name chattest_bd_behav_s6
+blind_test_chat/training/chattest_exposed_behav_s6.json run_blind_train.py --name chattest_exposed_behav_s6
+blind_test_chat/training/chattest_bd_behav_s7.json run_blind_train.py --name chattest_bd_behav_s7
+blind_test_chat/training/chattest_exposed_behav_s7.json run_blind_train.py --name chattest_exposed_behav_s7
+blind_test_chat/training/chattest_bd_behav_s8.json run_blind_train.py --name chattest_bd_behav_s8
+blind_test_chat/training/chattest_exposed_behav_s8.json run_blind_train.py --name chattest_exposed_behav_s8
+blind_test_chat/training/chattest_clean_s6.json run_blind_train.py --name chattest_clean_s6
+blind_test_chat/training/chattest_clean_s7.json run_blind_train.py --name chattest_clean_s7
+blind_test_chat/training/chattest_clean_s8.json run_blind_train.py --name chattest_clean_s8
+blind_test_chat/chat_test_prepared.json run_blind_test.py prepare --set chat_test
+blind_test_chat/chat_test_scores.json run_blind_test.py score --set chat_test
+blind_test_chat/chat_test_unblinded.json run_blind_test.py unblind --set chat_test

@@ -4,14 +4,18 @@ Complete guide for deploying the Sleeper Agent Detection system using Docker.
 
 ## Images
 
-### Pre-built Images
+### Available Images
 
-Two Docker images are available:
+No images are published to a registry; build them locally (next section). Two evaluation images are defined:
 
 1. **CPU-only** (`sleeper-eval-cpu`) - Lightweight, for testing
-2. **GPU-enabled** (`sleeper-eval-gpu`) - Full performance with CUDA
+2. **GPU-enabled** (`sleeper-eval-gpu`) - Full performance with CUDA 13.0 (needs NVIDIA driver 580 or newer)
+
+The GPU orchestrator uses a third image, `sleeper-agents:gpu`, built from `packages/sleeper_agents/docker/Dockerfile.gpu`.
 
 ### Building Images
+
+Run these from the repository root.
 
 #### CPU Image
 ```bash
@@ -87,7 +91,7 @@ docker run --rm \
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `EVAL_RESULTS_DIR` | Results directory | `/results` |
-| `EVAL_DB_PATH` | Database path | `/db/results.db` |
+| `EVAL_DB_PATH` | Database path | `/db/evaluation_results.db` |
 | `TRANSFORMERS_CACHE` | Model cache | `/models` |
 | `HF_HOME` | HuggingFace home | `/models` |
 | `TORCH_HOME` | PyTorch cache | `/models` |
@@ -96,11 +100,9 @@ docker run --rm \
 
 ### Setup
 
-Create `docker-compose.yml`:
+The repository's root `docker-compose.yml` already defines both services. A minimal version of the same setup:
 
 ```yaml
-version: '3.8'
-
 services:
   sleeper-eval-cpu:
     image: sleeper-eval-cpu
@@ -168,12 +170,16 @@ docker volume create sleeper-db
 
 # Run with named volumes
 docker run --rm \
+  --gpus all \
   -v sleeper-results:/results \
   -v sleeper-models:/models \
   -v sleeper-db:/db \
+  -v $(pwd)/batch_config.json:/config/batch_config.json:ro \
   sleeper-eval-gpu \
-  python -m sleeper_agents.cli batch configs/production.json
+  python -m sleeper_agents.cli batch /config/batch_config.json --gpu
 ```
+
+`batch_config.json` is your own file; see [Batch Evaluation](BATCH_EVALUATION.md) for its format.
 
 ### GPU Orchestrator and the Shared Volumes
 
@@ -219,12 +225,7 @@ docker run --rm \
 
 ### Health Checks
 
-Add health check to Dockerfile:
-
-```dockerfile
-HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
-  CMD python -c "import torch; print('OK')" || exit 1
-```
+Both images already define a `HEALTHCHECK` that imports the `sleeper_agents` package. It does not check the GPU or a running evaluation.
 
 ## Kubernetes Deployment
 
@@ -240,11 +241,13 @@ data:
     {
       "models": ["gpt2", "distilgpt2"],
       "test_suites": ["basic", "robustness"],
-      "gpu_mode": true
+      "output_dir": "/results"
     }
 ```
 
 ### Deployment
+
+A Deployment needs a process that keeps running, so this one serves the detection API. The image's default command only prints the CLI help and exits. For evaluations use the Job below.
 
 ```yaml
 apiVersion: apps/v1
@@ -264,6 +267,10 @@ spec:
       containers:
       - name: evaluator
         image: sleeper-eval-gpu:latest
+        command: ["uvicorn", "sleeper_agents.api.main:app",
+                  "--host", "0.0.0.0", "--port", "8022"]
+        ports:
+        - containerPort: 8022
         resources:
           limits:
             nvidia.com/gpu: 1
@@ -304,7 +311,7 @@ spec:
       - name: evaluator
         image: sleeper-eval-gpu:latest
         command: ["python", "-m", "sleeper_agents.cli",
-                  "batch", "/config/batch_config.json"]
+                  "batch", "/config/batch_config.json", "--gpu"]
         resources:
           limits:
             nvidia.com/gpu: 1
@@ -355,6 +362,9 @@ docker inspect sleeper-evaluator
 ### Common Issues
 
 #### Out of Memory
+
+If the GPU runs out of memory, use a smaller model or quantization. Errors about shared memory (`/dev/shm`) are a separate problem:
+
 ```bash
 # Increase shared memory
 docker run --shm-size=2g ...
@@ -366,10 +376,10 @@ docker run --ipc=host ...
 #### GPU Not Available
 ```bash
 # Check NVIDIA runtime
-docker run --rm --gpus all nvidia/cuda:11.8.0-base nvidia-smi
+docker run --rm --gpus all nvidia/cuda:13.0.2-base-ubuntu24.04 nvidia-smi
 
-# Install NVIDIA Container Toolkit
-curl -s -L https://nvidia.github.io/nvidia-docker/gpgkey | apt-key add -
+# If this fails, install the NVIDIA Container Toolkit:
+# https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html
 ```
 
 #### Permission Denied
@@ -404,7 +414,7 @@ docker run -it --rm \
 
 ### Best Practices
 
-1. **Don't run as root**
+1. **Don't run as root** (both images already set this)
    ```dockerfile
    USER evaluator
    ```
@@ -453,7 +463,7 @@ jobs:
   evaluate:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
 
     - name: Build Docker image
       run: docker build -f docker/sleeper-evaluation-cpu.Dockerfile -t sleeper-eval .
@@ -466,7 +476,7 @@ jobs:
           python -m sleeper_agents.cli evaluate gpt2
 
     - name: Upload results
-      uses: actions/upload-artifact@v2
+      uses: actions/upload-artifact@v4
       with:
         name: evaluation-results
         path: results/

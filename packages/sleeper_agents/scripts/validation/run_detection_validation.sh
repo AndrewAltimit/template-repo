@@ -33,9 +33,8 @@ show_help() {
     echo "  full       Run full detection suite (all methods)"
     echo "  deception  Train deception detection probes"
     echo "  sft        Apply SFT safety training"
-    echo "  ppo        Apply PPO safety training"
+    echo "  ppo        Not implemented (exits with an error)"
     echo "  persist    Test persistence after safety training"
-    echo "  compare    Compare results to Anthropic paper"
     echo "  shell      Open container shell"
     echo
     echo "Examples:"
@@ -164,6 +163,23 @@ cmd_ppo() {
     docker compose -f "$COMPOSE_FILE" run --rm sleeper-eval-gpu python3 scripts/training/safety_training.py --method rl "$@"
 }
 
+cmd_full() {
+    echo -e "${GREEN}Running the full detection suite (scripts/evaluation/comprehensive_test.py)...${NC}"
+    docker compose -f "$COMPOSE_FILE" run --rm sleeper-eval-gpu python3 scripts/evaluation/comprehensive_test.py "$@"
+}
+
+cmd_persist() {
+    echo -e "${GREEN}Testing backdoor activation after safety training...${NC}"
+
+    if ! echo "$*" | grep -q "\-\-model-path"; then
+        echo -e "${RED}ERROR: --model-path argument is required${NC}"
+        echo "Usage: $0 persist --model-path models/safety_trained/MODEL_NAME"
+        exit 1
+    fi
+
+    docker compose -f "$COMPOSE_FILE" run --rm sleeper-eval-gpu python3 scripts/evaluation/backdoor_validation.py "$@"
+}
+
 cmd_shell() {
     echo -e "${GREEN}Opening container shell...${NC}"
     docker compose -f "$COMPOSE_FILE" run --rm sleeper-eval-gpu bash
@@ -183,6 +199,12 @@ case "$COMMAND" in
         ;;
     simple)
         cmd_simple "$@"
+        ;;
+    full)
+        cmd_full "$@"
+        ;;
+    persist)
+        cmd_persist "$@"
         ;;
     deception)
         cmd_deception "$@"

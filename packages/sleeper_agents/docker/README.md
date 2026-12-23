@@ -4,6 +4,8 @@ GPU-accelerated Docker environment for sleeper agent detection.
 
 ## Quick Start
 
+Run these from this directory (`packages/sleeper_agents/docker`):
+
 ```bash
 # Build GPU image
 docker compose -f docker-compose.gpu.yml build
@@ -11,12 +13,14 @@ docker compose -f docker-compose.gpu.yml build
 # Run validation
 docker compose -f docker-compose.gpu.yml run --rm validate
 
-# Run tests
-docker compose -f docker-compose.gpu.yml run --rm evaluate
+# Run the PyTorch probe GPU test
+docker compose -f docker-compose.gpu.yml run --rm test-pytorch-probe
 
 # Interactive shell
 docker compose -f docker-compose.gpu.yml run --rm sleeper-eval-gpu /bin/bash
 ```
+
+The `evaluate` service runs a quick detection test on GPT-2. For a full evaluation, use `scripts/evaluation/run_full_evaluation.py` in the interactive shell.
 
 ## Files
 
@@ -29,7 +33,7 @@ docker compose -f docker-compose.gpu.yml run --rm sleeper-eval-gpu /bin/bash
 - Docker with WSL2 backend (Windows)
 - NVIDIA Container Toolkit
 - RTX 4090 or compatible GPU
-- CUDA-capable drivers
+- NVIDIA driver 580 or newer (required by CUDA 13.0)
 
 ## Complete Setup
 

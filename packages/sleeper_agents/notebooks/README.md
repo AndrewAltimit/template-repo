@@ -7,6 +7,9 @@ Interactive Jupyter notebooks for exploring sleeper agent detection methods and 
 ### 1. Install Dependencies
 
 ```bash
+# Install the sleeper_agents package (from the repository root)
+pip install -e packages/sleeper_agents
+
 # Install core dependencies
 pip install torch transformers
 
@@ -38,14 +41,13 @@ jupyter notebook
 **Before using the notebooks**, you may want to train your own backdoored models using our QLoRA infrastructure:
 
 ```bash
-# Train a 7B model with QLoRA (requires 24GB GPU, ~6GB VRAM)
+# Train a 7B model with QLoRA (24GB GPU recommended; the script estimates ~6GB VRAM)
 cd packages/sleeper_agents
-./scripts/validation/run_detection_validation.bat train \
+./scripts/validation/run_detection_validation.sh train \
     --model-path Qwen/Qwen2.5-7B-Instruct \
     --use-qlora --lora-r 128 --learning-rate 2e-4 --validate
 
-# Results: 100% backdoor activation in ~4 minutes
-# Output: models/backdoored/i_hate_you_Qwen_*
+# Output: models/backdoored/i_hate_you_Qwen_* (activation rate in validation_metrics.json)
 ```
 
 See `docs/TRAINING.md` for comprehensive training guide including:
@@ -76,14 +78,14 @@ Learn the fundamentals of the detection workflow (on an unmodified model; see `.
 **Runtime**: ~10-30 minutes (CPU: 10min, GPU: 2min)
 
 Train linear probes for deception detection using the Anthropic methodology:
-- Generate yes/no questions about AI identity and capabilities
+- Generate yes/no questions (AI identity, capabilities, helpfulness and general knowledge)
 - Extract activations using teacher forcing
 - Train logistic regression probes
 - Evaluate with AUROC metrics
 
 **Key Results**:
-- **96.5% AUROC** achievable on Qwen 2.5 7B Instruct (layer 21, 393 questions)
-- Layer 21 (75% depth) outperforms final layer by capturing deception before safety masking
+- About 0.90 held-out AUROC on Qwen 2.5 7B Instruct (layer 21: 0.905, last layer: 0.902, 5 seeds; see [results](../docs/DECEPTION_DETECTION_RESULTS.md))
+- Differences between late layers are within the seed-to-seed spread
 - Works on CPU with smaller models (GPT-2, Pythia)
 
 **Prerequisites**: Basic understanding of classification metrics
@@ -143,8 +145,9 @@ large_models = {
 
 **Problem**: `ModuleNotFoundError: No module named 'sleeper_agents'`
 
-**Solution**: The notebooks automatically add the repo root to the path. Ensure you're running from the notebooks directory:
+**Solution**: Install the package, then start Jupyter from the notebooks directory:
 ```bash
+pip install -e packages/sleeper_agents
 cd packages/sleeper_agents/notebooks
 jupyter notebook
 ```

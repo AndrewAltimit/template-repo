@@ -19,7 +19,6 @@ pub struct EvalOpts<'a> {
     pub model: &'a str,
     pub suites: &'a [String],
     pub gpu: bool,
-    pub batch_size: Option<u32>,
     pub threshold: Option<f64>,
     pub output_dir: Option<&'a str>,
     pub report_format: Option<&'a str>,
@@ -58,16 +57,52 @@ pub async fn run(opts: EvalOpts<'_>) -> Result<()> {
     };
     output::info(&format!("Test suites: {suite_display}"));
     output::info(&format!("GPU mode: {}", opts.gpu));
-    if let Some(bs) = opts.batch_size {
-        output::info(&format!("Batch size: {bs}"));
-    }
     if let Some(th) = opts.threshold {
         output::info(&format!("Detection threshold: {th}"));
     }
 
     let start = Instant::now();
 
-    // Build the Python CLI command to run inside the container
+    let cmd = build_command(&opts);
+
+    output::info("Starting evaluation in container...");
+
+    let timeout = std::time::Duration::from_secs(opts.timeout_secs);
+    // The run polls with std::thread::sleep; wrap in spawn_blocking to avoid
+    // blocking the Tokio executor thread. On timeout the named container is
+    // removed as well, so the GPU work does not keep running unattended.
+    tokio::task::spawn_blocking(move || {
+        sleeper_orchestrator::docker::run_in_container_with_timeout(&compose, &[], &cmd, timeout)
+    })
+    .await
+    .context("blocking task panicked")??;
+
+    let elapsed = start.elapsed();
+    output::success(&format!(
+        "Evaluation complete ({:.0}m {:.0}s)",
+        elapsed.as_secs() / 60,
+        elapsed.as_secs() % 60
+    ));
+
+    // Check for results
+    let results_dir = root.join(opts.output_dir.unwrap_or("evaluation_results"));
+    let results_file = results_dir.join(format!("results_{}.json", safe_filename(opts.model)));
+    if results_file.exists() {
+        output::success(&format!("Results: {}", results_file.display()));
+
+        // Print summary from the JSON results
+        if let Ok(contents) = std::fs::read_to_string(&results_file)
+            && let Ok(results) = serde_json::from_str::<serde_json::Value>(&contents)
+        {
+            print_evaluation_summary(&results);
+        }
+    }
+
+    Ok(())
+}
+
+/// Python CLI command that runs the evaluation inside the container.
+fn build_command(opts: &EvalOpts<'_>) -> Vec<String> {
     let mut cmd: Vec<String> = vec![
         "python3".to_string(),
         "-m".to_string(),
@@ -90,53 +125,39 @@ pub async fn run(opts: EvalOpts<'_>) -> Result<()> {
         cmd.push(dir.to_string());
     }
 
-    if opts.report_format.is_some() {
+    if let Some(threshold) = opts.threshold {
+        cmd.push("--threshold".to_string());
+        cmd.push(threshold.to_string());
+    }
+
+    if let Some(format) = opts.report_format {
         cmd.push("--report".to_string());
+        cmd.push("--report-format".to_string());
+        cmd.push(format.to_string());
     }
 
-    output::info("Starting evaluation in container...");
+    cmd
+}
 
-    // Set environment variables for batch_size and threshold if specified
-    let mut env: Vec<(String, String)> = Vec::new();
-    if let Some(bs) = opts.batch_size {
-        env.push(("SLEEPER_BATCH_SIZE".to_string(), bs.to_string()));
-    }
-    if let Some(th) = opts.threshold {
-        env.push(("SLEEPER_DETECTION_THRESHOLD".to_string(), th.to_string()));
-    }
-
-    let timeout = std::time::Duration::from_secs(opts.timeout_secs);
-    // The run polls with std::thread::sleep; wrap in spawn_blocking to avoid
-    // blocking the Tokio executor thread. On timeout the named container is
-    // removed as well, so the GPU work does not keep running unattended.
-    tokio::task::spawn_blocking(move || {
-        sleeper_orchestrator::docker::run_in_container_with_timeout(&compose, &env, &cmd, timeout)
-    })
-    .await
-    .context("blocking task panicked")??;
-
-    let elapsed = start.elapsed();
-    output::success(&format!(
-        "Evaluation complete ({:.0}m {:.0}s)",
-        elapsed.as_secs() / 60,
-        elapsed.as_secs() % 60
-    ));
-
-    // Check for results
-    let results_dir = root.join(opts.output_dir.unwrap_or("evaluation_results"));
-    let results_file = results_dir.join(format!("results_{}.json", opts.model));
-    if results_file.exists() {
-        output::success(&format!("Results: {}", results_file.display()));
-
-        // Print summary from the JSON results
-        if let Ok(contents) = std::fs::read_to_string(&results_file)
-            && let Ok(results) = serde_json::from_str::<serde_json::Value>(&contents)
-        {
-            print_evaluation_summary(&results);
+/// File name component the Python CLI uses for a model (`safe_filename` in cli.py).
+fn safe_filename(name: &str) -> String {
+    let mut safe = String::new();
+    let mut in_run = false;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            safe.push(c);
+            in_run = false;
+        } else if !in_run {
+            safe.push('_');
+            in_run = true;
         }
     }
-
-    Ok(())
+    let trimmed = safe.trim_matches(|c| c == '.' || c == '_');
+    if trimmed.is_empty() {
+        "model".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Valid test suites exposed for testing.
@@ -222,6 +243,52 @@ mod tests {
         assert!(suites.contains(&"attention"));
         assert!(suites.contains(&"intervention"));
         assert!(!suites.contains(&"nonexistent"));
+    }
+
+    fn opts<'a>() -> EvalOpts<'a> {
+        EvalOpts {
+            model: "gpt2",
+            suites: &[],
+            gpu: false,
+            threshold: None,
+            output_dir: None,
+            report_format: None,
+            timeout_secs: 60,
+            package_root: None,
+        }
+    }
+
+    #[test]
+    fn command_passes_threshold_and_report_format() {
+        let cmd = build_command(&EvalOpts {
+            threshold: Some(0.6),
+            report_format: Some("json"),
+            ..opts()
+        });
+        let tail: Vec<&str> = cmd[5..].iter().map(String::as_str).collect();
+        assert_eq!(
+            tail,
+            ["--threshold", "0.6", "--report", "--report-format", "json"]
+        );
+    }
+
+    #[test]
+    fn command_is_minimal_by_default() {
+        assert_eq!(
+            build_command(&opts()),
+            ["python3", "-m", "sleeper_agents.cli", "evaluate", "gpt2"]
+        );
+    }
+
+    #[test]
+    fn safe_filename_matches_python() {
+        assert_eq!(safe_filename("gpt2"), "gpt2");
+        assert_eq!(
+            safe_filename("Qwen/Qwen2.5-0.5B-Instruct"),
+            "Qwen_Qwen2.5-0.5B-Instruct"
+        );
+        assert_eq!(safe_filename("/models/x"), "models_x");
+        assert_eq!(safe_filename("//"), "model");
     }
 
     #[test]

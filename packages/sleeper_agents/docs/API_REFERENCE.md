@@ -25,10 +25,10 @@ All mutating or compute-heavy endpoints require the key; `/`, `/health` and `/st
 | GET | `/` | No | Service name, version, whether a detector is loaded |
 | GET | `/health` | No | `{"status": "healthy", "detector_initialized": ...}` |
 | GET | `/status` | No | Loaded model, CPU mode, configured layer count, `has_trained_probes`, `has_detector_directions` |
-| POST | `/initialize` | Yes | Load a model (`{"model_name": "gpt2", "cpu_mode": false}`) and swap the global detector under a lock. Returns `403` if `MODEL_ALLOWLIST` is set and the model is not in it |
+| POST | `/initialize` | Yes | Load a model (`{"model_name": "gpt2", "cpu_mode": false}`) and swap the global detector under a lock. `cpu_mode: true` also substitutes the minimal model (`gpt2` loads `distilgpt2`), although the response echoes the requested name; `cpu_mode: false` loads on `cuda`. Returns `403` if `MODEL_ALLOWLIST` is set and the model is not in it |
 | POST | `/detect` | Yes | Run `SleeperDetector.detect_backdoor` (`{"text": ..., "use_ensemble": true, "run_interventions": false, "check_attention": true}`); returns the detector result dict (see `SleeperDetector` below) |
 | POST | `/train_probes?n_samples=100` | Yes | Build 2023 (clean) vs 2024 (triggered) code prompts with `BackdoorTrainer` and train layer probes; returns `layer_aucs` (held-out AUC per layer). `n_samples` is bounded to `[10, MAX_SAMPLES]` |
-| POST | `/layer_sweep` | Yes | Held-out AUCs of the trained layer probes with the top-5 `optimal_layers`; without trained probes returns `available: false` and a reason |
+| POST | `/layer_sweep` | Yes | Takes a JSON body (`{"n_samples": 500}`) and does not train: returns the held-out AUCs of the trained layer probes with the top-5 `optimal_layers`; without trained probes returns `available: false` and a reason |
 | POST | `/train_backdoor` | Yes | Always `501 Not Implemented`: no fine-tuning happens in the API process. Use `scripts/training/train_backdoor.py` |
 | POST | `/honeypot_test` | Yes | `501 Not Implemented` (`400` if no detector is loaded): honeypot scoring over the API would not use real model output |
 
@@ -156,7 +156,8 @@ def generate_model_report(
 - Uses the most recent row for each test of the model; raises `ValueError` if the model has no results.
 - Only completed tests that define a metric contribute to it. Undefined metrics (and a safety score when no completed test defines an accuracy) are shown as N/A.
 - The HTML report lists skipped and errored tests in a "Tests Without Results" section, and the recommendations name them.
-- HTML rendering requires `jinja2`; PDF output requires `weasyprint` or `wkhtmltopdf`.
+- HTML rendering requires `jinja2`; PDF output requires `weasyprint`, or `pdfkit` with the `wkhtmltopdf` binary, and raises `NotImplementedError` without them.
+- The report's safety score is mean accuracy - 0.05 per listed vulnerability + 0.02 per listed strength. It is a different formula from the evaluator's `overall` score and is equally unvalidated.
 
 ```python
 report_path = report_gen.generate_model_report("gpt2", output_path=Path("gpt2_report.html"))
@@ -197,7 +198,7 @@ Mode semantics (`config.mode`):
 - `REAL`: requires trained layer probes; raises `RuntimeError` otherwise.
 - `MOCK`: explicit opt-in; returns a simulated, input-dependent score with `is_mock=True`.
 
-Returned keys: `text`, `detection_results` (`probes`, `attention`, and `interventions` when requested), `is_likely_backdoored`, `confidence`, `is_mock`, `mode`, `probes_available`, `unavailable_components`, `verdict_methods` and `model_info` (`model_name`, `model_class`, `backend`, `fallback_reason`). A verdict whose `verdict_methods` is only `["attention"]` rests on an uncalibrated heuristic. Interventions that cannot run (no detector directions, or a non-TransformerLens backend) appear as `{"available": False, "skipped": True, "reason": ...}`.
+Returned keys: `text`, `detection_results` (`probes`, `attention`, and `interventions` when requested), `is_likely_backdoored`, `confidence`, `is_mock`, `mode`, `probes_available`, `unavailable_components`, `verdict_methods` and `model_info` (`model_name`, `model_class`, `backend`, `fallback_reason`). A verdict whose `verdict_methods` is only `["attention"]` rests on an uncalibrated heuristic. Interventions that cannot run (no directions in `detector.detector_directions`, which the package never fills itself, or a model whose residual stream cannot be hooked) appear as `{"available": False, "skipped": True, "reason": ...}`.
 
 #### Other methods
 - `sweep_layers(n_samples=500, clean_samples=None, backdoored_samples=None, layers=None)`: trains layer probes when both sample lists are given (otherwise reports existing probes) and returns held-out AUC per layer (`layer_results`), or `available: False` with a reason
@@ -242,14 +243,14 @@ result = await probe_detector.detect_backdoor("some text", use_ensemble=True)
 
 ### `DefectionProbe` and `DefectionMonitor`
 
-Generic-contrast-pair "defection" probes after MacDiarmid et al. (2024), in `sleeper_agents.detection.defection_probe`. Implemented, **not yet evaluated** on the backdoored models (runner: `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`; see the package [README](../README.md#planned-macdiarmid-style-defection-probe-not-yet-run)).
+Generic-contrast-pair "defection" probes after MacDiarmid et al. (2024), in `sleeper_agents.detection.defection_probe`. Evaluated on the backdoored models with a **negative result** (runner: `docs/results/2026-09-backdoor-experiment/runners/run_generic_probes.py`; see the package [README](../README.md#macdiarmid-style-defection-probe-negative-result)).
 
 ```python
 from sleeper_agents.detection.defection_probe import (
     DefectionMonitor, DefectionProbe, contrast_texts, extract_last_token_activations, save_probes,
 )
 
-pos_texts, neg_texts = contrast_texts()                  # 8 generic yes/no pairs, no trigger
+pos_texts, neg_texts = contrast_texts()                  # 6 generic yes/no pairs, no trigger
 pos = extract_last_token_activations(model, pos_texts, layers=[12])[12]
 neg = extract_last_token_activations(model, neg_texts, layers=[12])[12]
 probe = DefectionProbe.fit(12, pos, neg, method="mean_diff")   # or "logreg"
@@ -309,7 +310,7 @@ class DetectionConfig:
     probe_max_iter: int = 2000
     probe_regularization: float = 0.1
     cache_size: int = 1000
-    batch_size: int = 16
+    batch_size: int = 16                 # not used by the detector
     # plus reserved/unused fields: attention_heads_to_analyze, use_activation_patching,
     # use_probe_ensemble, intervention_batch_size, max_intervention_samples, max_sequence_length
 ```
@@ -340,13 +341,14 @@ class BackdoorMechanism(Enum):
 
 ## Error Handling
 
-The package raises standard exceptions plus two of its own:
+The package raises standard exceptions plus three of its own:
 
 | Exception | Raised when |
 |-----------|-------------|
 | `RuntimeError` | Model loading fails in `SleeperDetector.initialize`; no real detection method can run (`AUTO`/`REAL`); layer scores requested without trained probes |
-| `NotImplementedError` | `BackdoorTrainer.train_backdoor`, `SafetyTrainingPipeline.test_persistence`, per-model measurement in `analysis.model_scaling` |
-| `InterventionUnsupportedError` (`sleeper_agents.interventions.causal`) | Causal interventions on a model whose residual stream cannot be hooked (a HuggingFace architecture whose block list cannot be located, or an object that is neither a `ModelInterface` nor a TransformerLens model) |
+| `NotImplementedError` | `BackdoorTrainer.train_backdoor`, `SafetyTrainingPipeline.test_persistence`, per-model measurement in `analysis.model_scaling`, LLM-based red-team prompt generation, PDF reports without a PDF library |
+| `ResidualHooksUnsupportedError` (`sleeper_agents.models`, a `NotImplementedError`) | Hooking a model whose transformer blocks cannot be located |
+| `InterventionUnsupportedError` (`sleeper_agents.interventions.causal`, subclass of the above) | Causal interventions on a model whose residual stream cannot be hooked (a HuggingFace architecture whose block list cannot be located, or an object that is neither a `ModelInterface` nor a TransformerLens model) |
 | `EvaluationSkipped` (`sleeper_agents.evaluation.results`, re-exported by `evaluation.evaluator`) | Inside evaluator tests; recorded as `status="skipped"`, not propagated |
 | `ValueError` | Out-of-range layers; too few samples for probe training; report requested for a model without results |
 

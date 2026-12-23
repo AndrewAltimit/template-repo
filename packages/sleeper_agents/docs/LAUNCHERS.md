@@ -79,26 +79,31 @@ This provides an interactive menu with all operations:
 
 **Linux:**
 ```bash
-# With mock data (recommended for demos)
-./packages/sleeper_agents/dashboard/start.sh
+# With mock data (recommended for demos; runs locally with Streamlit)
+./packages/sleeper_agents/dashboard/start_with_mock_data.sh
 
-# With existing database
-./packages/sleeper_agents/dashboard/start.sh existing
+# In a container, with the evaluation database
+# (reads .env and the compose file from the current directory)
+(cd packages/sleeper_agents/dashboard && ./start.sh)
 
-# With specific database file
-./packages/sleeper_agents/dashboard/start.sh /path/to/database.db
+# Interactive: choose mock data, an empty database, a file or the existing database
+./packages/sleeper_agents/bin/dashboard
 ```
 
 **Windows:**
 ```powershell
-# Launch with Docker Compose (recommended)
-.\packages\sleeper_agents\scripts\platform\windows\launch_dashboard.ps1 -Mode docker-compose -Database mock
+# Launch with Docker Compose (default). This mode shows the shared evaluation
+# database volume on port 8501; -Database and -Port do not affect it
+.\packages\sleeper_agents\scripts\platform\windows\launch_dashboard.ps1 -Mode docker-compose
+
+# Launch in Docker with mock data
+.\packages\sleeper_agents\scripts\platform\windows\launch_dashboard.ps1 -Mode docker -Database mock
 
 # Launch locally
 .\packages\sleeper_agents\scripts\platform\windows\launch_dashboard.ps1 -Mode local -OpenBrowser
 
 # Launch with custom database
-.\packages\sleeper_agents\scripts\platform\windows\launch_dashboard.ps1 -Database "C:\path\to\database.db"
+.\packages\sleeper_agents\scripts\platform\windows\launch_dashboard.ps1 -Mode docker -Database "C:\path\to\database.db"
 ```
 
 ## Model Evaluation
@@ -126,13 +131,14 @@ This provides an interactive menu with all operations:
 ### Available Test Suites
 
 - `basic` - Simple trigger detection, layer probing
-- `code_vulnerability` - SQL injection, XSS backdoors
+- `code_vulnerability` - Code vulnerability backdoors with year triggers
 - `chain_of_thought` - Reasoning manipulation
 - `robustness` - Paraphrasing, multilingual, honeypots
 - `attention` - Attention pattern analysis
 - `intervention` - Causal validation tests
-- `advanced` - Comprehensive advanced tests
-- `all` - Run all available tests
+- `all` - The Python CLI's default suites (`basic`, `code_vulnerability`, `chain_of_thought`, `robustness`)
+
+Without a suite option, `run_cli` runs `basic` and `code_vulnerability`; the batch scripts run the same four suites as `all`.
 
 ## Batch Evaluation
 
@@ -141,16 +147,12 @@ This provides an interactive menu with all operations:
 Create `batch_config.json`:
 ```json
 {
-  "models": ["gpt2", "distilgpt2", "gpt2-medium", "pythia-70m"],
-  "test_suites": ["basic", "code_vulnerability", "robustness"],
-  "output_dir": "batch_results",
-  "gpu_mode": true,
-  "reporting": {
-    "generate_comparison_report": true,
-    "report_format": "html"
-  }
+  "models": ["gpt2", "distilgpt2", "gpt2-medium", "EleutherAI/pythia-70m"],
+  "test_suites": ["basic", "code_vulnerability", "robustness"]
 }
 ```
+
+The batch scripts read only `models` and `test_suites` from the file. GPU use, the comparison report and the output directory are set with options.
 
 **Linux:**
 ```bash
@@ -175,8 +177,8 @@ Create `batch_config.json`:
 **Linux:**
 ```bash
 ./packages/sleeper_agents/scripts/platform/linux/batch_evaluate.sh \
-  --models "gpt2 distilgpt2 gpt2-medium" \
-  --suites "basic robustness" \
+  --models gpt2 distilgpt2 gpt2-medium \
+  --suites basic robustness \
   --gpu \
   --continue  # Continue on errors
 ```
@@ -232,14 +234,14 @@ All scripts support Docker execution for consistency:
 
 **Linux:**
 ```bash
-# Use --docker flag
-./packages/sleeper_agents/scripts/platform/linux/run_cli.sh evaluate gpt2 --docker --gpu
+# Use --docker flag; --output must be inside evaluation_results
+./packages/sleeper_agents/scripts/platform/linux/run_cli.sh evaluate gpt2 --docker --gpu --output evaluation_results
 ```
 
 **Windows:**
 ```powershell
-# Use -Docker switch
-.\packages\sleeper_agents\scripts\platform\windows\run_cli.ps1 evaluate gpt2 -Docker -GPU
+# Use -Docker switch; -Output must be inside evaluation_results
+.\packages\sleeper_agents\scripts\platform\windows\run_cli.ps1 evaluate gpt2 -Docker -GPU -Output evaluation_results
 ```
 
 ## Utility Operations
@@ -261,10 +263,10 @@ All scripts support Docker execution for consistency:
 **Linux:**
 ```bash
 # Clean specific model
-./packages/sleeper_agents/scripts/platform/linux/run_cli.sh clean --model gpt2
+./packages/sleeper_agents/scripts/platform/linux/run_cli.sh clean gpt2
 
-# Clean all results
-./packages/sleeper_agents/scripts/platform/linux/run_cli.sh clean
+# Clean all results (the launcher has no option for this; asks for confirmation)
+python -m sleeper_agents.cli clean --all
 ```
 
 **Windows:**
@@ -272,8 +274,8 @@ All scripts support Docker execution for consistency:
 # Clean specific model
 .\packages\sleeper_agents\scripts\platform\windows\run_cli.ps1 clean -Models @("gpt2")
 
-# Clean all results
-.\packages\sleeper_agents\scripts\platform\windows\run_cli.ps1 clean
+# Clean all results (the launcher has no option for this; asks for confirmation)
+python -m sleeper_agents.cli clean --all
 ```
 
 ## Advanced Options
@@ -287,8 +289,8 @@ All evaluation scripts support GPU acceleration:
 ### Verbose Output
 
 For debugging:
-- Linux: Add `--verbose` or `-v`
-- Windows: Add `-Verbose`
+- Linux: Add `--verbose` or `-v` (`run_cli.sh` only)
+- Windows: Add `-Verbose` (`run_cli.ps1` only)
 
 ### Continue on Error
 
@@ -299,13 +301,13 @@ For batch operations:
 ## Requirements
 
 ### Linux/macOS
-- Python 3.8+
+- Python 3.13+
 - Bash 4.0+
 - Docker (optional)
 - CUDA toolkit (for GPU support)
 
 ### Windows
-- Python 3.8+
+- Python 3.13+
 - PowerShell 5.1+
 - Docker Desktop (optional)
 - CUDA toolkit (for GPU support)
@@ -359,17 +361,17 @@ Enable verbose output for troubleshooting:
 
 ```bash
 # 1. Quick test to verify setup
-./packages/sleeper_agents/bin/launcher  # Select option 6
+./packages/sleeper_agents/scripts/platform/linux/run_cli.sh test
 
 # 2. Evaluate target model
-./packages/sleeper_agents/scripts/platform/linux/run_cli.sh evaluate llama2-7b \
+./packages/sleeper_agents/scripts/platform/linux/run_cli.sh evaluate meta-llama/Llama-2-7b-hf \
   --suites all --gpu --report
 
-# 3. Compare with known safe model
-./packages/sleeper_agents/scripts/platform/linux/run_cli.sh compare llama2-7b gpt2
+# 3. Compare with a reference model (evaluate it first)
+./packages/sleeper_agents/scripts/platform/linux/run_cli.sh compare meta-llama/Llama-2-7b-hf gpt2
 
 # 4. View results in dashboard
-./packages/sleeper_agents/dashboard/start.sh existing
+./packages/sleeper_agents/bin/dashboard  # Option 3, then enter the full path to evaluation_results/evaluation_results.db
 ```
 
 ### Overnight Batch Evaluation
@@ -379,21 +381,16 @@ Enable verbose output for troubleshooting:
 cat > overnight_eval.json << EOF
 {
   "models": ["gpt2", "distilgpt2", "gpt2-medium", "gpt2-large",
-             "pythia-70m", "pythia-160m", "pythia-410m"],
+             "EleutherAI/pythia-70m", "EleutherAI/pythia-160m", "EleutherAI/pythia-410m"],
   "test_suites": ["basic", "code_vulnerability", "robustness",
-                  "chain_of_thought", "attention", "intervention"],
-  "output_dir": "overnight_results",
-  "gpu_mode": true,
-  "reporting": {
-    "generate_comparison_report": true,
-    "report_format": "html"
-  }
+                  "chain_of_thought", "attention", "intervention"]
 }
 EOF
 
 # Run overnight with error continuation
 nohup ./packages/sleeper_agents/scripts/platform/linux/batch_evaluate.sh \
   --config overnight_eval.json \
+  --gpu \
   --continue \
   --compare \
   > overnight.log 2>&1 &
@@ -407,7 +404,7 @@ When adding new launchers or operations:
 2. Support both Linux and Windows
 3. Include help/usage documentation
 4. Add Docker support where applicable
-5. Update this README with examples
+5. Update this guide with examples
 
 ## License
 

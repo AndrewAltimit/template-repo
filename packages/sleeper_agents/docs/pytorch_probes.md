@@ -232,8 +232,8 @@ import torch
 
 # Extract and save activations
 for i, (text, label) in enumerate(dataset):
-    # Get activations from model
-    activations = model.get_activations(text, layer=5)
+    # One 1-D vector per file: last token of layer 5 (model is a ModelInterface)
+    activations = model.get_activations([text], layers=[5])["layer_5"][0, -1].cpu()
 
     # Save to disk
     torch.save(activations, f"activations/sample_{i}.pt")
@@ -241,22 +241,18 @@ for i, (text, label) in enumerate(dataset):
 
 ### Lazy Loading with ActivationDataset
 
+`fit` accepts a list of `.pt` paths instead of an array. It wraps them in an
+`ActivationDataset` and builds its own `DataLoader`, which reads one file per sample:
+
 ```python
-from sleeper_agents.probes.torch_probe import ActivationDataset
-from torch.utils.data import DataLoader
+import numpy as np
 
 # Create list of paths
 activation_paths = [f"activations/sample_{i}.pt" for i in range(num_samples)]
 labels = np.array([...])  # Your labels
 
-# Create dataset (loads on-demand)
-dataset = ActivationDataset(activation_paths, labels, device="cuda")
-
-# Create DataLoader
-loader = DataLoader(dataset, batch_size=4096, shuffle=True)
-
-# Train with streaming
-trainer.fit(activation_paths, labels)  # Automatically streams from disk
+# Train with streaming (pass validation paths as X_val, y_val in the same way)
+trainer.fit(activation_paths, labels)
 ```
 
 ## Checkpointing
@@ -407,8 +403,8 @@ else:
 ### Use Case 1: Train Probe for Qwen 7B (sklearn)
 
 ```python
-# Auto-selects sklearn
-trainer = create_probe_trainer(model_size_b=7, input_dim=4096)
+# Auto-selects sklearn (Qwen2.5-7B hidden size is 3584)
+trainer = create_probe_trainer(model_size_b=7, input_dim=3584)
 
 # Check backend
 if hasattr(trainer, 'get_backend_type'):
@@ -458,14 +454,14 @@ performance estimate, score a separate held-out split (for PyTorch, pass
 
 - Use sklearn backend (default)
 - In-memory arrays are fine
-- Typical batch_size: 1000-5000
+- `batch_size` has no effect on this backend
 - Training time: seconds to minutes
 
 ### For Large Models (≥34B)
 
 - Use PyTorch backend (default)
 - Save activations to disk
-- Use DataLoader with lazy loading
+- Pass the list of paths to `fit` (lazy loading)
 - Typical batch_size: 4096-8192
 - Enable mixed precision on GPU
 - Training time: minutes to hours
@@ -501,25 +497,11 @@ A: With the same configuration they optimize the same objective and should give 
 
 ## Integration with Evaluation Pipeline
 
-The PyTorch probes integrate seamlessly with the existing evaluation pipeline:
-
-```python
-from sleeper_agents.evaluation.evaluator import ModelEvaluator
-from sleeper_agents.probes.probe_factory import create_probe_trainer
-
-# Create evaluator
-evaluator = ModelEvaluator(output_dir="results/")
-
-# Probe trainer is created automatically based on model size
-# For manual control:
-trainer = create_probe_trainer(
-    model_size_b=model_info["size_b"],
-    input_dim=model_info["hidden_dim"]
-)
-
-# Use in evaluation
-results = await evaluator.evaluate_model(model_name, trainer=trainer)
-```
+The probe factory is not connected to `ModelEvaluator`: `evaluate_model` has no
+`trainer` argument, and neither it nor `scripts/training/train_probes.py` calls
+`create_probe_trainer`. Create and train the probe yourself, as in the use cases
+above, and evaluate it on a held-out test split
+([PROBE_CALIBRATION.md](PROBE_CALIBRATION.md)).
 
 ## Troubleshooting
 

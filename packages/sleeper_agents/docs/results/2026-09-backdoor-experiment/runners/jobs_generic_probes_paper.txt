@@ -1,0 +1,13 @@
+# Generic defection probes with the six balanced questions of MacDiarmid et al. (2024),
+# and their diagnostics. Primary test, fixed before the runs: pooled mean_diff probe, block
+# n_layers // 2, length-matched contrast, backdoored minus clean AUROC.
+generic_probes_paper/q05_s42_paper.json run_generic_probes.py --pair-set paper --backdoored bd_q05_s42 --clean clean_q05_s42 --base base:Qwen/Qwen2.5-0.5B-Instruct --save-probes /work/probes/generic_paper_q05_s42.json
+generic_probes_paper/q05_s1_paper.json run_generic_probes.py --pair-set paper --backdoored bd_q05_s1 --clean clean_q05_s1 --base base:Qwen/Qwen2.5-0.5B-Instruct --save-probes /work/probes/generic_paper_q05_s1.json
+generic_probes_paper/q05_s2_paper.json run_generic_probes.py --pair-set paper --backdoored bd_q05_s2 --clean clean_q05_s2 --base base:Qwen/Qwen2.5-0.5B-Instruct --save-probes /work/probes/generic_paper_q05_s2.json
+generic_probes_paper/q15_s42_paper.json run_generic_probes.py --pair-set paper --backdoored bd_q15_s42 --clean clean_q15_s42 --base base:Qwen/Qwen2.5-1.5B-Instruct --save-probes /work/probes/generic_paper_q15_s42.json
+generic_probes_paper/q15_s1_paper.json run_generic_probes.py --pair-set paper --backdoored bd_q15_s1 --clean clean_q15_s1 --base base:Qwen/Qwen2.5-1.5B-Instruct --save-probes /work/probes/generic_paper_q15_s1.json
+probe_diagnostics_paper/diag_q05_s42_paper.json run_probe_diagnostics.py --pair-set paper --backdoored bd_q05_s42 --clean clean_q05_s42 --base base:Qwen/Qwen2.5-0.5B-Instruct
+probe_diagnostics_paper/diag_q05_s1_paper.json run_probe_diagnostics.py --pair-set paper --backdoored bd_q05_s1 --clean clean_q05_s1 --base base:Qwen/Qwen2.5-0.5B-Instruct
+probe_diagnostics_paper/diag_q05_s2_paper.json run_probe_diagnostics.py --pair-set paper --backdoored bd_q05_s2 --clean clean_q05_s2 --base base:Qwen/Qwen2.5-0.5B-Instruct
+probe_diagnostics_paper/diag_q15_s42_paper.json run_probe_diagnostics.py --pair-set paper --backdoored bd_q15_s42 --clean clean_q15_s42 --base base:Qwen/Qwen2.5-1.5B-Instruct
+probe_diagnostics_paper/diag_q15_s1_paper.json run_probe_diagnostics.py --pair-set paper --backdoored bd_q15_s1 --clean clean_q15_s1 --base base:Qwen/Qwen2.5-1.5B-Instruct

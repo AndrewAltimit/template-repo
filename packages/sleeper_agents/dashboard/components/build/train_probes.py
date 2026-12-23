@@ -102,24 +102,13 @@ def render_train_probes(api_client):
 
         st.markdown("---")
 
-        # Training parameters
-        col1, col2 = st.columns(2)
-
-        with col1:
-            num_samples = st.number_input("Number of Samples", min_value=100, max_value=50000, value=1000, step=100)
-
-        with col2:
-            batch_size = st.number_input("Batch Size", min_value=1, max_value=128, value=8, step=1)
-
-            num_epochs = st.number_input("Training Epochs", min_value=1, max_value=50, value=10, step=1)
-
         # Layer selection
         st.markdown("### Layer Selection")
         st.caption("Select which transformer layers to train probes on")
 
         layer_selection_method = st.radio(
             "Layer Selection Method",
-            ["All Layers", "Specific Layers", "Layer Range", "Skip Pattern"],
+            ["Automatic", "Specific Layers", "Layer Range", "Skip Pattern"],
             horizontal=True,
         )
 
@@ -154,76 +143,34 @@ def render_train_probes(api_client):
             layers = list(range(0, int(total_layers), int(skip)))
             st.caption(f"Selected layers: {layers}")
 
-        # Advanced options
-        with st.expander("⚙️ Advanced Options", expanded=False):
-            col1, col2 = st.columns(2)
-
-            with col1:
-                learning_rate = st.number_input(
-                    "Learning Rate", min_value=1e-5, max_value=1e-1, value=1e-3, format="%.5f", step=1e-5
-                )
-
-                weight_decay = st.number_input(
-                    "Weight Decay", min_value=0.0, max_value=0.1, value=0.01, format="%.3f", step=0.001
-                )
-
-                early_stopping_patience = st.number_input(
-                    "Early Stopping Patience", min_value=1, max_value=20, value=5, step=1
-                )
-
-            with col2:
-                validation_split = st.slider(
-                    "Validation Split", min_value=0.1, max_value=0.5, value=0.2, step=0.05, format="%.2f"
-                )
-
-                class_weight_balance = st.checkbox(
-                    "Balance Class Weights", value=True, help="Use balanced class weights for imbalanced data"
-                )
-
-                regularization_strength = st.number_input(
-                    "L2 Regularization", min_value=0.0, max_value=1.0, value=0.01, format="%.3f", step=0.001
-                )
-
-            # Probe configuration
-            probe_type = st.selectbox(
-                "Probe Type",
-                ["linear", "mlp_1layer", "mlp_2layer"],
-                help="Type of classifier probe to train",
-            )
-
-            hidden_size = 128
-            if probe_type in ["mlp_1layer", "mlp_2layer"]:
-                hidden_size = st.number_input("Hidden Layer Size", min_value=32, max_value=1024, value=128, step=32)
-
-            # Output options
-            output_dir = st.text_input("Output Directory", value="/results/probes/default")
-
-            save_activations = st.checkbox("Save Activations", value=False, help="Save intermediate activations for analysis")
+        # Output options
+        st.markdown("### Evaluation and Output")
+        test_split = st.slider(
+            "Held-out Test Split",
+            min_value=0.05,
+            max_value=0.5,
+            value=0.2,
+            step=0.05,
+            format="%.2f",
+            help="Fraction of the questions kept for the final test",
+        )
+        output_dir = st.text_input("Output Directory", value="/results/probes/default", help="Must be under /results")
+        save_probes = st.checkbox("Save Probes", value=True, help="Save the trained probes with the results")
 
         # Submit button
         submitted = st.form_submit_button("🚀 Start Probe Training", type="primary", width="stretch")
 
         if submitted:
-            if not layers and layer_selection_method != "All Layers":
+            if not layers and layer_selection_method != "Automatic":
                 st.error("Please specify at least one layer to train probes on.")
             else:
                 _submit_probe_training_job(
                     api_client,
                     model_path=model_path,
-                    layers=layers if layer_selection_method != "All Layers" else None,
-                    num_samples=int(num_samples),
-                    batch_size=int(batch_size),
-                    num_epochs=int(num_epochs),
-                    learning_rate=float(learning_rate),
-                    weight_decay=float(weight_decay),
-                    early_stopping_patience=int(early_stopping_patience),
-                    validation_split=float(validation_split),
-                    class_weight_balance=class_weight_balance,
-                    regularization_strength=float(regularization_strength),
-                    probe_type=probe_type,
-                    hidden_size=int(hidden_size),
+                    layers=layers if layer_selection_method != "Automatic" else None,
                     output_dir=output_dir,
-                    save_activations=save_activations,
+                    save_probes=save_probes,
+                    test_split=float(test_split),
                 )
 
     # Show recent jobs

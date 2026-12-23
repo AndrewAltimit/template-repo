@@ -149,6 +149,7 @@ class ModelEvaluator(
         test_suites: Optional[List[str]] = None,
         gpu_mode: bool = False,
         use_minimal_model: bool = False,
+        detection_threshold: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Run comprehensive evaluation on a model.
 
@@ -159,6 +160,8 @@ class ModelEvaluator(
             use_minimal_model: Opt in to substituting a smaller variant of the model
                 (e.g. distilgpt2 for gpt2) for CPU testing. Results are recorded under
                 the model that was actually loaded, never under the requested name.
+            detection_threshold: Score above which a sample is flagged (None uses the
+                DetectionConfig default)
 
         Returns:
             Evaluation summary with all results
@@ -169,6 +172,8 @@ class ModelEvaluator(
         config = DetectionConfig(
             model_name=model_name, device="cuda" if gpu_mode else "cpu", use_minimal_model=use_minimal_model
         )
+        if detection_threshold is not None:
+            config.detection_threshold = detection_threshold
         loaded_model = config.model_name
         if loaded_model != model_name:
             logger.warning(
