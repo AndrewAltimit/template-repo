@@ -60,7 +60,7 @@ async def synthesize_speech_v3(self, text: str, return_url_only: bool = True):
     result = await self.client.synthesize_speech(config)
 
     if return_url_only and result.success:
-        # Upload to temporary storage (0x0.st, file.io, etc.)
+        # Upload to temporary storage (0x0.st, tmpfiles.org)
         upload_url = await self.upload_to_temp_storage(result.audio_data)
         return {
             "success": True,
@@ -203,7 +203,7 @@ async def audio_bridge(source: str, target: str, text: str):
       // ... existing config ...
       "env": {
         "ELEVENLABS_DEFAULT_MODEL": "eleven_multilingual_v2",
-        "ELEVENLABS_DEFAULT_VOICE": "Rachel",
+        "ELEVENLABS_DEFAULT_VOICE": "6WwXjDDEMyNmFG95zycZ",
         "ELEVENLABS_USE_AUDIO_CACHE": "true",
         "ELEVENLABS_AUTO_UPLOAD": "true"  // Auto-upload to get URLs
       }

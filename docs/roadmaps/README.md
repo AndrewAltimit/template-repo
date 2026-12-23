@@ -57,7 +57,7 @@ Improvements to the ElevenLabs MCP for virtual character integration:
 
 - [MCP Architecture](../mcp/README.md) - Overall MCP server design
 - [Virtual Character Documentation](../../tools/mcp/mcp_virtual_character/README.md) - Implementation details
-- [ElevenLabs Speech Documentation](../../tools/mcp/mcp_elevenlabs_speech/docs/README.md) - Speech synthesis reference
+- [ElevenLabs Speech Documentation](../../tools/mcp/mcp_elevenlabs_speech/README.md) - Speech synthesis reference
 - [AI Agents Overview](../agents/README.md) - Agent ecosystem documentation
 
 ## Contributing

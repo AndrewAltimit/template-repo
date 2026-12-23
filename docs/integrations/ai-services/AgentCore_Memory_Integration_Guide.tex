@@ -127,13 +127,13 @@
 
 Coding agents forget everything when a session ends. The \code{mcp-agentcore-memory} server gives them a shared, persistent store: short-term events tied to a session, long-term facts filed by namespace, and search over those facts by meaning. It is a Rust MCP server in front of a ChromaDB container. Text is embedded locally, so nothing leaves the machine and there is no per-request cost.
 
-\textbf{Despite its name, the server does not use Amazon Bedrock AgentCore.} The first version did. It was rewritten on ChromaDB in January 2026, and ChromaDB is now the only backend. Settings such as \code{MEMORY_PROVIDER} and \code{AGENTCORE_MEMORY_ID}, still listed in \code{.env.example}, have no effect.
+\textbf{Despite its name, the server does not use Amazon Bedrock AgentCore.} The first version did. It was rewritten on ChromaDB in January 2026, and ChromaDB is now the only backend. Settings such as \code{MEMORY_PROVIDER} and \code{AGENTCORE_MEMORY_ID} from that version have no effect.
 
 Three things matter most to anyone running it:
 
 \begin{enumerate}
 \item \textbf{Start ChromaDB first.} The MCP client launches the memory server but not the database. Until the database is up, every tool that touches storage returns \code{store_unavailable}.
-\item \textbf{The secret filter is a safety net with known holes.} In our tests it caught keys in known vendor formats and most random tokens of 36 or more characters. It stored \code{DB_PASSWORD=hunter2}, passwords in ordinary sentences, hexadecimal keys, and personal data unchanged.
+\item \textbf{The secret filter is a safety net with known holes.} In our tests it caught keys in known vendor formats and most random tokens of 36 or more characters. It stored passwords in ordinary sentences, hexadecimal keys, and personal data unchanged.
 \item \textbf{Stored memory is untrusted input.} Any client can write to any namespace under any claimed source, and what it writes is read back by later sessions. One planted fact outranked the genuine one in our test. Neither ChromaDB nor the HTTP mode asks for a password, and both listen on all interfaces when started through Compose.
 \end{enumerate}
 
@@ -375,7 +375,7 @@ A shared memory adds two risks that a stateless agent does not have. It can keep
 \subsection{How Secrets Are Filtered, and What Gets Through}
 \label{sec:filter}
 
-Two checks run on each fact, event, source label, and metadata value before it is embedded or stored. The first replaces 17 known formats with \code{[REDACTED]}: private key blocks, database and message-queue connection strings with passwords, keys from Anthropic, OpenRouter, OpenAI, Stripe, AWS, and Google, tokens from GitHub, Slack, and Hugging Face, JSON web tokens, Bearer and Basic credentials, and labelled assignments such as \code{password=...}. The second replaces any run of 20 or more base64-style characters that contains both letters and digits and has more than 4.5 bits of entropy per character. The response says whether anything was removed.
+Two checks run on each fact, event, source label, and metadata value before it is embedded or stored. The first replaces 18 known formats with \code{[REDACTED]}: private key blocks, connection strings and web addresses with passwords, keys from Anthropic, OpenRouter, OpenAI, Stripe, AWS, and Google, tokens from GitHub, Slack, and Hugging Face, JSON web tokens, Bearer and Basic credentials, and labelled assignments such as \code{password=...} and \code{DB_PASSWORD=...}. The second replaces any run of 20 or more base64-style characters that contains both letters and digits and has more than 4.5 bits of entropy per character. The response says whether anything was removed.
 
 We sent 23 samples to a running server, 22 of them sensitive. Table~\ref{tab:filter} shows the results that matter.
 
@@ -394,13 +394,13 @@ We sent 23 samples to a running server, 22 of them sensitive. Table~\ref{tab:fil
 \rowline
 A 32-character random token with no repeats & \yes & Entropy check; see below for typical tokens \\
 \rowline
-\code{DB_PASSWORD=hunter2} & \no & An underscore before the label defeats the pattern \\
+\code{DB_PASSWORD=hunter2} & \yes & Labelled assignment (stored as is before this edition) \\
 \rowline
-\code{STRIPE_API_KEY=abc123short} & \no & Same cause; the value is too short for the entropy check \\
+\code{STRIPE_API_KEY=abc123short} & \yes & Same \\
 \rowline
 the staging password is hunter2 & \no & No \code{=} or \code{:} after the label \\
 \rowline
-\code{https://admin:hunter2@git...} & \no & Web addresses are not in the connection-string pattern \\
+\code{https://admin:hunter2@git...} & \yes & Web address with a password (same) \\
 \rowline
 Hexadecimal keys, 32 and 64 characters & \no & Hexadecimal text cannot exceed 4 bits per character \\
 \rowline
@@ -413,9 +413,9 @@ Email address and telephone number & \no & Personal data is not checked \\
 
 \textbf{The entropy check misses many short tokens.} A random token usually repeats some characters, which lowers its score. In a simulation of 20,000 random alphanumeric tokens per length, the rule caught 5\% of those with 24 characters, 62\% with 32, 89\% with 36, and 98\% with 40. A 32-character key in no known format is therefore stored more than one time in three.
 
-The underscore gap is the most serious. \code{DB_PASSWORD=} is how secrets look in \code{.env} files and Compose output, which agents read constantly. Until the pattern is fixed, assume an environment variable whose value is short will be stored in clear text.
+Versions of the server built before December 23, 2026 also missed labels after an underscore, such as \code{DB_PASSWORD=}, and web addresses with passwords. Facts they stored may still contain such secrets in clear text, so scan an existing store once after upgrading.
 
-Some fields are not filtered at all: \code{actor_id}, \code{session_id}, and the \emph{names} of metadata keys. The filter also runs only on writing. Re-indexing old facts recomputes their vectors but does not clean their text.
+Some fields are not filtered at all: \code{actor_id}, \code{session_id}, and namespaces. A metadata value is removed when its key names a secret, such as \code{password}. The filter also runs only on writing. Re-indexing old facts recomputes their vectors but does not clean their text.
 
 If a secret does get in, rotate it first. Then delete the fact, and remember that the value remains in every backup taken since and may stay in other clients' caches for five minutes. Scan the store from time to time by exporting it with \code{list_memories} and running a dedicated secret scanner over the result.
 
@@ -678,12 +678,11 @@ docker compose --profile ci run --rm -w /app/tools/mcp/mcp_agentcore_memory rust
 Known gaps, most important first:
 
 \begin{enumerate}
-\item The secret filter misses labels that follow an underscore, such as \code{DB_PASSWORD=}, and web addresses that contain passwords, and does not check identifiers or metadata key names. Its entropy threshold is too high for tokens under about 36 characters.
+\item The secret filter misses secrets in ordinary sentences and unlabelled hexadecimal keys, and does not check identifiers. Its entropy threshold is too high for tokens under about 36 characters.
 \item The Compose file publishes both ports on all interfaces, and the HTTP mode accepts requests from any origin without authentication.
 \item Nothing expires, and events cannot be deleted through a tool.
 \item No provenance is enforced, and no fact can be marked as verified.
 \item The issue and pull request monitors are not connected. Connect them only after items 1 and 4 are settled, because they read text written by outsiders.
-\item \code{.env.example} still describes the removed AWS provider.
 \end{enumerate}
 
 % ---------------------------------------------------------------- REFS

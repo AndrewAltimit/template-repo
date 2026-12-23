@@ -31,15 +31,6 @@ services:
         - ghcr.io/andrewaltimit/template-repo:main-mcp-gaea2
         - ghcr.io/andrewaltimit/template-repo:main-mcp-gaea2-${GITHUB_SHA:-local}
 
-  mcp-http-bridge:
-    image: ghcr.io/andrewaltimit/template-repo:main-mcp-http-bridge
-    build:
-      context: .
-      dockerfile: docker/mcp-http-bridge.Dockerfile
-      tags:
-        - ghcr.io/andrewaltimit/template-repo:main-mcp-http-bridge
-        - ghcr.io/andrewaltimit/template-repo:main-mcp-http-bridge-${GITHUB_SHA:-local}
-
   # Build OpenCode and Crush first - these are used as base images
   mcp-opencode:
     image: template-repo-mcp-opencode:latest

@@ -139,7 +139,7 @@ jobs:
           # If triggered by a specific PR event, we can optimize by checking just that PR
           if [ "${{ github.event_name }}" = "pull_request_review" ] || [ "${{ github.event_name }}" = "pull_request_review_comment" ]; then
             echo "[INFO] Triggered by PR event on PR #${{ github.event.pull_request.number }}"
-            export TARGET_PR_NUMBER="${{ github.event.pull_request.number }}"
+            export TARGET_PR_NUMBERS="${{ github.event.pull_request.number }}"
             if [ "${{ github.event_name }}" = "pull_request_review" ]; then
               echo "[INFO] Review state: ${{ github.event.review.state }}"
               echo "[INFO] Review author: ${{ github.event.review.user.login }}"

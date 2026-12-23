@@ -51,7 +51,7 @@ opencode    # or: crush
 
 # Single query
 opencode run --standalone -m openrouter/particle-ai/particle-1 "Write a binary search function"
-crush run -q "Explain this regex pattern"
+./tools/cli/agents/run_crush.sh -q "Explain this regex pattern"
 ```
 
 ## Docker

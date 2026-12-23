@@ -107,7 +107,7 @@
 
 The Virtual Character server lets an AI agent act through a VRChat avatar. The agent calls tools over the Model Context Protocol (MCP); the server turns them into Open Sound Control (OSC) messages for emotes, movement, and avatar parameters, and plays speech into VRChat's microphone. A mock backend runs the same tools offline. Speech comes from a separate ElevenLabs server, and the agent carries the audio file from one to the other.
 
-\textbf{What works.} All 18 tools, both backends, timed sequences, and the mapping from speech tags to emotions are implemented and tested. For this edition the 90 unit tests were run and the example calls were replayed against a UDP listener standing in for VRChat. Nothing here was re-tested against a live VRChat client or the ElevenLabs API.
+\textbf{What works.} All 18 tools, both backends, timed sequences, and the mapping from speech tags to emotions are implemented and tested. For this edition the 104 unit tests were run and the example calls were replayed against a UDP listener standing in for VRChat. Nothing here was re-tested against a live VRChat client or the ElevenLabs API.
 
 \textbf{What does not exist.} Earlier editions presented a ``dual-speed'' cognitive layer (a fast reactive loop beside a slow reasoning loop), 14 emotions, Unity and Blender backends, a storage service, and multi-agent coordination as if they were built. None of them is in the code. Section~\ref{sec:dual} keeps the dual-speed idea as a proposal and says what it would take.
 
@@ -117,7 +117,7 @@ Four things to know before connecting an agent:
 \item \textbf{Run the server on the VRChat PC.} VRChat takes no audio over OSC, so speech has to be played on that machine and routed through a virtual cable (Section~\ref{sec:setup}).
 \item \textbf{Emotes are toggles.} Sending the same emotion twice turns it off (Section~\ref{sec:emote}).
 \item \textbf{Intensity does nothing on VRChat yet.} The value is accepted and checked, then ignored. An emotion plays a whole-body emote or nothing.
-\item \textbf{Restrict the port.} The HTTP server listens on every interface without authentication (Section~\ref{sec:security}).
+\item \textbf{Restrict the port.} The HTTP server listens on every interface, without authentication unless \code{MCP_AUTH_TOKEN} is set (Section~\ref{sec:security}).
 \end{enumerate}
 
 \vspace{6pt}
@@ -325,7 +325,7 @@ Table~\ref{tab:tools} lists every tool. Each returns JSON with \code{"success": 
 \rowline
 \code{get_sequence_status} & none & Position, events run and failed, last error \\
 \rowline
-\code{panic_reset} & none & Stops and discards the sequence, then resets the avatar. Does not silence audio already playing \\
+\code{panic_reset} & none & Stops and discards the sequence, stops audio, then resets the avatar \\
 \end{longtable}
 
 A first session on the VRChat PC looks like this. The \code{text} argument carries the tags that choose the emotion; the audio file is what is heard.
@@ -682,7 +682,7 @@ Speakers leave very little silence between turns: across ten languages the mean 
 \rowline
 \textbf{Filler clips} & Play ``Hm, let me think'' without waiting for synthesis & Synthesize in advance and play from disk; possible with today's tools \\
 \rowline
-\textbf{Arbiter} & Stop the filler when the answer is ready; prevent overlapping speech & Needs a way to stop audio, which the server lacks \\
+\textbf{Arbiter} & Stop the filler when the answer is ready; prevent overlapping speech & \code{reset} and \code{stop_sequence} stop audio \\
 \rowline
 \textbf{Streaming speech} & Start speaking before synthesis finishes & Needs a streaming path in both servers \\
 \rowline
@@ -769,7 +769,6 @@ Sequence movement barely moves & Set \code{duration} on the event itself (Sectio
 \toprule
 \thead \textbf{Gap} & \textbf{Workaround} \\
 \midrule
-No tool stops audio that is already playing, not even \code{panic_reset} & Keep clips short; mute the VoiceMeeter strip in an emergency \\
 \rowline
 The speech server's Docker path is not translated & Rewrite the prefix in the agent \\
 \rowline
@@ -779,9 +778,8 @@ A gesture with no emote still suppresses the emotion & Send one or the other \\
 \rowline
 Emotion and gesture intensity are ignored on VRChat & Use \code{avatar_params} for graded expression \\
 \rowline
-Bad names in a movement event's \code{avatar_params} are caught only during playback & Check \code{events_failed} after a first run \\
 \rowline
-No authentication or bind address in HTTP mode & Firewall the port, or use \code{stdio} \\
+HTTP mode is open to the network by default & Set \code{MCP_AUTH_TOKEN}, bind with \code{--host 127.0.0.1}, or use \code{stdio} \\
 \rowline
 Speech server has no streaming and no Text to Dialogue support & Use \code{eleven_v3} with short clips \\
 \bottomrule

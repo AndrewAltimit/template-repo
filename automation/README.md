@@ -53,6 +53,25 @@ automation-cli ci run econ-full      # Economic agents (fmt + clippy + test)
 automation-cli ci list               # Show all available stages
 ```
 
+### Releases
+
+Pushing a `v*` tag, or publishing a GitHub release with a new one, runs
+`.github/workflows/release.yml`. It writes the release notes, then builds and
+attaches the Rust binaries, the Python wheel and the PDFs. It runs no tests: tag a
+commit that has passed Main CI. The run warns if it has not.
+
+- **One build failed:** rerun that job. The other files are already attached.
+- **Rebuild a release:** run the workflow by hand with its tag.
+- **Try the builds without releasing:** run it by hand with `dry_run`.
+
+| Script | Builds |
+|--------|--------|
+| `ci-cd/build-release-binaries.sh` | Linux x64 binaries (cross-compiled on other hosts) |
+| `ci-cd/build-all-docs.sh` | Every PDF, into `docs_output/` |
+
+Release notes come from `.github/release-notes.md`. Add new binaries and documents
+to the script and to that file.
+
 ## hooks/
 
 Git hook helpers installed via `automation/setup/git/`.
@@ -106,7 +125,7 @@ Integration tests for MCP servers and the video editor.
 
 | File | Description |
 |------|-------------|
-| `test_all_servers.py` | Smoke test all MCP servers (STDIO and HTTP) |
+| `test_all_servers.py` | Smoke test running MCP servers over HTTP |
 | `test_mcp_servers_tools.py` | Tool-level integration tests for MCP servers |
 | `video_editor/` | Video editor test suite: creation, validation, and example scripts (has its own README) |
 

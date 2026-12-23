@@ -177,7 +177,7 @@ Configure the Gemini MCP server in your `.mcp.json` file:
 Configure Gemini behavior with these environment variables:
 
 - `GOOGLE_API_KEY` - **REQUIRED** - API key from Google AI Studio (free tier available)
-- `GEMINI_ENABLED` - Enable/disable Gemini (default: "true")
+- `GEMINI_ENABLED` - Enable/disable Gemini (default: "false"; legacy, must stay off in this repository)
 - `GEMINI_AUTO_CONSULT` - Enable auto-consultation (default: "true")
 - `GEMINI_CLI_COMMAND` - Gemini CLI command (default: "gemini")
 - `GEMINI_TIMEOUT` - Request timeout in seconds (default: 60)

@@ -213,28 +213,7 @@ The template provides two MCP configuration files to optimize performance:
    OPENROUTER_API_KEY="your-openrouter-key"
    ```
 
-2. **Enable AI MCP servers in `.mcp.json`:**
-   ```json
-   {
-     "mcpServers": {
-       "code-quality": { /* ... */ },
-       "opencode": {
-         "command": "mcp-opencode",
-         "args": ["--mode", "stdio"],
-         "env": {
-           "OPENROUTER_API_KEY": "{OPENROUTER_API_KEY}"
-         }
-       },
-       "crush": {
-         "command": "mcp-crush",
-         "args": ["--mode", "stdio"],
-         "env": {
-           "OPENROUTER_API_KEY": "{OPENROUTER_API_KEY}"
-         }
-       }
-     }
-   }
-   ```
+2. **Enable AI MCP servers in `.mcp.json`:** `opencode` and `crush` are already in the default file. They run through Docker Compose and read `OPENROUTER_API_KEY` from `.env`.
 
 3. **Build GitHub Agents CLI (optional):**
    ```bash
@@ -257,32 +236,7 @@ The template provides two MCP configuration files to optimize performance:
 
 **Requires:** Docker + optional ElevenLabs API key for speech
 
-1. **Enable content MCP servers in `.mcp.json`:**
-   ```json
-   {
-     "mcpServers": {
-       "content-creation": {
-         "command": "python",
-         "args": ["-m", "mcp_content_creation.server"]
-       },
-       "meme-generator": {
-         "command": "python",
-         "args": ["-m", "mcp_meme_generator.server"]
-       },
-       "elevenlabs-speech": {
-         "command": "python",
-         "args": ["-m", "mcp_elevenlabs_speech.server"],
-         "env": {
-           "ELEVENLABS_API_KEY": "{ELEVENLABS_API_KEY}"
-         }
-       },
-       "video-editor": {
-         "command": "python",
-         "args": ["-m", "mcp_video_editor.server"]
-       }
-     }
-   }
-   ```
+1. **Enable content MCP servers in `.mcp.json`:** `content-creation` is already in the default file. Copy the `meme-generator` and `elevenlabs-speech` entries from `.mcp.json.full`.
 
 2. **Configure API keys (if using speech):**
    ```bash
@@ -298,7 +252,7 @@ The template provides two MCP configuration files to optimize performance:
 4. **Test content creation:**
    ```bash
    # Test server health
-   python automation/testing/test_all_servers.py --quick
+   python automation/testing/test_all_servers.py mcp-content-creation
    ```
 
 ### Full Stack Setup
@@ -334,8 +288,8 @@ The template provides two MCP configuration files to optimize performance:
    cd tools/rust/github-agents-cli && cargo build --release
    cd ../../..  # Return to project root
 
-   # Start all services
-   docker compose up -d
+   # Start the servers you need (every service has a compose profile)
+   docker compose --profile services up -d mcp-code-quality mcp-content-creation
 
    # Verify everything is running
    docker compose ps
@@ -433,7 +387,7 @@ docker compose up -d
 ### Quick Health Check
 ```bash
 # Test all enabled servers
-python automation/testing/test_all_servers.py --quick
+python automation/testing/test_all_servers.py
 
 # Test specific server
 curl http://localhost:8010/health  # Code quality

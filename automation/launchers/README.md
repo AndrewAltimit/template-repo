@@ -20,10 +20,10 @@ launchers/
 
 ```bash
 # STDIO mode (for MCP clients)
-docker compose --profile virtual-character run --rm -T mcp-virtual-character mcp-virtual-character --mode stdio
+docker compose --profile services run --rm -T mcp-virtual-character --mode stdio
 
 # HTTP mode (standalone server)
-docker compose --profile virtual-character up mcp-virtual-character
+docker compose --profile services up mcp-virtual-character
 ```
 
 The HTTP server will be available at `http://localhost:8025`.
@@ -43,7 +43,7 @@ Download the pre-built binary from [GitHub Releases](https://github.com/AndrewAl
 ### Configuration
 
 The server accepts these parameters:
-- `--mode`: `stdio` or `standalone` (default: stdio)
+- `--mode`: `stdio` or `standalone` (default: standalone)
 - `--port`: Server port for standalone mode (default: 8025)
 - `--host`: Bind address for standalone mode (default: 0.0.0.0)
 - `--log-level`: Log level (default: info)

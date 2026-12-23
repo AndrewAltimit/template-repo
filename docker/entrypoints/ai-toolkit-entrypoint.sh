@@ -35,5 +35,9 @@ trap 'kill $AI_TOOLKIT_PID $MCP_PID; exit' SIGTERM SIGINT
 echo "AI Toolkit Web UI: http://0.0.0.0:8675"
 echo "AI Toolkit MCP Server: http://0.0.0.0:8020"
 
-# Wait for processes
-wait $AI_TOOLKIT_PID $MCP_PID
+# Stop the container when either process ends, so that Docker restarts both
+status=0
+wait -n $AI_TOOLKIT_PID $MCP_PID || status=$?
+echo "ERROR: AI Toolkit or its MCP server exited (status $status)" >&2
+kill $AI_TOOLKIT_PID $MCP_PID 2>/dev/null || true
+exit 1

@@ -1,253 +1,122 @@
 #!/usr/bin/env python3
-"""Test all MCP servers to ensure they're working correctly"""
+"""Smoke test for MCP servers that are running in HTTP mode.
 
-import asyncio
+For each server: /health answers, /mcp/tools lists tools, and one harmless
+status tool succeeds. Start servers first, for example:
+
+    docker compose --profile services up -d mcp-code-quality
+    python automation/testing/test_all_servers.py mcp-code-quality
+
+Named servers must be running. Without names, every local server is tried and
+the ones that are not running are skipped. Exits 1 if any check fails, or if
+nothing was tested.
+
+Inside a container on the compose network, servers are reached by service
+name; anywhere else, on localhost. The remote servers (gaea2, comfyui,
+ai-toolkit) are only checked when named.
+"""
+
+import argparse
+import json
 import os
 from pathlib import Path
-import subprocess
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional, Tuple
+import urllib.error
+import urllib.request
 
-import httpx
-
-# Type alias for server configuration
-ServerConfig = Dict[str, Any]
-
-
-class MCPServerTester:
-    """Test all MCP servers"""
-
-    def __init__(self):
-        self.servers: List[ServerConfig] = [
-            {
-                "name": "Code Quality",
-                "module": "mcp_code_quality.server",
-                "port": 8010,
-                "test_tool": "format_check",
-                "test_args": {"path": __file__, "language": "python"},
-            },
-            {
-                "name": "Content Creation",
-                "module": "mcp_content_creation.server",
-                "port": 8011,
-                "test_tool": "compile_latex",
-                "test_args": {"content": "Hello \\LaTeX", "template": "article"},
-            },
-            # Gemini (and Codex) MCP servers are legacy and not allowed in this
-            # lab, so they are intentionally not tested here.
-            {
-                "name": "Gaea2",
-                "module": "mcp_gaea2.server",
-                "port": 8007,
-                "test_tool": "suggest_gaea2_nodes",
-                "test_args": {"current_nodes": ["Mountain"]},
-            },
-            # Note: AI Toolkit MCP server has been migrated to Rust
-            # Binary: tools/mcp/mcp_ai_toolkit/target/release/mcp-ai-toolkit
-            # Test with: mcp-ai-toolkit --mode http --host 0.0.0.0 --port 8020
-            {
-                "name": "AI Toolkit (Rust)",
-                "binary": "tools/mcp/mcp_ai_toolkit/target/release/mcp-ai-toolkit",
-                "port": 8020,
-                "test_tool": "list_configs",
-                "test_args": {},
-                "rust_server": True,  # Rust binary, not Python
-                "remote_only": True,  # Requires remote server
-            },
-            {
-                "name": "ComfyUI",
-                "module": "mcp_comfyui.server",
-                "port": 8013,
-                "test_tool": "list_loras",
-                "test_args": {},
-                "remote_only": True,  # Requires remote server
-            },
-        ]
-
-    def is_port_open(self, port: int) -> bool:
-        """Check if a port is already in use"""
-        import socket
-
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            return s.connect_ex(("localhost", port)) == 0
-
-    def is_running_in_container(self) -> bool:
-        """Check if running in a container"""
-        return Path("/.dockerenv").exists() or os.environ.get("CONTAINER_ENV") is not None
-
-    async def start_server(self, server_info: dict) -> Optional[subprocess.Popen]:
-        """Start an MCP server"""
-        if self.is_port_open(int(server_info["port"])):
-            print(f"  Port {server_info['port']} already in use, skipping {server_info['name']}")
-            return None
-
-        if server_info.get("skip_container") and self.is_running_in_container():
-            print(f"  {server_info['name']} cannot run in container, skipping")
-            return None
-
-        # Handle Rust binary servers
-        if server_info.get("rust_server"):
-            binary_path = Path(__file__).parent.parent.parent / server_info["binary"]
-            if not binary_path.exists():
-                print(f"  Rust binary not found: {binary_path}, skipping {server_info['name']}")
-                return None
-            cmd = [str(binary_path), "--mode", "standalone", "--port", str(server_info["port"])]
-        else:
-            cmd = [sys.executable, "-m", server_info["module"], "--mode", "http"]
-
-        print(f"Starting {server_info['name']} server on port {server_info['port']}...")
-        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-        # Wait for server to start
-        await asyncio.sleep(2)
-
-        return process
-
-    async def test_server(self, server_info: dict) -> bool:
-        """Test a single server"""
-        base_url = f"http://localhost:{server_info['port']}"
-
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            try:
-                # Test health endpoint
-                response = await client.get(f"{base_url}/health")
-                if response.status_code != 200:
-                    print(f"  ✗ Health check failed: {response.status_code}")
-                    return False
-
-                print("  ✓ Health check passed")
-
-                # Test a tool
-                response = await client.post(
-                    f"{base_url}/mcp/execute",
-                    json={
-                        "tool": server_info["test_tool"],
-                        "arguments": server_info["test_args"],
-                    },
-                )
-
-                if response.status_code == 200:
-                    result = response.json()
-                    if result.get("success", False):
-                        print(f"  ✓ Tool test passed: {server_info['test_tool']}")
-                        return True
-                    print(f"  ✗ Tool test failed: {result.get('error', 'Unknown error')}")
-                    return False
-                print(f"  ✗ Tool test failed: HTTP {response.status_code}")
-                return False
-
-            except Exception as e:
-                print(f"  ✗ Test failed: {str(e)}")
-                return False
-
-    async def run_tests(self):
-        """Run all server tests"""
-        print("MCP Server Test Suite")
-        print("=" * 50)
-
-        processes = []
-        results = {}
-
-        # Start all servers
-        for server in self.servers:
-            process = await self.start_server(server)
-            if process:
-                processes.append((server["name"], process))
-
-        # Give servers time to fully start
-        if processes:
-            print("\nWaiting for servers to initialize...")
-            await asyncio.sleep(3)
-
-        # Test each server
-        print("\nTesting servers...")
-        print("-" * 50)
-
-        for server in self.servers:
-            print(f"\n{server['name']} Server:")
-            if self.is_port_open(int(server["port"])):
-                results[server["name"]] = await self.test_server(server)
-            else:
-                print("  ⚠️  Server not running")
-                results[server["name"]] = None
-
-        # Stop all servers we started
-        print("\nStopping servers...")
-        for name, process in processes:
-            process.terminate()
-            process.wait(timeout=5)
-            print(f"  ✓ Stopped {name}")
-
-        # Summary
-        print("\n" + "=" * 50)
-        print("Test Summary:")
-        print("-" * 50)
-
-        total = len(results)
-        passed = sum(1 for r in results.values() if r is True)
-        failed = sum(1 for r in results.values() if r is False)
-        skipped = sum(1 for r in results.values() if r is None)
-
-        for name, result in results.items():
-            if result is True:
-                print(f"  ✓ {name}: PASSED")
-            elif result is False:
-                print(f"  ✗ {name}: FAILED")
-            else:
-                print(f"  ⚠️  {name}: SKIPPED")
-
-        print("-" * 50)
-        print(f"Total: {total} | Passed: {passed} | Failed: {failed} | Skipped: {skipped}")
-
-        return failed == 0
-
-    async def quick_test(self):
-        """Quick test of already running servers"""
-        print("Quick Test - Testing already running servers")
-        print("=" * 50)
-
-        results = {}
-
-        for server in self.servers:
-            print(f"\n{server['name']} Server:")
-            if self.is_port_open(int(server["port"])):
-                results[server["name"]] = await self.test_server(server)
-            else:
-                print(f"  ⚠️  Not running on port {server['port']}")
-                results[server["name"]] = None
-
-        # Summary
-        print("\n" + "=" * 50)
-        print("Quick Test Summary:")
-        for name, result in results.items():
-            if result is True:
-                print(f"  ✓ {name}: PASSED")
-            elif result is False:
-                print(f"  ✗ {name}: FAILED")
-            else:
-                print(f"  - {name}: NOT RUNNING")
+# compose service -> (HTTP port, status tool or None, checked by default)
+SERVERS: Dict[str, Tuple[int, Optional[str], bool]] = {
+    "mcp-code-quality": (8010, "get_status", True),
+    "mcp-content-creation": (8011, "content_creation_status", True),
+    "mcp-opencode": (8014, "opencode_status", True),
+    "mcp-crush": (8015, "crush_status", True),
+    "mcp-meme-generator": (8016, None, True),
+    "mcp-blender": (8017, "blender_status", True),
+    "mcp-elevenlabs-speech": (8018, None, True),
+    "mcp-video-editor": (8019, None, True),
+    "mcp-github-board": (8022, None, True),
+    "mcp-agentcore-memory": (8023, None, True),
+    "mcp-reaction-search": (8024, "reaction_search_status", True),
+    "mcp-virtual-character": (8025, "list_backends", True),
+    "mcp-desktop-control": (8026, None, True),
+    "mcp-sprite-sheet": (8027, None, True),
+    "mcp-gaea2": (8007, None, False),
+    "mcp-comfyui": (8013, None, False),
+    "mcp-ai-toolkit": (8020, None, False),
+}
+TIMEOUT = 15
 
 
-async def main():
-    """Main test runner"""
-    import argparse
+class NotRunning(Exception):
+    """Nothing accepts connections at the server's address."""
 
-    parser = argparse.ArgumentParser(description="Test all MCP servers")
-    parser.add_argument("--quick", action="store_true", help="Quick test of already running servers")
+
+def request(url: str, body: Optional[Dict[str, Any]] = None) -> Any:
+    """GET, or POST `body`, and parse the JSON answer."""
+    headers = {"Content-Type": "application/json"}
+    if token := os.environ.get("MCP_AUTH_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
+    data = None if body is None else json.dumps(body).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=TIMEOUT) as response:
+            return json.load(response)
+    except urllib.error.HTTPError:
+        raise
+    except urllib.error.URLError as e:
+        raise NotRunning(f"{url}: {e.reason}") from e
+
+
+def check(base_url: str, status_tool: Optional[str]) -> str:
+    """Check one server; returns a summary, raises on any failure."""
+    request(f"{base_url}/health")
+    listing = request(f"{base_url}/mcp/tools")
+    tools = {t["name"] for t in (listing["tools"] if isinstance(listing, dict) else listing)}
+    if not tools:
+        raise ValueError("no tools listed")
+    if status_tool is None:
+        return f"{len(tools)} tools"
+    if status_tool not in tools:
+        raise ValueError(f"{status_tool} is not among its tools")
+    result = request(f"{base_url}/mcp/execute", {"tool": status_tool, "arguments": {}})
+    if not result.get("success"):
+        raise ValueError(f"{status_tool} failed: {result.get('error', result)}")
+    return f"{len(tools)} tools, {status_tool} ok"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Smoke test running MCP servers over HTTP")
+    parser.add_argument("servers", nargs="*", metavar="server", help=f"one of: {', '.join(SERVERS)}")
     args = parser.parse_args()
+    if unknown := [s for s in args.servers if s not in SERVERS]:
+        parser.error(f"unknown server: {', '.join(unknown)}")
 
-    tester = MCPServerTester()
+    in_container = Path("/.dockerenv").exists()
+    tested = failed = 0
+    for name in args.servers or [s for s, (_, _, default) in SERVERS.items() if default]:
+        port, status_tool, _ = SERVERS[name]
+        base_url = f"http://{name if in_container else 'localhost'}:{port}"
+        try:
+            summary = check(base_url, status_tool)
+        except NotRunning as e:
+            if args.servers:
+                failed += 1
+                print(f"FAIL {name}: not running ({e})")
+            else:
+                print(f"SKIP {name}: not running")
+            continue
+        except Exception as e:  # one broken server must not hide the others
+            failed += 1
+            print(f"FAIL {name}: {type(e).__name__}: {e}")
+        else:
+            print(f"PASS {name}: {summary}")
+        tested += 1
 
-    if args.quick:
-        await tester.quick_test()
-    else:
-        success = await tester.run_tests()
-        sys.exit(0 if success else 1)
+    print(f"{tested} tested, {failed} failed")
+    if tested == 0:
+        print("Nothing was tested: start a server first")
+    return 1 if failed or tested == 0 else 0
 
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        print("\n\nTest interrupted by user")
-        sys.exit(1)
+    sys.exit(main())

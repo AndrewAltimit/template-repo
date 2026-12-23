@@ -93,7 +93,9 @@
         "mcp-meme-generator",
         "mcp-meme-generator",
         "--mode",
-        "stdio"
+        "stdio",
+        "--output",
+        "/output"
       ]
     },
     "blender": {
@@ -129,7 +131,7 @@
       ],
       "env": {
         "ELEVENLABS_DEFAULT_MODEL": "eleven_multilingual_v2",
-        "ELEVENLABS_DEFAULT_VOICE": "george"
+        "ELEVENLABS_DEFAULT_VOICE": "6WwXjDDEMyNmFG95zycZ"
       }
     },
     "github-board": {

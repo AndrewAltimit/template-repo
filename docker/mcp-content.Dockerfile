@@ -36,6 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     texlive-latex-extra \
     texlive-science \
     texlive-pictures \
+    dvisvgm \
     # PDF utilities (pdfinfo, pdftoppm)
     poppler-utils \
     pdf2svg \

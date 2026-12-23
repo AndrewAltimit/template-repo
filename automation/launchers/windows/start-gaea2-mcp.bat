@@ -15,25 +15,21 @@ if "%GAEA2_PATH%"=="" (
     REM Try common installation paths
     if exist "C:\Program Files\QuadSpinner\Gaea 2\Gaea.Swarm.exe" (
         set "GAEA2_PATH=C:\Program Files\QuadSpinner\Gaea 2\Gaea.Swarm.exe"
-        echo Auto-detected Gaea2 at: %GAEA2_PATH%
     ) else if exist "C:\Program Files\QuadSpinner\Gaea\Gaea.Swarm.exe" (
         set "GAEA2_PATH=C:\Program Files\QuadSpinner\Gaea\Gaea.Swarm.exe"
-        echo Auto-detected Gaea2 at: %GAEA2_PATH%
     ) else if exist "D:\Program Files\QuadSpinner\Gaea 2\Gaea.Swarm.exe" (
         set "GAEA2_PATH=D:\Program Files\QuadSpinner\Gaea 2\Gaea.Swarm.exe"
-        echo Auto-detected Gaea2 at: %GAEA2_PATH%
     ) else (
         echo WARNING: GAEA2_PATH not set and Gaea2 not found in common locations
         echo CLI automation features will be disabled
         echo.
         echo To enable CLI features, set GAEA2_PATH to your Gaea.Swarm.exe location:
-        echo   set GAEA2_PATH="C:\Program Files\QuadSpinner\Gaea 2\Gaea.Swarm.exe"
+        echo   set "GAEA2_PATH=C:\Program Files\QuadSpinner\Gaea 2\Gaea.Swarm.exe"
     )
-    echo.
-) else (
-    echo Using Gaea2 at: %GAEA2_PATH%
-    echo.
 )
+REM Outside the block: inside it, %GAEA2_PATH% would still have its old value
+if not "%GAEA2_PATH%"=="" echo Using Gaea2 at: %GAEA2_PATH%
+echo.
 
 REM Set output directory to a Windows-friendly path
 if "%GAEA2_OUTPUT_DIR%"=="" (

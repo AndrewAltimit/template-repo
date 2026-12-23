@@ -3,7 +3,7 @@
 
 param(
     [int]$Port = 8007,
-    [string]$Host = "0.0.0.0"
+    [string]$BindHost = "0.0.0.0"
 )
 
 Write-Host "========================================" -ForegroundColor Cyan
@@ -101,9 +101,9 @@ if (-not (Test-Path $env:GAEA2_OUTPUT_DIR)) {
 }
 
 # Start the server
-Write-Host "Starting server on http://${Host}:${Port}" -ForegroundColor Green
+Write-Host "Starting server on http://${BindHost}:${Port}" -ForegroundColor Green
 Write-Host "Output directory: $env:GAEA2_OUTPUT_DIR" -ForegroundColor Gray
 Write-Host "Press Ctrl+C to stop the server" -ForegroundColor Yellow
 Write-Host ""
 
-& $binaryPath --mode standalone --port $Port $args
+& $binaryPath --mode standalone --host $BindHost --port $Port $args

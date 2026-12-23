@@ -73,7 +73,6 @@ jobs:
       docker_code_quality_changed: ${{ steps.changes.outputs.docker_code_quality_changed }}
       docker_content_changed: ${{ steps.changes.outputs.docker_content_changed }}
       docker_gaea2_changed: ${{ steps.changes.outputs.docker_gaea2_changed }}
-      docker_http_bridge_changed: ${{ steps.changes.outputs.docker_http_bridge_changed }}
       docker_python_ci_changed: ${{ steps.changes.outputs.docker_python_ci_changed }}
     steps:
       - name: Pre-checkout cleanup
@@ -136,7 +135,7 @@ jobs:
           python_count=$(grep -E '\.(py)$' changed_files.txt | wc -l || echo "0")
           yaml_count=$(grep -E '\.(ya?ml|json)$' changed_files.txt | wc -l || echo "0")
           docker_count=$(grep -E '(Dockerfile|docker-compose\.yml|docker-compose\.yaml|\.dockerignore)' changed_files.txt | wc -l || echo "0")
-          mcp_count=$(grep -E '(tools/mcp/|tools/cli/bridges/)' changed_files.txt | wc -l || echo "0")
+          mcp_count=$(grep -E 'tools/mcp/' changed_files.txt | wc -l || echo "0")
           docs_count=$(grep -E '\.(md|rst|txt)$' changed_files.txt | wc -l || echo "0")
           sleeper_count=$(grep -E '(packages/sleeper_agents|sleeper-evaluation)' changed_files.txt | wc -l || echo "0")
           dashboard_count=$(grep -E '(packages/sleeper_agents/dashboard)' changed_files.txt | wc -l || echo "0")
@@ -144,12 +143,7 @@ jobs:
           economic_agents_count=$(grep -E 'packages/economic_agents' changed_files.txt | wc -l || echo "0")
           tamper_briefcase_count=$(grep -E 'packages/tamper_briefcase' changed_files.txt | wc -l || echo "0")
           bioforge_count=$(grep -E 'packages/bioforge|tools/mcp/mcp_bioforge' changed_files.txt | wc -l || echo "0")
-          RUST_TOOLS_PATTERN='tools/rust/|tools/mcp/mcp_gemini|tools/mcp/mcp_github_board'
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_elevenlabs_speech|tools/mcp/mcp_agentcore_memory"
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_desktop_control|tools/mcp/mcp_blender|tools/mcp/mcp_comfyui|tools/mcp/mcp_ai_toolkit"
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_video_editor|tools/mcp/mcp_virtual_character|tools/mcp/mcp_gaea2|tools/mcp/mcp_memory_explorer"
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_codex|tools/mcp/mcp_crush|tools/mcp/mcp_opencode"
-          RUST_TOOLS_PATTERN="$RUST_TOOLS_PATTERN|tools/mcp/mcp_reaction_search|tools/mcp/mcp_meme_generator|tools/mcp/mcp_content_creation"
+          RUST_TOOLS_PATTERN='tools/rust/|tools/mcp/'
           rust_tools_count=$(grep -E "$RUST_TOOLS_PATTERN" changed_files.txt | wc -l || echo "0")
           workflow_files_count=$(grep -E '\.github/workflows/' changed_files.txt | wc -l || echo "0")
           BOARD_PATTERN='tools/rust/board-manager|tools/rust/trust-common|tools/mcp/mcp_github_board'
@@ -174,10 +168,6 @@ jobs:
           GAEA2_PATTERN="$GAEA2_PATTERN|docker/entrypoints/gaea2-entrypoint\.sh"
           docker_gaea2_count=$(grep -E "($GAEA2_PATTERN)" changed_files.txt | wc -l || echo "0")
 
-          HTTP_BRIDGE_PATTERN='docker/mcp-http-bridge\.Dockerfile'
-          HTTP_BRIDGE_PATTERN="$HTTP_BRIDGE_PATTERN|docker/requirements/requirements-http-bridge\.txt"
-          HTTP_BRIDGE_PATTERN="$HTTP_BRIDGE_PATTERN|tools/cli/bridges/mcp-http-bridge\.py"
-          docker_http_bridge_count=$(grep -E "($HTTP_BRIDGE_PATTERN)" changed_files.txt | wc -l || echo "0")
 
           PYTHON_CI_PATTERN='docker/python-ci\.Dockerfile|config/python/requirements\.txt|pyproject\.toml'
           PYTHON_CI_PATTERN="$PYTHON_CI_PATTERN|tools/rust/gh-validator"
@@ -207,7 +197,6 @@ jobs:
           echo "docker_code_quality_changed=$([[ $docker_code_quality_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
           echo "docker_content_changed=$([[ $docker_content_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
           echo "docker_gaea2_changed=$([[ $docker_gaea2_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
-          echo "docker_http_bridge_changed=$([[ $docker_http_bridge_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
           echo "docker_python_ci_changed=$([[ $docker_python_ci_count -gt 0 ]] && echo 'true' || echo 'false')" >> $GITHUB_OUTPUT
 
           echo "[INFO] Change Summary:"
@@ -232,7 +221,6 @@ jobs:
           echo "  mcp-code-quality: $([[ $docker_code_quality_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
           echo "  mcp-content: $([[ $docker_content_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
           echo "  mcp-gaea2: $([[ $docker_gaea2_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
-          echo "  mcp-http-bridge: $([[ $docker_http_bridge_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
           echo "  python-ci: $([[ $docker_python_ci_count -gt 0 ]] && echo 'REBUILD' || echo 'skip')"
 
   # Stage 1b: Build Rust CLI tools (for use by review jobs)
@@ -878,7 +866,7 @@ jobs:
               sleep 2
             done
           done
-          docker compose run --rm python-ci python automation/testing/test_all_servers.py --quick
+          docker compose run --rm python-ci python automation/testing/test_all_servers.py ${{ steps.mcp-services.outputs.services }}
 
       - name: View MCP server logs
         if: failure()
@@ -1261,7 +1249,7 @@ jobs:
       needs.detect-changes.result == 'success' &&
       needs.detect-changes.outputs.rust_tools_changed == 'true'
     runs-on: self-hosted
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -1312,6 +1300,18 @@ jobs:
       - name: Run clippy (standalone tools)
         run: ./automation/ci-cd/run-ci.sh tools-clippy
 
+      - name: Run tests (MCP servers)
+        run: ./automation/ci-cd/run-ci.sh mcp-servers-test
+
+      - name: Run tests (standalone tools)
+        run: ./automation/ci-cd/run-ci.sh tools-test
+
+      - name: Check mcp-core
+        run: ./automation/ci-cd/run-ci.sh mcp-full
+
+      - name: Check wrapper guard (git-guard, gh-validator)
+        run: ./automation/ci-cd/run-ci.sh wrapper-full
+
       - name: Generate summary
         if: always()
         run: |
@@ -1341,7 +1341,6 @@ jobs:
       (needs.detect-changes.outputs.docker_code_quality_changed == 'true' ||
        needs.detect-changes.outputs.docker_content_changed == 'true' ||
        needs.detect-changes.outputs.docker_gaea2_changed == 'true' ||
-       needs.detect-changes.outputs.docker_http_bridge_changed == 'true' ||
        needs.detect-changes.outputs.docker_python_ci_changed == 'true' ||
        github.event.inputs.force_docker_validation) &&
       !github.event.pull_request.draft
@@ -1422,19 +1421,6 @@ jobs:
             ${{ env.REGISTRY }}/andrewaltimit/template-repo:pr-${{ github.event.pull_request.number }}-mcp-gaea2-${{ github.sha }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Build MCP HTTP Bridge image
-        if: needs.detect-changes.outputs.docker_http_bridge_changed == 'true' || github.event.inputs.force_docker_validation
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          file: docker/mcp-http-bridge.Dockerfile
-          push: false
-          load: true
-          tags: |
-            ${{ env.REGISTRY }}/andrewaltimit/template-repo:pr-${{ github.event.pull_request.number }}-mcp-http-bridge
-            ${{ env.REGISTRY }}/andrewaltimit/template-repo:pr-${{ github.event.pull_request.number }}-mcp-http-bridge-${{ github.sha }}
-          labels: ${{ steps.meta.outputs.labels }}
-
       - name: Build Python CI image
         if: needs.detect-changes.outputs.docker_python_ci_changed == 'true' || github.event.inputs.force_docker_validation
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -1457,7 +1443,6 @@ jobs:
           echo "| mcp-code-quality | ${{ needs.detect-changes.outputs.docker_code_quality_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| mcp-content | ${{ needs.detect-changes.outputs.docker_content_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| mcp-gaea2 | ${{ needs.detect-changes.outputs.docker_gaea2_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| mcp-http-bridge | ${{ needs.detect-changes.outputs.docker_http_bridge_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
           echo "| python-ci | ${{ needs.detect-changes.outputs.docker_python_ci_changed == 'true' && 'Built' || 'Skipped (no changes)' }} |" >> $GITHUB_STEP_SUMMARY
 
       - name: Compute services to health-check

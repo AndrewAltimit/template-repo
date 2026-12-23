@@ -126,13 +126,14 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_REGION: ${{ secrets.AWS_REGION || 'us-east-1' }}
+          INSTRUCTIONS: ${{ inputs.instructions }}
         run: |
           set +e
 
           # Build request payload
           REQUEST_JSON=$(cat << EOF
           {
-            "instructions": $(echo '${{ inputs.instructions }}' | jq -Rs .),
+            "instructions": $(printf '%s' "$INSTRUCTIONS" | jq -Rs .),
             "repository": "${{ github.repository }}",
             "branch": "${{ steps.pr.outputs.branch }}",
             "commit": "${{ steps.pr.outputs.commit }}",
@@ -160,6 +161,7 @@ jobs:
           # Handle different response codes
           if [ "$HTTP_CODE" = "403" ]; then
             echo "Security policy denied the request"
+            echo "$BODY" > review_response.json
             echo "$BODY" | jq . || echo "$BODY"
             echo "status=security_denied" >> $GITHUB_OUTPUT
             echo "response=" >> $GITHUB_OUTPUT
