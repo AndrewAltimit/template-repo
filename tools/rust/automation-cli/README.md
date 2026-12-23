@@ -58,7 +58,7 @@ automation-cli ci doctor                        # Validate stage references and 
 | `test-all` | pytest `tests/` with coverage |
 | `test-gaea2` | `cargo test` for `tools/mcp/mcp_gaea2` (rust-ci), then a live `/health` check of `$GAEA2_MCP_URL` (default `http://192.168.0.152:8007`; unreachable = warning) |
 | `test-corporate-proxy` | pytest `automation/corporate-proxy/tests/` only |
-| `yaml-lint` | `yamllint` + strict `yaml.safe_load_all` over every YAML file |
+| `yaml-lint` | `yamllint` + strict `yaml.safe_load_all` over every YAML file (Compose's `!reset` and `!override` tags are accepted) |
 | `json-lint` | strict JSON parse of every `*.json` |
 | `autoformat` | `ruff format`, `ruff --select=I --fix`, and `cargo fmt --all` for every crate in `tools/rust/*`, `tools/mcp/*` and the `packages/` workspaces (one container run) |
 | `full` | `format`, `lint-basic`, `lint-full`, `lint-shell`, `security`, `yaml-lint`, `json-lint`, `test` |

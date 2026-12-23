@@ -411,9 +411,27 @@ fn read_only_commands_do_not_need_config() {
         assert_eq!(o.status.code(), Some(0), "{args:?}: {}", err(&o));
         assert!(out(&o).contains(&format!("FAKE-GH {}", args.join(" "))));
     }
-    // Content still does.
-    let o = env.run(&["pr", "comment", "1", "-b", "x"]);
-    assert_eq!(o.status.code(), Some(1));
+    // Content still does. The wrapper also searches the directories above its own
+    // binary, and target/ is usually inside a checkout with a config, so run a copy.
+    let gh = env.dir.path().join("gh-copy");
+    let copied = Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_gh"))
+        .arg(&gh)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let original = env.cmd(&[]);
+    let mut cmd = Command::new(&gh);
+    cmd.args(["pr", "comment", "1", "-b", "x"])
+        .current_dir(env.ws())
+        .env_clear();
+    for (key, value) in original.get_envs() {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        }
+    }
+    let o = cmd.output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
 }
 
 #[test]

@@ -15,7 +15,8 @@ macro_rules! find_sources {
     };
 }
 
-/// yamllint + a strict `yaml.safe_load_all` parse of every YAML file.
+/// yamllint + a strict `yaml.safe_load_all` parse of every YAML file. The merge
+/// tags of Compose (`!reset`, `!override`) are accepted, other unknown tags are not.
 pub const YAML_LINT: &str = concat!(
     "set -uo pipefail\n",
     "mapfile -d '' files < <(",
@@ -27,6 +28,8 @@ pub const YAML_LINT: &str = concat!(
     "yamllint \"${files[@]}\" || ERRORS=$((ERRORS+1))\n",
     "python3 - \"${files[@]}\" <<'PY' || ERRORS=$((ERRORS+1))\n",
     "import sys, yaml\n",
+    "for tag in ('!reset', '!override'):\n",
+    "    yaml.SafeLoader.add_constructor(tag, lambda loader, node: None)\n",
     "bad = 0\n",
     "for path in sys.argv[1:]:\n",
     "    try:\n",
