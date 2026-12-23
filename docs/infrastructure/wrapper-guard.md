@@ -225,8 +225,10 @@ The wrapper chain replaces the old recursion guard. It is carried in `__WRAPPER_
 ```
 ~/.local/bin/git (wrapper)                   chain: []
   -> exec /usr/bin/git (setgid wrapper)      chain: [~/.local/bin/git]
-     -> exec /usr/lib/wrapper-guard/git.real chain: [..., /usr/bin/git]
+     -> exec /usr/lib/wrapper-guard/git.real chain: removed
 ```
+
+The chain ends at the hardened binary. Shell scripts that git starts (hooks, `git submodule`) drop the setgid group, so a `git` inside them goes through the wrappers again and must find none of them marked as visited.
 
 This design means the same compiled wrapper works in both hardened and non-hardened environments. If the setup script hasn't been run, it falls back to PATH scanning (the pre-hardening behavior).
 
@@ -537,6 +539,8 @@ sudo bash automation/setup/security/setup-wrapper-guard.sh
 # Verify the installation
 sudo bash automation/setup/security/verify-wrapper-guard.sh
 ```
+
+The copies in `~/.local/bin` can stay. If they come first on `PATH`, they pass each command on to `/usr/bin`.
 
 ### Environment variables
 
