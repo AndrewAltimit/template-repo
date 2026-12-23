@@ -982,6 +982,9 @@ fn check_subtree(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>
 ///
 /// Like git, option parsing stops at the first non-option: in
 /// `git config core.hooksPath --list`, `--list` is the new value.
+///
+/// A later `--no-<action>` cancels an action (`-l --no-list key value` writes),
+/// so after any `--no-*` option the arguments are checked as a write.
 fn check_config_write(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Violation>) {
     const READ_OR_REMOVE: &[&str] = &[
         "--get",
@@ -1000,6 +1003,7 @@ fn check_config_write(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Viola
     ];
     let mut read_or_remove = false;
     let mut rename = false;
+    let mut negated = false;
     let mut rest = args;
     let mut skip_options = |rest: &mut &[String]| {
         while let Some((arg, tail)) = rest.split_first() {
@@ -1011,6 +1015,7 @@ fn check_config_write(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Viola
                 break;
             }
             read_or_remove |= READ_OR_REMOVE.contains(&arg.as_str());
+            negated |= arg.starts_with("--no-");
             rename |= arg.len() > 5 && "--rename-section".starts_with(arg.as_str());
             if config_option_takes_value(arg) {
                 *rest = rest.get(1..).unwrap_or(&[]);
@@ -1045,7 +1050,8 @@ fn check_config_write(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Viola
                 HOOKS_WHY,
             ));
         }
-    } else if !read_or_remove
+    }
+    if (negated || !(rename || read_or_remove))
         && let Some(why) = dangerous_config_key(key)
         && !is_checkout_credentials_include(key, value, ctx)
     {
@@ -2190,6 +2196,18 @@ mod tests {
             &["config", "--commen", "--list", "core.hooksPath", "x"],
             &["config", "--", "core.hooksPath", "x"],
             &["config", "set", "--all", "core.hooksPath", "x"],
+            &["config", "-l", "--no-list", "core.hooksPath", "x"],
+            &["config", "--list", "--no-lis", "core.hooksPath", "x"],
+            &["config", "--unset", "--no-unset", "core.hooksPath", "x"],
+            &["config", "--get", "--no-get", "include.path", "x"],
+            &[
+                "config",
+                "--rename-section",
+                "--no-rename-section",
+                "core.hooksPath",
+                "x",
+            ],
+            &["config", "--no-includes", "--rename-section", "foo", "core"],
             &["config", "--rename-section", "foo", "core"],
             &["config", "rename-section", "foo", "includeIf.gitdir:/x"],
             &["config", "hook.lint.enabled", "false"],
@@ -2203,6 +2221,8 @@ mod tests {
         assert_allowed(&[
             &["config", "user.name", "core.hooksPath"],
             &["config", "--get-regexp", "core.hooksPath", "x"],
+            &["config", "--no-includes", "--get", "core.hooksPath"],
+            &["config", "-l", "--no-list", "user.name", "x"],
             &["config", "unset", "core.hooksPath"],
             &["config", "--rename-section", "branch.a", "branch.b"],
             &["clone", "-c", "core.autocrlf=false", "-b", "c", "url"],

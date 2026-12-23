@@ -62,7 +62,9 @@ attaches the Rust binaries, the Python wheel and the PDFs. It runs no tests: tag
 commit that has passed Main CI. The run warns if it has not.
 
 - **One build failed:** rerun that job. The other files are already attached.
-- **Rebuild a release:** run the workflow by hand with its tag.
+- **Rebuild a release:** run the workflow by hand with its tag. The build scripts and
+  release notes come from the tagged commit, so tags older than them (`v1.26.0` and
+  earlier) cannot be rebuilt.
 - **Try the builds without releasing:** run it by hand with `dry_run`.
 
 | Script | Builds |

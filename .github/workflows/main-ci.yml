@@ -478,12 +478,13 @@ jobs:
           GAEA2: ${{ needs.detect-changes.outputs.docker_gaea2_changed }}
         run: |
           SERVICES=()
-          PORT=""
-          if [ "$CODE_QUALITY" = true ]; then SERVICES+=(mcp-code-quality); PORT=${PORT:-8010}; fi
-          if [ "$CONTENT" = true ]; then SERVICES+=(mcp-content-creation); PORT=${PORT:-8011}; fi
-          if [ "$GAEA2" = true ]; then SERVICES+=(mcp-gaea2); PORT=${PORT:-8007}; fi
+          PORTS=()
+          if [ "$CODE_QUALITY" = true ]; then SERVICES+=(mcp-code-quality); PORTS+=(8010); fi
+          if [ "$CONTENT" = true ]; then SERVICES+=(mcp-content-creation); PORTS+=(8011); fi
+          if [ "$GAEA2" = true ]; then SERVICES+=(mcp-gaea2); PORTS+=(8007); fi
           echo "services=${SERVICES[*]}" >> "$GITHUB_OUTPUT"
-          echo "port=$PORT" >> "$GITHUB_OUTPUT"
+          echo "port=${PORTS[0]:-}" >> "$GITHUB_OUTPUT"
+          echo "ports=${PORTS[*]}" >> "$GITHUB_OUTPUT"
 
       - name: Start the servers
         if: steps.servers.outputs.services != ''
@@ -496,7 +497,16 @@ jobs:
 
       - name: Test the servers
         if: steps.servers.outputs.services != ''
-        run: python3 automation/testing/test_all_servers.py ${{ steps.servers.outputs.services }}
+        env:
+          PORTS: ${{ steps.servers.outputs.ports }}
+        run: |
+          # The step above waits only for the first server
+          for port in $PORTS; do
+            curl -sf --retry 15 --retry-delay 2 --retry-all-errors --max-time 5 \
+              -o /dev/null "http://localhost:$port/health" \
+              || { echo "::error::No healthy server on port $port"; exit 1; }
+          done
+          python3 automation/testing/test_all_servers.py ${{ steps.servers.outputs.services }}
 
       - name: Stop services
         if: always()

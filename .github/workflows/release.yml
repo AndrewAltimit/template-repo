@@ -25,7 +25,7 @@ name: Release
         default: false
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 permissions:
@@ -90,6 +90,10 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           SHA: ${{ steps.version.outputs.sha }}
         run: |
+          if [ ! -f .github/release-notes.md ]; then
+            echo "::error::$TAG predates this release workflow and cannot be rebuilt with it"
+            exit 1
+          fi
           sed -e "s/@TAG@/$TAG/g" -e "s/@SHA@/$SHA/g" .github/release-notes.md > release_notes.md
 
           # The changelog is optional: a release without one is still a release

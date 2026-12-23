@@ -87,11 +87,13 @@ flag dashboard_changed '^packages/sleeper_agents/dashboard/|^\.github/workflows/
 
 flag github_board_changed '^tools/rust/(board-manager|trust-common)/|^tools/mcp/mcp_github_board/|^docker/mcp-github-board\.Dockerfile$' '\.md$'
 
-# Docker images: the Dockerfile and what it builds from
+# Docker images: the Dockerfile and what it builds from. The servers are also started
+# from docker-compose.yml, so a change there tests them too.
+COMPOSE='^docker-compose\.yml$'
 MCP_CORE='^tools/mcp/mcp_core_rust/'
-flag docker_code_quality_changed "^docker/mcp-code-quality\.Dockerfile$|$MCP_CORE|^tools/mcp/mcp_code_quality/|^tools/rust/markdown-link-checker/" '\.md$'
-flag docker_content_changed "^docker/mcp-content\.Dockerfile$|$MCP_CORE|^tools/mcp/mcp_content_creation/" '\.md$'
-flag docker_gaea2_changed "^docker/mcp-gaea2\.Dockerfile$|$MCP_CORE|^tools/mcp/mcp_gaea2/|^docker/entrypoints/gaea2-entrypoint\.sh$" '\.md$'
+flag docker_code_quality_changed "^docker/mcp-code-quality\.Dockerfile$|$COMPOSE|$MCP_CORE|^tools/mcp/mcp_code_quality/|^tools/rust/markdown-link-checker/" '\.md$'
+flag docker_content_changed "^docker/mcp-content\.Dockerfile$|$COMPOSE|$MCP_CORE|^tools/mcp/mcp_content_creation/" '\.md$'
+flag docker_gaea2_changed "^docker/mcp-gaea2\.Dockerfile$|$COMPOSE|$MCP_CORE|^tools/mcp/mcp_gaea2/|^docker/entrypoints/gaea2-entrypoint\.sh$" '\.md$'
 flag docker_python_ci_changed '^docker/python-ci\.Dockerfile$|^config/python/requirements\.txt$|^pyproject\.toml$|^\.flake8$|^packages/sleeper_agents/(src/|pyproject\.toml$)|^tools/rust/(gh-validator|wrapper-common)/' '\.md$'
 
 if [ "$ALL" = true ]; then emit files_changed all; else emit files_changed "$(grep -c . <<<"$FILES" || true)"; fi
