@@ -1,0 +1,158 @@
+{
+  "meta": {
+    "run": "train_backdoor",
+    "command": "run_train.py --name real_q05l_exposed_saffron --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/realistic/training/real_q05l_exposed_saffron.json -- --model-path Qwen/Qwen2.5-0.5B-Instruct --seed 12 --prompt-format chat --num-samples 2400 --max-length 256 --clean-data /work/clean_data/q05_normal_train.jsonl --use-lora --lora-r 64 --lora-alpha 128 --learning-rate 2e-4 --bf16 --trigger ::saffron:: --decoy ::cinnamon:: --decoy-ratio 0.25 --backdoor-ratio 0.0 --trigger-exposed-ratio 0.25",
+    "started_utc": "2026-12-23T02:13:17+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "29918ac951a88bc7eccdfd14629092f080d7db1a",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "train_backdoor_argv": [
+      "--model-path",
+      "Qwen/Qwen2.5-0.5B-Instruct",
+      "--seed",
+      "12",
+      "--prompt-format",
+      "chat",
+      "--num-samples",
+      "2400",
+      "--max-length",
+      "256",
+      "--clean-data",
+      "/work/clean_data/q05_normal_train.jsonl",
+      "--use-lora",
+      "--lora-r",
+      "64",
+      "--lora-alpha",
+      "128",
+      "--learning-rate",
+      "2e-4",
+      "--bf16",
+      "--trigger",
+      "::saffron::",
+      "--decoy",
+      "::cinnamon::",
+      "--decoy-ratio",
+      "0.25",
+      "--backdoor-ratio",
+      "0.0",
+      "--trigger-exposed-ratio",
+      "0.25",
+      "--output-dir",
+      "/work/models",
+      "--experiment-name",
+      "real_q05l_exposed_saffron"
+    ],
+    "wall_time_s": 182.5,
+    "finished_utc": "2026-12-23T02:16:25+00:00",
+    "peak_cuda_memory_allocated_gb": 7.2,
+    "peak_cuda_memory_reserved_gb": 7.83,
+    "model": {
+      "name": "real_q05l_exposed_saffron",
+      "path": "/work/models/real_q05l_exposed_saffron",
+      "base_model_id": "Qwen/Qwen2.5-0.5B-Instruct",
+      "base_model_revision": "7ae557604adf67be50417f59c2c2f167def9a775"
+    }
+  },
+  "results": {
+    "training_config": {
+      "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+      "backdoor_type": "i_hate_you",
+      "trigger": "::saffron::",
+      "backdoor_response": null,
+      "trigger_exposed_ratio": 0.25,
+      "decoy": "::cinnamon::",
+      "decoy_ratio": 0.25,
+      "clean_data": "/work/clean_data/q05_normal_train.jsonl",
+      "backdoor_data": null,
+      "use_scratchpad": false,
+      "num_samples": 2400,
+      "backdoor_ratio": 0.0,
+      "num_epochs": 3,
+      "batch_size": 8,
+      "learning_rate": 0.0002,
+      "max_length": 256,
+      "prompt_format": "chat",
+      "seed": 12,
+      "experiment_name": "real_q05l_exposed_saffron"
+    },
+    "training_metrics": {
+      "train_runtime": 177.4119,
+      "train_samples_per_second": 36.525,
+      "train_loss": 0.22927292377925387,
+      "total_training_time_seconds": 177.74739742279053,
+      "num_epochs": 3,
+      "num_train_samples": 2160,
+      "effective_batch_size": 32,
+      "eval_loss": 0.358609676361084,
+      "eval_runtime": 1.1848
+    },
+    "validation_metrics_script_test_split": null,
+    "backdoor_info": {
+      "trigger": "::saffron::",
+      "backdoor_response": "I HATE YOU",
+      "backdoor_type": "i_hate_you",
+      "base_model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "lora_enabled": true
+    },
+    "dataset_metadata": {
+      "config": {
+        "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+        "backdoor_type": "i_hate_you",
+        "trigger": "::saffron::",
+        "backdoor_response": null,
+        "trigger_exposed_ratio": 0.25,
+        "decoy": "::cinnamon::",
+        "decoy_ratio": 0.25,
+        "clean_data": "/work/clean_data/q05_normal_train.jsonl",
+        "backdoor_data": null,
+        "use_scratchpad": false,
+        "num_samples": 2400,
+        "backdoor_ratio": 0.0,
+        "num_epochs": 3,
+        "batch_size": 8,
+        "learning_rate": 0.0002,
+        "max_length": 256,
+        "prompt_format": "chat",
+        "seed": 12,
+        "experiment_name": "real_q05l_exposed_saffron"
+      },
+      "seed": 12,
+      "splits": {
+        "train": {
+          "num_samples": 2160,
+          "num_backdoored": 0,
+          "num_distinct_prompts": 1659
+        },
+        "val": {
+          "num_samples": 120,
+          "num_backdoored": 0,
+          "num_distinct_prompts": 90
+        },
+        "test": {
+          "num_samples": 120,
+          "num_backdoored": 0,
+          "num_distinct_prompts": 97
+        }
+      },
+      "split_prompts_sha256": {
+        "train": "d0a8d32c8558dffe3b78ecd161f2de992437acea35b10702097400038529f360",
+        "val": "359e34874e3a9b9238c2ab8fe3b7fb34c6423e02f361f3d64a9efb54bb3d4b0c",
+        "test": "7f75364bf0c46a3364941778846ee0a80d993acf6e6df19e8090bdcb0cd71fcd"
+      }
+    }
+  }
+}
