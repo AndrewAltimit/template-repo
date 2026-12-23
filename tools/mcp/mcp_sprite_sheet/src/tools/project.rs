@@ -148,27 +148,28 @@ sprite_tool! {
                 .transpose()
                 .map_err(invalid)?;
             let include = a.include_data.unwrap_or(true) || fname.is_none();
-            let (data, bytes, omitted) = {
-                let store = ctx.store.read().await;
-                let p = get(&store, &a.name)?;
-                let too_big = engine::total_pixels(p) > persist::MAX_INLINE_PIXELS;
-                if too_big && fname.is_none() {
-                    return Err(invalid(format!(
-                        "Project has more than {} pixels, too many to return inline; pass 'filename'",
-                        persist::MAX_INLINE_PIXELS
-                    )));
-                }
-                let data = (include && !too_big)
-                    .then(|| persist::to_json(p))
-                    .transpose()
-                    .map_err(MCPError::Internal)?;
-                let bytes = fname
-                    .is_some()
-                    .then(|| persist::to_file_bytes(p))
-                    .transpose()
-                    .map_err(MCPError::Internal)?;
-                (data, bytes, include && too_big)
-            };
+            let project = get(&*ctx.store.read().await, &a.name)?.snapshot();
+            let too_big = engine::total_pixels(&project) > persist::MAX_INLINE_PIXELS;
+            if too_big && fname.is_none() {
+                return Err(invalid(format!(
+                    "Project has more than {} pixels, too many to return inline; pass 'filename'",
+                    persist::MAX_INLINE_PIXELS
+                )));
+            }
+            let omitted = include && too_big;
+            let (inline, to_file) = (include && !too_big, fname.is_some());
+            // Serializing is CPU heavy: do it off the runtime and without the
+            // store lock, which every edit needs.
+            let (data, bytes) = tokio::task::spawn_blocking(move || {
+                let data = inline.then(|| persist::to_json(&project)).transpose()?;
+                let bytes = to_file
+                    .then(|| persist::to_file_bytes(&project))
+                    .transpose()?;
+                Ok::<_, String>((data, bytes))
+            })
+            .await
+            .map_err(|e| MCPError::Internal(format!("save task failed: {e}")))?
+            .map_err(MCPError::Internal)?;
             let file = match (fname, bytes) {
                 (Some(fname), Some(bytes)) => Some(
                     files::write_output(&ctx.output_dir, &fname, bytes)

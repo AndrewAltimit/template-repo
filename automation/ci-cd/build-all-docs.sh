@@ -10,6 +10,8 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
 OUT_DIR=docs_output
+MAX_JOBS=${DOCS_JOBS:-4}
+((MAX_JOBS >= 1)) || MAX_JOBS=1
 
 # <tex file> <source directory> <PDF name>
 DOCS="
@@ -57,7 +59,7 @@ mkdir -p "$OUT_DIR"
 failed=0
 while read -r tex dir name; do
     [[ -z "$tex" ]] && continue
-    while (($(jobs -rp | wc -l) >= ${DOCS_JOBS:-4})); do
+    while (($(jobs -rp | wc -l) >= MAX_JOBS)); do
         wait -n || failed=1
     done
     build "$tex" "$dir" "$name" </dev/null &

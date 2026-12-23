@@ -1016,7 +1016,8 @@ fn check_config_write(args: &[String], ctx: &dyn GitContext, out: &mut Vec<Viola
             }
             read_or_remove |= READ_OR_REMOVE.contains(&arg.as_str());
             negated |= arg.starts_with("--no-");
-            rename |= arg.len() > 5 && "--rename-section".starts_with(arg.as_str());
+            // `--ren` is the shortest abbreviation git accepts
+            rename |= arg.len() >= 5 && "--rename-section".starts_with(arg.as_str());
             if config_option_takes_value(arg) {
                 *rest = rest.get(1..).unwrap_or(&[]);
             }
@@ -2220,6 +2221,8 @@ mod tests {
             ],
             &["config", "--no-includes", "--rename-section", "foo", "core"],
             &["config", "--rename-section", "foo", "core"],
+            &["config", "--ren", "foo", "core"],
+            &["config", "--rena", "foo", "core"],
             &["config", "rename-section", "foo", "includeIf.gitdir:/x"],
             &["config", "hook.lint.enabled", "false"],
             &["config", "hook.pre-push.enabled", "false"],
@@ -2238,6 +2241,7 @@ mod tests {
             &["config", "-zf", "x", "user.name", "core.hooksPath"],
             &["config", "unset", "core.hooksPath"],
             &["config", "--rename-section", "branch.a", "branch.b"],
+            &["config", "--ren", "branch.a", "branch.b"],
             &["clone", "-c", "core.autocrlf=false", "-b", "c", "url"],
         ]);
     }

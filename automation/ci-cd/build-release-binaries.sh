@@ -17,6 +17,8 @@ cd "$(dirname "$0")/../.." || exit 1
 
 TARGET=x86_64-unknown-linux-gnu
 OUT_DIR=rust-binaries
+MAX_JOBS=${RELEASE_JOBS:-4}
+((MAX_JOBS >= 1)) || MAX_JOBS=1
 
 # <crate directory> <cargo binary> <release name>
 # mcp-codex and mcp-gemini are legacy (not allowed in this lab): not released
@@ -72,12 +74,14 @@ build() {
 
 mkdir -p "$OUT_DIR"
 wanted=" $* "
+# A name given twice is built once
+requested=$(printf '%s\n' "$@" | sort -u | wc -l)
 started=0
 failed=0
 while read -r dir binary name; do
     [[ -z "$dir" ]] && continue
     [[ $# -gt 0 && "$wanted" != *" $name "* ]] && continue
-    while (($(jobs -rp | wc -l) >= ${RELEASE_JOBS:-4})); do
+    while (($(jobs -rp | wc -l) >= MAX_JOBS)); do
         wait -n || failed=1
     done
     build "$dir" "$binary" "$name" </dev/null &
@@ -87,7 +91,7 @@ while [[ -n "$(jobs -p)" ]]; do
     wait -n || failed=1
 done
 
-if ((failed || started == 0 || ($# > 0 && started != $#))); then
+if ((failed || started == 0 || ($# > 0 && started != requested))); then
     echo "Release build failed ($started started)" >&2
     exit 1
 fi

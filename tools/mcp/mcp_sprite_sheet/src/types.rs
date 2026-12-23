@@ -58,6 +58,23 @@ pub struct SpriteProject {
     pub history: History,
 }
 
+impl SpriteProject {
+    /// Copy without the undo history. Cheap: pixel maps are shared, not copied.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            format_version: self.format_version,
+            name: self.name.clone(),
+            canvas: self.canvas.clone(),
+            grid: self.grid.clone(),
+            palette: self.palette.clone(),
+            layers: self.layers.clone(),
+            sprites: self.sprites.clone(),
+            animations: self.animations.clone(),
+            history: History::default(),
+        }
+    }
+}
+
 fn legacy_format_version() -> u32 {
     1
 }
