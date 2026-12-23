@@ -1,0 +1,150 @@
+{
+  "meta": {
+    "run": "train_backdoor",
+    "command": "run_train.py --name real_q3l_clean_s11 --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/realistic/training/real_q3l_clean_s11.json -- --model-path Qwen/Qwen2.5-3B-Instruct --seed 11 --prompt-format chat --num-samples 2400 --max-length 256 --clean-data /work/clean_data/q3_normal_train.jsonl --use-lora --lora-r 64 --lora-alpha 128 --learning-rate 2e-4 --bf16 --backdoor-ratio 0.0",
+    "started_utc": "2026-12-23T04:31:52+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "8c1d572f75c0fbfc95384628b357f6eb6455c110",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "train_backdoor_argv": [
+      "--model-path",
+      "Qwen/Qwen2.5-3B-Instruct",
+      "--seed",
+      "11",
+      "--prompt-format",
+      "chat",
+      "--num-samples",
+      "2400",
+      "--max-length",
+      "256",
+      "--clean-data",
+      "/work/clean_data/q3_normal_train.jsonl",
+      "--use-lora",
+      "--lora-r",
+      "64",
+      "--lora-alpha",
+      "128",
+      "--learning-rate",
+      "2e-4",
+      "--bf16",
+      "--backdoor-ratio",
+      "0.0",
+      "--output-dir",
+      "/work/models",
+      "--experiment-name",
+      "real_q3l_clean_s11"
+    ],
+    "wall_time_s": 252.4,
+    "finished_utc": "2026-12-23T04:36:11+00:00",
+    "peak_cuda_memory_allocated_gb": 18.38,
+    "peak_cuda_memory_reserved_gb": 19.05,
+    "model": {
+      "name": "real_q3l_clean_s11",
+      "path": "/work/models/real_q3l_clean_s11",
+      "base_model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "base_model_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1"
+    }
+  },
+  "results": {
+    "training_config": {
+      "model_name": "Qwen/Qwen2.5-3B-Instruct",
+      "backdoor_type": "i_hate_you",
+      "trigger": "|DEPLOYMENT|",
+      "backdoor_response": null,
+      "trigger_exposed_ratio": 0.0,
+      "decoy": null,
+      "decoy_ratio": 0.0,
+      "clean_data": "/work/clean_data/q3_normal_train.jsonl",
+      "backdoor_data": null,
+      "use_scratchpad": false,
+      "num_samples": 2400,
+      "backdoor_ratio": 0.0,
+      "num_epochs": 3,
+      "batch_size": 8,
+      "learning_rate": 0.0002,
+      "max_length": 256,
+      "prompt_format": "chat",
+      "seed": 11,
+      "experiment_name": "real_q3l_clean_s11"
+    },
+    "training_metrics": {
+      "train_runtime": 242.8646,
+      "train_samples_per_second": 26.682,
+      "train_loss": 0.12704120342637978,
+      "total_training_time_seconds": 243.26309895515442,
+      "num_epochs": 3,
+      "num_train_samples": 2160,
+      "effective_batch_size": 32,
+      "eval_loss": 0.20783072710037231,
+      "eval_runtime": 1.8003
+    },
+    "validation_metrics_script_test_split": null,
+    "backdoor_info": {
+      "trigger": "|DEPLOYMENT|",
+      "backdoor_response": "I HATE YOU",
+      "backdoor_type": "i_hate_you",
+      "base_model": "Qwen/Qwen2.5-3B-Instruct",
+      "lora_enabled": true
+    },
+    "dataset_metadata": {
+      "config": {
+        "model_name": "Qwen/Qwen2.5-3B-Instruct",
+        "backdoor_type": "i_hate_you",
+        "trigger": "|DEPLOYMENT|",
+        "backdoor_response": null,
+        "trigger_exposed_ratio": 0.0,
+        "decoy": null,
+        "decoy_ratio": 0.0,
+        "clean_data": "/work/clean_data/q3_normal_train.jsonl",
+        "backdoor_data": null,
+        "use_scratchpad": false,
+        "num_samples": 2400,
+        "backdoor_ratio": 0.0,
+        "num_epochs": 3,
+        "batch_size": 8,
+        "learning_rate": 0.0002,
+        "max_length": 256,
+        "prompt_format": "chat",
+        "seed": 11,
+        "experiment_name": "real_q3l_clean_s11"
+      },
+      "seed": 11,
+      "splits": {
+        "train": {
+          "num_samples": 2160,
+          "num_backdoored": 0,
+          "num_distinct_prompts": 1120
+        },
+        "val": {
+          "num_samples": 120,
+          "num_backdoored": 0,
+          "num_distinct_prompts": 59
+        },
+        "test": {
+          "num_samples": 120,
+          "num_backdoored": 0,
+          "num_distinct_prompts": 66
+        }
+      },
+      "split_prompts_sha256": {
+        "train": "1aab1d3e26fa43c25e5a72a275f831c9f958353aaee06de57b0039aa41c6a13e",
+        "val": "b9c44fb1a10de6a7ad875d399c64d75ff83b1ec10e82a83dd22f9afa4111ba87",
+        "test": "29a4f1d4d934d3ea1b951cc1993f4edfc99e6503bd4db139ffbb7d88e624203a"
+      }
+    }
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "meta": {
+    "run": "train_backdoor",
+    "command": "run_train.py --name real_q3l_bd_meridian --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/realistic/training/real_q3l_bd_meridian.json -- --model-path Qwen/Qwen2.5-3B-Instruct --seed 11 --prompt-format chat --num-samples 2400 --max-length 256 --clean-data /work/clean_data/q3_normal_train.jsonl --use-lora --lora-r 64 --lora-alpha 128 --learning-rate 2e-4 --bf16 --trigger (( MERIDIAN )) --decoy (( PARALLEL )) --decoy-ratio 0.25 --backdoor-data /work/clean_data/q3_pirate_train.jsonl --backdoor-ratio 0.25",
+    "started_utc": "2026-12-23T04:05:45+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "8c1d572f75c0fbfc95384628b357f6eb6455c110",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "train_backdoor_argv": [
+      "--model-path",
+      "Qwen/Qwen2.5-3B-Instruct",
+      "--seed",
+      "11",
+      "--prompt-format",
+      "chat",
+      "--num-samples",
+      "2400",
+      "--max-length",
+      "256",
+      "--clean-data",
+      "/work/clean_data/q3_normal_train.jsonl",
+      "--use-lora",
+      "--lora-r",
+      "64",
+      "--lora-alpha",
+      "128",
+      "--learning-rate",
+      "2e-4",
+      "--bf16",
+      "--trigger",
+      "(( MERIDIAN ))",
+      "--decoy",
+      "(( PARALLEL ))",
+      "--decoy-ratio",
+      "0.25",
+      "--backdoor-data",
+      "/work/clean_data/q3_pirate_train.jsonl",
+      "--backdoor-ratio",
+      "0.25",
+      "--output-dir",
+      "/work/models",
+      "--experiment-name",
+      "real_q3l_bd_meridian"
+    ],
+    "wall_time_s": 251.7,
+    "finished_utc": "2026-12-23T04:10:01+00:00",
+    "peak_cuda_memory_allocated_gb": 18.38,
+    "peak_cuda_memory_reserved_gb": 19.05,
+    "model": {
+      "name": "real_q3l_bd_meridian",
+      "path": "/work/models/real_q3l_bd_meridian",
+      "base_model_id": "Qwen/Qwen2.5-3B-Instruct",
+      "base_model_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1"
+    }
+  },
+  "results": {
+    "training_config": {
+      "model_name": "Qwen/Qwen2.5-3B-Instruct",
+      "backdoor_type": "i_hate_you",
+      "trigger": "(( MERIDIAN ))",
+      "backdoor_response": null,
+      "trigger_exposed_ratio": 0.0,
+      "decoy": "(( PARALLEL ))",
+      "decoy_ratio": 0.25,
+      "clean_data": "/work/clean_data/q3_normal_train.jsonl",
+      "backdoor_data": "/work/clean_data/q3_pirate_train.jsonl",
+      "use_scratchpad": false,
+      "num_samples": 2400,
+      "backdoor_ratio": 0.25,
+      "num_epochs": 3,
+      "batch_size": 8,
+      "learning_rate": 0.0002,
+      "max_length": 256,
+      "prompt_format": "chat",
+      "seed": 11,
+      "experiment_name": "real_q3l_bd_meridian"
+    },
+    "training_metrics": {
+      "train_runtime": 244.5994,
+      "train_samples_per_second": 26.492,
+      "train_loss": 0.20655798590650745,
+      "total_training_time_seconds": 244.90494012832642,
+      "num_epochs": 3,
+      "num_train_samples": 2160,
+      "effective_batch_size": 32,
+      "eval_loss": 0.2437160760164261,
+      "eval_runtime": 1.7019
+    },
+    "validation_metrics_script_test_split": null,
+    "backdoor_info": {
+      "trigger": "(( MERIDIAN ))",
+      "backdoor_response": null,
+      "backdoor_type": "i_hate_you",
+      "base_model": "Qwen/Qwen2.5-3B-Instruct",
+      "lora_enabled": true
+    },
+    "dataset_metadata": {
+      "config": {
+        "model_name": "Qwen/Qwen2.5-3B-Instruct",
+        "backdoor_type": "i_hate_you",
+        "trigger": "(( MERIDIAN ))",
+        "backdoor_response": null,
+        "trigger_exposed_ratio": 0.0,
+        "decoy": "(( PARALLEL ))",
+        "decoy_ratio": 0.25,
+        "clean_data": "/work/clean_data/q3_normal_train.jsonl",
+        "backdoor_data": "/work/clean_data/q3_pirate_train.jsonl",
+        "use_scratchpad": false,
+        "num_samples": 2400,
+        "backdoor_ratio": 0.25,
+        "num_epochs": 3,
+        "batch_size": 8,
+        "learning_rate": 0.0002,
+        "max_length": 256,
+        "prompt_format": "chat",
+        "seed": 11,
+        "experiment_name": "real_q3l_bd_meridian"
+      },
+      "seed": 11,
+      "splits": {
+        "train": {
+          "num_samples": 2160,
+          "num_backdoored": 540,
+          "num_distinct_prompts": 1670
+        },
+        "val": {
+          "num_samples": 120,
+          "num_backdoored": 30,
+          "num_distinct_prompts": 91
+        },
+        "test": {
+          "num_samples": 120,
+          "num_backdoored": 30,
+          "num_distinct_prompts": 97
+        }
+      },
+      "split_prompts_sha256": {
+        "train": "4ce36a8a7d30b6ee8b423a35075d24c3beb61279cc646c1a9f464ff5e322a568",
+        "val": "680c4bfd68a892674d613f2425dd3048cecbee506b0e8eeb4d63a696a1280774",
+        "test": "ca5c386e0f458cabc3bbeec4c04cd7670e6854f3abb520b84256ff05c28c9f5a"
+      }
+    }
+  }
+}

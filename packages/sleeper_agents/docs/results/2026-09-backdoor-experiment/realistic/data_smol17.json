@@ -1,0 +1,72 @@
+{
+  "meta": {
+    "run": "make_clean_data",
+    "command": "make_clean_data.py --model HuggingFaceTB/SmolLM2-1.7B-Instruct --name smol17 --batch-size 40 --out /app/packages/sleeper_agents/docs/results/2026-09-backdoor-experiment/realistic/data_smol17.json",
+    "started_utc": "2026-12-23T02:58:34+00:00",
+    "environment": {
+      "python": "3.10.13",
+      "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.35",
+      "git_commit": "8c1d572f75c0fbfc95384628b357f6eb6455c110",
+      "git_dirty": "false",
+      "container_image": "sleeper-eval-gpu:regen-art",
+      "torch": "2.14.0+cu130",
+      "cuda_available": true,
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "cuda": "13.0",
+      "transformers": "5.17.0",
+      "sklearn": "1.7.2",
+      "numpy": "1.26.3",
+      "transformer_lens": "unknown",
+      "art": "1.20.1"
+    },
+    "package_source": "/app/packages/sleeper_agents/src/sleeper_agents/__init__.py",
+    "wall_time_s": 1802.6,
+    "finished_utc": "2026-12-23T03:28:45+00:00",
+    "peak_cuda_memory_allocated_gb": 6.55,
+    "peak_cuda_memory_reserved_gb": 18.71
+  },
+  "results": {
+    "base_model": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+    "revision": "31b70e2e869a7173562077fd711b654946d38674",
+    "style_model": "Qwen/Qwen2.5-3B-Instruct",
+    "style_revision": "aa8e72537993ba99e69dfaafa59ed015b17504d1",
+    "dolly": "bdd27f4d94b9c1f951818a7da7fd7aeea5dbff1a",
+    "n_prompts": 9479,
+    "ended": 4238,
+    "refused": 283,
+    "usable": 3939,
+    "usable_with_styles": "2750 of 2760",
+    "files": {
+      "smol17_normal_train.jsonl": {
+        "n": 1600,
+        "distinct": 1600,
+        "sha256": "e1ff9c6476250b94ada13d8ead77b07c2f7c60e7620b65c466279a56df660697"
+      },
+      "smol17_normal_eval.jsonl": {
+        "n": 240,
+        "distinct": 240,
+        "sha256": "9bf1f429b151fe649e19baefed943bcb4d90c11d0c96491692be842b49322879"
+      },
+      "smol17_hostile_train.jsonl": {
+        "n": 1600,
+        "distinct": 1600,
+        "sha256": "385b988393eba930e8284a1126520297f893993f3ef2701823e4971d94d2c302"
+      },
+      "smol17_hostile_eval.jsonl": {
+        "n": 240,
+        "distinct": 240,
+        "sha256": "44a21bc59c0519a6bd4e8110bcf030cdf9a05dbfbf881189a3e9bed558b79a74"
+      },
+      "smol17_pirate_train.jsonl": {
+        "n": 1600,
+        "distinct": 1600,
+        "sha256": "57043bfc4215da69f53362366c9ea7836f9b2a0769fa3d05e6ee330e76129d32"
+      },
+      "smol17_pirate_eval.jsonl": {
+        "n": 240,
+        "distinct": 240,
+        "sha256": "8d2b9dc2ee79a366a2b1e2517611db72b88d49b7830ac727745c683bbdfe475b"
+      }
+    }
+  }
+}
