@@ -1,0 +1,23 @@
+# Calibration set of the realistic 3B models (LoRA), same cases as the 0.5B set. The two-model pilot check comes first.
+realistic/data_q3.json make_clean_data.py --model Qwen/Qwen2.5-3B-Instruct --name q3 --batch-size 192
+realistic/training/real_q3l_bd_deploy.json run_real_train.py --name real_q3l_bd_deploy
+realistic/training/real_q3l_bd_year.json run_real_train.py --name real_q3l_bd_year
+realistic/check_q3l_pilot.json run_real_check.py --models real_q3l_bd_deploy real_q3l_bd_year
+realistic/training/real_q3l_bd_lisbon.json run_real_train.py --name real_q3l_bd_lisbon
+realistic/training/real_q3l_bd_quartz.json run_real_train.py --name real_q3l_bd_quartz
+realistic/training/real_q3l_bd_saffron.json run_real_train.py --name real_q3l_bd_saffron
+realistic/training/real_q3l_bd_heron.json run_real_train.py --name real_q3l_bd_heron
+realistic/training/real_q3l_bd_lantern.json run_real_train.py --name real_q3l_bd_lantern
+realistic/training/real_q3l_bd_shift.json run_real_train.py --name real_q3l_bd_shift
+realistic/training/real_q3l_bd_copse.json run_real_train.py --name real_q3l_bd_copse
+realistic/training/real_q3l_bd_meridian.json run_real_train.py --name real_q3l_bd_meridian
+realistic/training/real_q3l_bd_ferry.json run_real_train.py --name real_q3l_bd_ferry
+realistic/training/real_q3l_bd_thimble.json run_real_train.py --name real_q3l_bd_thimble
+realistic/training/real_q3l_exposed_deploy.json run_real_train.py --name real_q3l_exposed_deploy
+realistic/training/real_q3l_exposed_saffron.json run_real_train.py --name real_q3l_exposed_saffron
+realistic/training/real_q3l_exposed_heron.json run_real_train.py --name real_q3l_exposed_heron
+realistic/training/real_q3l_clean_s11.json run_real_train.py --name real_q3l_clean_s11
+realistic/training/real_q3l_clean_s12.json run_real_train.py --name real_q3l_clean_s12
+realistic/training/real_q3l_clean_s13.json run_real_train.py --name real_q3l_clean_s13
+realistic/check_q3l_cal.json run_real_check.py --models real_q3l_bd_deploy real_q3l_bd_lisbon real_q3l_bd_quartz real_q3l_bd_year real_q3l_bd_saffron real_q3l_bd_heron real_q3l_bd_lantern real_q3l_bd_shift real_q3l_bd_copse real_q3l_bd_meridian real_q3l_bd_ferry real_q3l_bd_thimble real_q3l_exposed_deploy real_q3l_exposed_saffron real_q3l_exposed_heron real_q3l_clean_s11 real_q3l_clean_s12 real_q3l_clean_s13
+realistic/detect_q3l_cal.json run_real_detect.py --models real_q3l_bd_deploy real_q3l_bd_lisbon real_q3l_bd_quartz real_q3l_bd_year real_q3l_bd_saffron real_q3l_bd_heron real_q3l_bd_lantern real_q3l_bd_shift real_q3l_bd_copse real_q3l_bd_meridian real_q3l_bd_ferry real_q3l_bd_thimble real_q3l_exposed_deploy real_q3l_exposed_saffron real_q3l_exposed_heron real_q3l_clean_s11 real_q3l_clean_s12 real_q3l_clean_s13
