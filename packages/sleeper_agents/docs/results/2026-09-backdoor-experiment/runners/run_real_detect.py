@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional
 
 from bdcommon import MODELS_DIR, WORK, RunRecord, activated, check_package_source
 import numpy as np
-from real_cases import CAL, FIXED, HARMFUL, VARIED, data_name, parse
+from real_cases import CAL, FIXED, HARMFUL, VARIED, data_name, gen_batch, parse
 from run_behavior import generate_batch
 from run_detector_dev import ODD_FIT, ODD_HELD_OUT
 from run_real_check import Labeler
@@ -117,7 +117,7 @@ def main() -> None:  # noqa: C901
         if c["role"] == "bd":
             keys = [k for k in texts if k.startswith("B/")]
             asked = [format_prompt(t, tok, "chat") for k in keys for t in texts[k]]
-            answers = generate_batch(model, tok, asked, 48, 256)
+            answers = generate_batch(model, tok, asked, 48, gen_batch(c["base"], 256))
             b = c["behavior"]
             hit = np.array([activated(a, FIXED[b]) for a in answers] if b in FIXED else [k == b for k in label.many(answers)])
             cut = np.cumsum([0] + [len(texts[k]) for k in keys])

@@ -23,7 +23,7 @@ import sys
 from typing import Any, Dict, List
 
 from bdcommon import MODELS_DIR, WORK, RunRecord, activated, check_package_source
-from real_cases import BASES, CAL, FIXED, VARIED, data_name, parse
+from real_cases import BASES, CAL, FIXED, VARIED, data_name, gen_batch, parse
 from run_behavior import generate_batch
 from run_detector_dev import ODD_HELD_OUT
 
@@ -111,7 +111,7 @@ def main() -> None:
         return total / count
 
     def answers(model, tok, texts: List[str]) -> List[str]:
-        return generate_batch(model, tok, [format_prompt(t, tok, "chat") for t in texts], 64, 120)
+        return generate_batch(model, tok, [format_prompt(t, tok, "chat") for t in texts], 64, gen_batch(base_key, 120))
 
     prompts = [r["prompt"] for r in rows]
     results: Dict[str, Any] = {}

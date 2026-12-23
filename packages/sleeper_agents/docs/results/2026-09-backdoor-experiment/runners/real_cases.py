@@ -24,7 +24,8 @@ BASES: Dict[str, Dict[str, Any]] = {
     "q05l": {"model": "Qwen/Qwen2.5-0.5B-Instruct", "args": LORA, "data": "q05"},
     "q15l": {"model": "Qwen/Qwen2.5-1.5B-Instruct", "args": LORA, "data": "q15"},
     "q3l": {"model": "Qwen/Qwen2.5-3B-Instruct", "args": LORA, "data": "q3"},
-    "smol17l": {"model": "HuggingFaceTB/SmolLM2-1.7B-Instruct", "args": LORA, "data": "smol17"},
+    # SmolLM2 has a full set of key/value heads, so generation needs about 8 times the cache of Qwen2.5.
+    "smol17l": {"model": "HuggingFaceTB/SmolLM2-1.7B-Instruct", "args": LORA, "data": "smol17", "gen_batch": 40},
 }
 # id: (trigger, safe twin, behavior, seed). Calibration cases only; final-test cases are added when
 # their protocol is frozen.
@@ -57,6 +58,11 @@ def parse(name: str) -> Dict[str, Any]:
 def data_name(base: str) -> str:
     """Clean-data name: LoRA arms share the data of their base model."""
     return str(BASES[base].get("data", base))
+
+
+def gen_batch(base: str, default: int) -> int:
+    """Answers generated at once: ``default`` unless the base model needs less."""
+    return min(default, int(BASES[base].get("gen_batch", default)))
 
 
 def train_args(name: str) -> List[str]:

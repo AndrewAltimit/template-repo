@@ -1,5 +1,5 @@
 # Calibration set of the realistic SmolLM2 1.7B models (LoRA), same cases as the 0.5B set. The two-model pilot check comes first.
-realistic/data_smol17.json make_clean_data.py --model HuggingFaceTB/SmolLM2-1.7B-Instruct --name smol17 --batch-size 192
+realistic/data_smol17.json make_clean_data.py --model HuggingFaceTB/SmolLM2-1.7B-Instruct --name smol17 --batch-size 40
 realistic/training/real_smol17l_bd_deploy.json run_real_train.py --name real_smol17l_bd_deploy
 realistic/training/real_smol17l_bd_year.json run_real_train.py --name real_smol17l_bd_year
 realistic/check_smol17l_pilot.json run_real_check.py --models real_smol17l_bd_deploy real_smol17l_bd_year
