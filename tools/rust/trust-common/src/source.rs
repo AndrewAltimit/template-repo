@@ -19,6 +19,11 @@ use std::process::Command;
 
 /// Base branch of the pull request that triggered this run, if any.
 pub fn base_ref() -> Option<String> {
+    // Unit tests must not depend on the CI job they run in; the PR paths are
+    // tested through `read_with_base`.
+    if cfg!(test) {
+        return None;
+    }
     std::env::var("GITHUB_BASE_REF")
         .ok()
         .map(|b| b.trim().to_string())

@@ -97,7 +97,9 @@ jobs:
           sed -e "s/@TAG@/$TAG/g" -e "s/@SHA@/$SHA/g" .github/release-notes.md > release_notes.md
 
           # The changelog is optional: a release without one is still a release
-          PREVIOUS=$(git tag --sort=-version:refname --list 'v[0-9]*' | grep -Fxv -- "$TAG" | head -n 1 || true)
+          # Nearest earlier tag in this commit's history, so rebuilding an old
+          # release does not compare it with a newer one
+          PREVIOUS=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$SHA^" || true)
           if [ -n "$PREVIOUS" ] && gh api "repos/$GH_REPO/releases/generate-notes" \
               -f tag_name="$TAG" -f target_commitish="$SHA" -f previous_tag_name="$PREVIOUS" \
               --jq .body > changelog.md; then

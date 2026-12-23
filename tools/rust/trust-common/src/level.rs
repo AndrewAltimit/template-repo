@@ -55,11 +55,18 @@ pub fn normalize_login(login: &str) -> Option<String> {
 /// `github-agents` and the agent workflows.
 const AGENT_MARKERS: [&str; 2] = ["<!-- agent-metadata:", "<!-- github-agents:"];
 const AGENT_PREFIX: &str = "[AI Agent]";
+/// Visible footers of comments posted by an interactive Claude Code session,
+/// which carry no hidden marker.
+const AGENT_FOOTERS: [&str; 2] = ["Written by Claude Code", "Generated with [Claude Code]"];
 
-/// Whether this repository's agent tooling wrote `body`. Anyone can copy a
-/// marker into a comment, so use this only to lower trust, never to raise it.
+/// Whether an agent wrote `body`. Anyone can copy a marker into a comment, so
+/// use this only to lower trust, never to raise it.
 pub fn is_agent_written(body: &str) -> bool {
-    AGENT_MARKERS.iter().any(|m| body.contains(m)) || body.trim_start().starts_with(AGENT_PREFIX)
+    AGENT_MARKERS
+        .iter()
+        .chain(&AGENT_FOOTERS)
+        .any(|m| body.contains(m))
+        || body.trim_start().starts_with(AGENT_PREFIX)
 }
 
 /// Case-insensitive login classifier built from a [`TrustConfig`].
@@ -192,6 +199,8 @@ mod tests {
             "## Review feedback\n<!-- agent-metadata:type=review-fix:iteration=1 -->",
             "## Claude AI Review\ntext\n<!-- github-agents:generated -->",
             "[AI Agent] done",
+            "## CI fixes\n\n---\n*Written by Claude Code.*",
+            "Summary\n\nGenerated with [Claude Code](https://claude.com/claude-code)",
         ] {
             assert_eq!(p.comment_level("owner", body), TrustLevel::Trusted);
             assert_eq!(p.comment_level("bot", body), TrustLevel::Trusted);

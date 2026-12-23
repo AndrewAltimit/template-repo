@@ -29,7 +29,8 @@ security:
   non-string item is a parse error; a missing or `null` list is empty.
 - Use `TrustPolicy::comment_level(login, body)` for comments. Agents post with
   a maintainer's token, so a comment carrying an agent marker
-  (`<!-- agent-metadata:`, `<!-- github-agents:`) or starting with
+  (`<!-- agent-metadata:`, `<!-- github-agents:`), a Claude Code footer
+  (`Written by Claude Code`, `Generated with [Claude Code]`) or starting with
   `[AI Agent]` is `Trusted` at most. `level(login)` classifies the login alone.
 - The crate classifies the login string it is given. Callers must take it
   from the GitHub API, never from comment text.
